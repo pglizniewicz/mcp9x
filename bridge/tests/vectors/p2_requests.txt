@@ -1,0 +1,72 @@
+# Request payloads of the phase 2 commands, as the scratch client that was
+# run against Windows 95 and Windows 98 SE builds them. Generated once;
+# the unit tests compare the encoders of the bridge with these bytes.
+# Fields: name cmd_id payload_hex|-    (the line above each names the arguments)
+# directory=C:\WINDOWS pattern=*.TXT max_items=50
+fs_list 0x0240 0a00433a5c57494e444f575305002a2e54585432000000
+# path=C:\AUTOEXEC.BAT
+fs_stat 0x0241 0f00433a5c4155544f455845432e424154
+# path=C:\A.BIN offset=0x123456789 length=4096
+fs_read 0x0242 0800433a5c412e42494e896745230100000000100000
+# path=C:\A.BIN offset=7 flags=1 data=data!
+fs_write 0x0243 0800433a5c412e42494e070000000000000001050000006461746121
+# path=C:\A.BIN
+fs_delete 0x0244 0800433a5c412e42494e
+# path=C:\DIR
+fs_mkdir 0x0245 0600433a5c444952
+# path=C:\DIR
+fs_rmdir 0x0246 0600433a5c444952
+# from=C:\A to=C:\B
+fs_move 0x0247 0400433a5c410400433a5c42
+# -
+fs_drives 0x0248 -
+# root=HKLM path=Software\Microsoft max_items=10 max_data=64
+reg_enum 0x0201 020000801200536f6674776172655c4d6963726f736f66740a00000040000000
+# root=HKCU path=Software\X name=Name
+reg_get 0x0202 010000800a00536f6674776172655c5804004e616d65
+# root=HKCU path=Software\X name=Name type=1 data=value+NUL
+reg_set 0x0203 010000800a00536f6674776172655c5804004e616d65010000000600000076616c756500
+# root=HKCU path=Software\X
+reg_create_key 0x0204 010000800a00536f6674776172655c58
+# root=HKCU path=Software\X name=Name
+reg_delete_value 0x0205 010000800a00536f6674776172655c5804004e616d65
+# root=HKCU path=Software\X recursive=1
+reg_delete_key 0x0206 010000800a00536f6674776172655c5801
+# -
+proc_list 0x0220 -
+# pid=1234 exit_code=9
+proc_kill 0x0221 d204000009000000
+# flags=5 wait_ms=2000 max_output=100 command=notepad.exe directory=C:\
+proc_exec 0x0222 05000000d0070000640000000b006e6f74657061642e6578650300433a5c
+# pid=1234 address=0x400000 length=256
+proc_read_mem 0x0223 d20400000000400000010000
+# root=0x1234 max_depth=3 flags=1 max_nodes=100 max_text=64 timeout_ms=250 class=Notepad text=Untitled
+ui_window_tree 0x0101 3412000003000100640000004000fa0007004e6f74657061640800556e7469746c6564
+# hwnd=0x1234 timeout_ms=500 max_bytes=100
+ui_get_text 0x0102 34120000f401000064000000
+# hwnd=0x1234 timeout_ms=500 text=hello
+ui_set_text 0x0103 34120000f40100000500000068656c6c6f
+# timeout_ms=1000: SEND 0x1234 LVM_GETITEMCOUNT; POST 0x1234 WM_COMMAND 2 lparam=-1; SEND_BUF 0x1234 WM_GETTEXT wparam=64 size=64 out=0,64; SEND_SHARED 0x5678 LVM_GETITEMTEXTA wparam=3 size=296 LVITEMA(mask=1,iItem=3,iSubItem=1,cchTextMax=260) fix=20->36 out=36,64
+ui_messages 0x0104 e80300000400341200000410000000000000000000000034120000110100000200000001ffffffff341200000d0000004000000002400000000000000000000000000040000000785600002d10000003000000032801000001001400000024000000240000000100000003000000010000000000000000000000000000000401000000000000000000002400000040000000
+# hwnd=0x1234 which=0 init=1 max_depth=8 timeout_ms=300
+ui_get_menu 0x0105 34120000000108002c010000
+# hwnd=0x1234 id=10 which=0 force=1
+ui_invoke_menu 0x0106 341200000a0000000001
+# hwnd=0x1234 action=4
+ui_window_action 0x0107 3412000004
+# hwnd=0x1234 client=1
+ui_capture 0x0108 3412000001
+# KEY up vk=0x41; MOUSE_MOVE 100,200; MOUSE_BUTTON release right; DELAY 50
+ui_input 0x0109 04000001410000000000000000000100000064000000c8000000020101000000000000000000030000003200000000000000
+# key_delay_ms=20 text=Abc
+ui_type_text 0x010a 1400000003000000416263
+# port=0x70 width=1
+hw_port_read 0x0401 700001
+# drive=2 sector=63 count=2
+hw_sector_read 0x0410 023f0000000200
+# drive=2 sector=63 data=512 bytes 0xE5
+hw_sector_write 0x0411 023f00000000020000e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5
+# drive=2 level=1 permissions=3
+hw_vol_lock 0x0412 02010300
+# drive=2
+hw_vol_unlock 0x0413 02

@@ -1,0 +1,249 @@
+"""Live tests of the FS commands: through the client of the bridge and
+through the MCP tools (fs_*).
+
+The files of a test are in a directory MCP9XT below the TEMP directory of
+the guest, which the fixture removes after the test.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from typing import TYPE_CHECKING
+
+import pytest
+from mcp9x_bridge import fsmsg, proto
+from mcp9x_bridge.errors import GuestError
+
+if TYPE_CHECKING:
+    from conftest import Guest, GuestRun
+
+ERROR_FILE_NOT_FOUND = 2
+ERROR_FILE_EXISTS = 80
+
+
+def guest_text(codec: str) -> str:
+    """Text with letters of the ANSI code page of the guest above 0x7F."""
+    extra = ""
+    for value in (0xB3, 0xBF, 0xD3, 0xE6, 0xF1, 0xFC):
+        try:
+            letter = bytes([value]).decode(codec)
+        except UnicodeDecodeError:
+            continue
+        if letter.encode(codec, "ignore") == bytes([value]):
+            extra += letter
+    return f"first line {extra}\r\nsecond line\r\n"
+
+
+def test_drives_and_the_windows_directory(guest_run: GuestRun) -> None:
+    async def scenario(guest: Guest) -> None:
+        windows = str(guest.system["windows_dir"])
+        drives = (await guest.call("fs_drives"))["drives"]
+        system_drive = next(d for d in drives if d["letter"] == windows[0].upper())
+        assert system_drive["ready"] is True
+        assert system_drive["total_kb"] >= system_drive["free_kb"] > 0
+        assert system_drive["file_system"]
+
+        stat = await guest.call("fs_stat", path=windows)
+        assert stat["is_directory"] is True
+        assert "directory" in stat["attributes"]
+        listing = await guest.call("fs_list", directory=windows, max_items=5000)
+        names = {entry["name"].upper() for entry in listing["entries"]}
+        assert str(guest.system["system_dir"]).rpartition("\\")[2].upper() in names
+        assert "." not in names
+        assert ".." not in names
+        few = await guest.call("fs_list", directory=windows, max_items=2)
+        assert (few["truncated"], len(few["entries"])) == (True, 2)
+
+        root = await guest.call("fs_stat", path=windows[:3])
+        assert root["is_directory"] is True
+
+    guest_run(scenario)
+
+
+def test_file_round_trip_through_the_client(guest_run: GuestRun) -> None:
+    async def scenario(guest: Guest) -> None:
+        codec = guest.codec
+        path = await guest.scratch_dir() + "\\CLIENT.BIN"
+        data = bytes(range(256))
+        written = await guest.client.request(
+            proto.FS_WRITE,
+            fsmsg.pack_fs_write(path, 0, proto.FS_WRITE_CREATE, data, codec),
+        )
+        assert fsmsg.parse_fs_write(written) == 256
+        stat = fsmsg.parse_fs_stat(
+            await guest.client.request(proto.FS_STAT, fsmsg.pack_path(path, codec))
+        )
+        assert (stat["size"], stat["is_directory"]) == (256, False)
+        assert stat["modified"] is not None
+        size, part = fsmsg.parse_fs_read(
+            await guest.client.request(
+                proto.FS_READ, fsmsg.pack_fs_read(path, 250, 100, codec)
+            )
+        )
+        assert (size, part) == (256, data[250:])
+        with pytest.raises(GuestError) as existing:
+            await guest.client.request(
+                proto.FS_WRITE,
+                fsmsg.pack_fs_write(path, 0, proto.FS_WRITE_NEW, b"x", codec),
+            )
+        assert (existing.value.status, existing.value.code) == (
+            proto.E_WIN32,
+            ERROR_FILE_EXISTS,
+        )
+        await guest.client.request(proto.FS_DELETE, fsmsg.pack_path(path, codec))
+        with pytest.raises(GuestError) as missing:
+            await guest.client.request(proto.FS_STAT, fsmsg.pack_path(path, codec))
+        assert (missing.value.status, missing.value.code) == (
+            proto.E_WIN32,
+            ERROR_FILE_NOT_FOUND,
+        )
+        with pytest.raises(GuestError) as no_flag:
+            await guest.client.request(
+                proto.FS_WRITE, fsmsg.pack_fs_write(path, 0, 0, b"x", codec)
+            )
+        assert no_flag.value.status == proto.E_WIN32
+
+    guest_run(scenario)
+
+
+def test_text_file_through_the_tools(guest_run: GuestRun) -> None:
+    async def scenario(guest: Guest) -> None:
+        directory = await guest.scratch_dir()
+        path = directory + "\\NOTES.TXT"
+        text = guest_text(guest.codec)
+        raw = text.encode(guest.codec)
+
+        created = await guest.call("fs_write", path=path, content=text)
+        assert (created["bytes_written"], created["requests"]) == (len(raw), 1)
+        whole = await guest.call("fs_read", path=path)
+        assert whole["text"] == text
+        assert (whole["size"], whole["bytes"], whole["eof"]) == (
+            len(raw),
+            len(raw),
+            True,
+        )
+        as_bytes = await guest.call("fs_read", path=path, encoding="base64")
+        assert base64.b64decode(as_bytes["base64"]) == raw
+        part = await guest.call("fs_read", path=path, offset=6, length=4)
+        assert (part["text"], part["eof"]) == ("line", False)
+
+        listing = await guest.call("fs_list", directory=directory, pattern="*.TXT")
+        (entry,) = listing["entries"]
+        assert (entry["name"].upper(), entry["size"]) == ("NOTES.TXT", len(raw))
+        assert entry["is_directory"] is False
+        assert entry["modified"] is not None
+
+        await guest.call("fs_write", path=path, content="FIRST", mode="patch")
+        await guest.call("fs_write", path=path, content="end\r\n", mode="append")
+        changed = await guest.call("fs_read", path=path)
+        assert changed["text"] == "FIRST" + text[5:] + "end\r\n"
+
+        exists = await guest.error("fs_write", path=path, content="x", mode="new")
+        assert f"E_WIN32 {ERROR_FILE_EXISTS}" in exists
+        replaced = await guest.call("fs_write", path=path, content="")
+        assert replaced["bytes_written"] == 0
+        assert (await guest.call("fs_stat", path=path))["size"] == 0
+
+        await guest.call("fs_delete", path=path)
+        gone = await guest.error("fs_stat", path=path)
+        assert f"E_WIN32 {ERROR_FILE_NOT_FOUND}" in gone
+        no_file = await guest.error("fs_write", path=path, content="x", mode="patch")
+        assert "E_WIN32" in no_file
+
+    guest_run(scenario)
+
+
+def test_file_larger_than_one_request(guest_run: GuestRun) -> None:
+    async def scenario(guest: Guest) -> None:
+        path = await guest.scratch_dir() + "\\LARGE.BIN"
+        # More than one FS_READ can return (1048576 bytes), and many frames.
+        data = hashlib.sha256(b"mcp9x").digest() * 37500  # 1200000 bytes
+        written = await guest.call(
+            "fs_write",
+            path=path,
+            content=base64.b64encode(data).decode("ascii"),
+            encoding="base64",
+        )
+        assert written["bytes_written"] == len(data)
+        assert written["requests"] > len(data) // guest.session.max_payload
+        assert (await guest.call("fs_stat", path=path))["size"] == len(data)
+        back = await guest.call(
+            "fs_read", path=path, length=2 * 1024 * 1024, encoding="base64"
+        )
+        assert (back["size"], back["bytes"], back["eof"]) == (
+            len(data),
+            len(data),
+            True,
+        )
+        assert base64.b64decode(back["base64"]) == data
+        tail = await guest.call(
+            "fs_read", path=path, offset=len(data) - 3, length=64, encoding="base64"
+        )
+        assert base64.b64decode(tail["base64"]) == data[-3:]
+        assert tail["eof"] is True
+
+    guest_run(scenario)
+
+
+def test_directories_and_moves(guest_run: GuestRun) -> None:
+    async def scenario(guest: Guest) -> None:
+        directory = await guest.scratch_dir()
+        sub = directory + "\\SUB"
+        await guest.call("fs_mkdir", path=sub)
+        assert (await guest.call("fs_stat", path=sub))["is_directory"] is True
+        again = await guest.error("fs_mkdir", path=sub)
+        assert "E_WIN32" in again
+
+        long_name = sub + "\\Long file name.txt"
+        await guest.call("fs_write", path=long_name, content="x")
+        listing = await guest.call("fs_list", directory=sub)
+        (entry,) = listing["entries"]
+        assert entry["name"] == "Long file name.txt"
+        # A name that is no 8.3 name has a short name beside it.
+        assert 0 < len(entry["short_name"]) <= 12
+        assert " " not in entry["short_name"]
+
+        not_empty = await guest.error("fs_rmdir", path=sub)
+        assert "E_WIN32" in not_empty
+        assert await guest.exists(sub)
+
+        moved = sub + "\\MOVED.TXT"
+        await guest.call("fs_move", source=long_name, destination=moved)
+        assert not await guest.exists(long_name)
+        assert (await guest.call("fs_read", path=moved))["text"] == "x"
+        renamed = directory + "\\RENAMED"
+        await guest.call("fs_move", source=sub, destination=renamed)
+        assert await guest.exists(renamed + "\\MOVED.TXT")
+        missing = await guest.error(
+            "fs_move", source=sub, destination=directory + "\\X"
+        )
+        assert "E_WIN32" in missing
+
+        await guest.call("fs_delete", path=renamed + "\\MOVED.TXT")
+        await guest.call("fs_rmdir", path=renamed)
+        assert not await guest.exists(renamed)
+        empty = await guest.call("fs_list", directory=directory)
+        assert empty["entries"] == []
+        no_match = await guest.call("fs_list", directory=directory, pattern="*.XYZ")
+        assert no_match["entries"] == []
+        no_directory = await guest.error("fs_list", directory=sub)
+        assert "E_WIN32" in no_directory
+
+    guest_run(scenario)
+
+
+def test_scratch_directory_is_removed_after_a_test(guest_run: GuestRun) -> None:
+    made: list[str] = []
+
+    async def make(guest: Guest) -> None:
+        made.append(await guest.scratch_dir())
+        await guest.call("fs_write", path=made[0] + "\\LEFT.TXT", content="x")
+        await guest.call("fs_mkdir", path=made[0] + "\\DIR")
+        await guest.call("fs_write", path=made[0] + "\\DIR\\IN.TXT", content="x")
+
+    async def look(guest: Guest) -> None:
+        assert not await guest.exists(made[0])
+
+    guest_run(make)
+    guest_run(look)

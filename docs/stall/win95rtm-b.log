@@ -1,0 +1,118 @@
+   0.00  version: v 4.0.950 platform=1 mode=select
+   1.01  probe u: ok u (1 ms)
+   1.01    reg: done, 27 ms, error 0, detail 25
+   1.01    regw: done, 28 ms, error 0, detail 224253
+   1.01    attr: done, 27 ms, error 0, detail 16
+   1.01    find: done, 28 ms, error 0, detail 160
+   1.01    open: done, 27 ms, error 0, detail 5604
+   1.01    read: done, 27 ms, error 0, detail 2048
+   1.01    filew: done, 55 ms, error 0, detail 8192
+   1.01    append: done, 55 ms, error 0, detail 1024
+   1.01    th32: done, 83 ms, error 0, detail 10
+   1.01    exec32: not run, 0 ms, error 0, detail 0
+   1.01    execdos: not run, 0 ms, error 0, detail 0
+   1.01    user: done, 0 ms, error 0, detail 256
+   1.01    smto: not run, 0 ms, error 0, detail 0
+   1.01    thread: not run, 0 ms, error 0, detail 0
+   1.01    loadlib: not run, 0 ms, error 0, detail 0
+   1.01    alloc: done, 27 ms, error 0, detail 45547520
+   1.01    mapping: done, 27 ms, error 0, detail 2187141120
+   1.01    wake: done, 137 ms, error 0, detail 1
+   1.01    spawn: done, 19 ms, error 0, detail 4294875255
+   1.01    kill: not run, 0 ms, error 0, detail 0
+   1.01    openproc: done, 55 ms, error 0, detail 64
+   1.01    procexit: not run, 0 ms, error 0, detail 0
+   1.01    threxit: not run, 0 ms, error 0, detail 0
+   1.01    event: done, 27 ms, error 0, detail 0
+   1.01    getproc: done, 27 ms, error 0, detail 3220750274
+   1.01    windir: not run, 0 ms, error 0, detail 0
+   1.01    sysdir: not run, 0 ms, error 0, detail 0
+   1.01    profile: not run, 0 ms, error 0, detail 0
+   1.01    tmppath: done, 27 ms, error 0, detail 16
+   1.01    modname: done, 27 ms, error 0, detail 21
+   1.01    vertime: done, 27 ms, error 0, detail 211
+  15.60  new connection: ok in 165 ms
+  18.23  probe T: ok T (110 ms)
+  19.00    thread: started
+  20.59  new connection: ok in 165 ms
+  22.13  probe L: ok L (110 ms)
+  22.57    loadlib: started
+  26.03  new connection: ok in 165 ms
+  26.47  probe c: ok c (109 ms)
+  26.91    exec32: started
+  30.21  probe d: ok d (109 ms)
+  30.32    execdos: started
+  31.14  new connection: ok in 164 ms
+  34.22  probe U: ok U (110 ms)
+  34.98    smto: started
+  36.58  new connection: ok in 165 ms
+  38.12  probe u: ok u (110 ms)
+  38.55    user: started
+  42.02  new connection: ok in 165 ms
+  42.45  probe 1: ok 1 (110 ms)
+  42.89    windir: started
+  46.19  probe 2: ok 2 (110 ms)
+  46.30    sysdir: started
+  47.12  new connection: ok in 165 ms
+  50.20  probe 3: ok 3 (110 ms)
+  50.97    profile: started
+  52.56  new connection: ok in 164 ms
+  54.43  probe X: ok X (110 ms)
+  54.54    threxit: started
+  58.00  new connection: ok in 165 ms
+  58.44  probe Q: ok Q (110 ms)
+  58.88    procexit: started
+  62.17  probe k: ok k (110 ms)
+  62.28    kill: started
+  63.11  new connection: ok in 165 ms
+  68.43  new connection: ok in 165 ms
+  72.34    exec32: done, 45756 ms, error 0, detail 45728
+  72.34    user: done, 34063 ms, error 0, detail 256
+  72.34    smto: done, 37985 ms, error 0, detail 1
+  72.34    thread: done, 53972 ms, error 0, detail 53918
+  72.34    loadlib: done, 50053 ms, error 0, detail 3220045824
+  72.34    kill: done, 10024 ms, error 0, detail 9982
+  72.34    procexit: done, 13759 ms, error 0, detail 0
+  72.34    threxit: done, 17761 ms, error 0, detail 1
+  72.34    windir: done, 29727 ms, error 0, detail 10
+  72.34    sysdir: done, 25992 ms, error 0, detail 17
+  72.34    profile: done, 21982 ms, error 0, detail 1
+  73.35    execdos: done, 42152 ms, error 0, detail 41964
+
+pings: 314, without answer: 0, reconnects: 0
+longest round trip: 95 ms
+longest loop gap seen by NETPROBE: 291 ms
+new connections: {'ok': 19}
+closed port: {'refused': 19}
+probes at the end:
+  reg: done, 27 ms, error 0, detail 25
+  regw: done, 28 ms, error 0, detail 224253
+  attr: done, 27 ms, error 0, detail 16
+  find: done, 28 ms, error 0, detail 160
+  open: done, 27 ms, error 0, detail 5604
+  read: done, 27 ms, error 0, detail 2048
+  filew: done, 55 ms, error 0, detail 8192
+  append: done, 55 ms, error 0, detail 1024
+  th32: done, 83 ms, error 0, detail 10
+  exec32: done, 45756 ms, error 0, detail 45728
+  execdos: done, 42152 ms, error 0, detail 41964
+  user: done, 34063 ms, error 0, detail 256
+  smto: done, 37985 ms, error 0, detail 1
+  thread: done, 53972 ms, error 0, detail 53918
+  loadlib: done, 50053 ms, error 0, detail 3220045824
+  alloc: done, 27 ms, error 0, detail 45547520
+  mapping: done, 27 ms, error 0, detail 2187141120
+  wake: done, 137 ms, error 0, detail 1
+  spawn: done, 19 ms, error 0, detail 4294875255
+  kill: done, 10024 ms, error 0, detail 9982
+  openproc: done, 55 ms, error 0, detail 64
+  procexit: done, 13759 ms, error 0, detail 0
+  threxit: done, 17761 ms, error 0, detail 1
+  event: done, 27 ms, error 0, detail 0
+  getproc: done, 27 ms, error 0, detail 3220750274
+  windir: done, 29727 ms, error 0, detail 10
+  sysdir: done, 25992 ms, error 0, detail 17
+  profile: done, 21982 ms, error 0, detail 1
+  tmppath: done, 27 ms, error 0, detail 16
+  modname: done, 27 ms, error 0, detail 21
+  vertime: done, 27 ms, error 0, detail 211

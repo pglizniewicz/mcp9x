@@ -1,0 +1,200 @@
+"""The MCP server of the bridge (stdio transport).
+
+The tools are in the modules `tools_fs`, `tools_reg`, `tools_proc`,
+`tools_ui`, `tools_buttons`, `tools_controls`, `tools_tabs`, `tools_toolbar`,
+`tools_input`, `tools_hw` and `tools_sys` (sys_reset); this file has
+sys_ping, sys_health and sys_info.
+The session
+with the daemon is opened at the first tool call, so the server starts and
+lists its tools while the guest is down.
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from . import (
+    __version__,
+    health,
+    tools_buttons,
+    tools_controls,
+    tools_fs,
+    tools_hw,
+    tools_input,
+    tools_proc,
+    tools_reg,
+    tools_sys,
+    tools_tabs,
+    tools_toolbar,
+    tools_ui,
+)
+from .audit import STATUS_OK, AuditLog
+from .client import GuestClient
+from .config import Config, ConfigError, build_parser, load_config
+from .errors import ProtocolError
+from .runtime import READ_ONLY, Bridge, make_client
+from .sysmsg import WRITE_CLASS_NAMES, names_of
+
+__all__ = ["READ_ONLY", "Bridge", "build_server", "main", "make_client"]
+
+SERVER_NAME = "mcp9x-bridge"
+
+INSTRUCTIONS = (
+    "Bridge to the MCP9X daemon of a Windows 9x guest: files (fs_*), registry "
+    "(reg_*), processes (proc_*), windows, controls, keyboard and mouse (ui_*) "
+    "and, on Windows 9x, I/O ports and disk sectors (hw_*). When a tool "
+    "fails, or before a long task, call sys_health: it names the state of the "
+    "guest (ok, ui_stalled, worker_down, worker_hung, unreachable, rejected) "
+    "and the way to recover. Text of the guest is in its ANSI code page; a "
+    "character that the code page lacks cannot be sent. A window is named by "
+    "its handle (hwnd), a number from ui_get_window_tree or ui_find_window; "
+    "handles change when a program restarts. A tool that changes the guest "
+    "needs its write class on the bridge and on the daemon; sys_info lists "
+    "the classes in effect."
+)
+
+
+def forbid_unknown_arguments(server: MCPServer) -> None:
+    """Makes every tool refuse an argument that it does not have.
+
+    The SDK ignores unknown arguments, so a misspelled optional argument
+    would give the result of a call without it. After this function a
+    call with an unknown argument fails before the tool runs, and the
+    schema of every tool has `additionalProperties: false`.
+
+    This uses internals of the MCP SDK (mcp 2.3.0), which has no public
+    setting for it: `_tool_manager`, `fn_metadata.arg_model` (the pydantic
+    model that validates the arguments) and `parameters` (the published
+    schema). A later SDK that changes them makes this function or
+    test_tools.py fail.
+    """
+    for tool in server._tool_manager.list_tools():
+        model = tool.fn_metadata.arg_model
+        model.model_config["extra"] = "forbid"
+        model.model_rebuild(force=True)
+        tool.parameters = model.model_json_schema(by_alias=True)
+
+
+def build_server(
+    config: Config,
+    client: GuestClient | None = None,
+    audit: AuditLog | None = None,
+) -> MCPServer:
+    """Builds the MCP server with its tools."""
+    bridge = Bridge(config, client, audit)
+
+    @asynccontextmanager
+    async def lifespan(_server: MCPServer) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await bridge.close()
+
+    server = MCPServer(
+        SERVER_NAME,
+        instructions=INSTRUCTIONS,
+        version=__version__,
+        lifespan=lifespan,
+    )
+
+    @server.tool(
+        description=(
+            "Send bytes to the daemon and check that it returns them. Reports the "
+            "round trip time. Use it to check that the guest answers."
+        ),
+        annotations=READ_ONLY,
+    )
+    async def sys_ping(data: str = "") -> dict[str, Any]:
+        """`data` is text to send (UTF-8); it may be empty."""
+        payload = data.encode("utf-8")
+
+        async def call() -> float:
+            start = time.monotonic()
+            echoed = await bridge.client.ping(payload)
+            elapsed = time.monotonic() - start
+            if echoed != payload:
+                raise ProtocolError("the daemon returned other bytes than it got")
+            return elapsed
+
+        elapsed = await bridge.run_read("sys_ping", {"data": data}, call)
+        return {
+            "ok": True,
+            "bytes": len(payload),
+            "round_trip_ms": round(elapsed * 1000, 3),
+            "ui_stalled": bridge.client.ui_stalled,
+        }
+
+    @server.tool(
+        description=(
+            "Report the state of the guest: ok, ui_stalled, worker_down, "
+            "worker_hung, unreachable or rejected, with a recovery hint and the "
+            "counters of the daemon. Works when the guest is down or stalled."
+        ),
+        annotations=READ_ONLY,
+    )
+    async def sys_health() -> dict[str, Any]:
+        report = await health.check(bridge.client)
+        bridge.audit.record("sys_health", {}, STATUS_OK, detail=report.state)
+        result = report.as_dict()
+        result["bridge"] = bridge.status()
+        return result
+
+    @server.tool(
+        description=(
+            "Describe the guest: Windows version and build, code pages, memory, "
+            "processor, directories, daemon version, capabilities and enabled "
+            "write classes."
+        ),
+        annotations=READ_ONLY,
+    )
+    async def sys_info() -> dict[str, Any]:
+        system = await bridge.run_read("sys_info", {}, bridge.client.sysinfo)
+        session = bridge.client.session
+        guest_classes = 0 if session is None else session.write_classes
+        return {
+            "session": None if session is None else session.as_dict(),
+            "system": system,
+            "write_classes": {
+                "guest": names_of(guest_classes, WRITE_CLASS_NAMES),
+                "bridge": config.write_class_names,
+                "effective": names_of(
+                    guest_classes & config.write_classes, WRITE_CLASS_NAMES
+                ),
+            },
+        }
+
+    tools_fs.register(server, bridge)
+    tools_reg.register(server, bridge)
+    tools_proc.register(server, bridge)
+    tools_ui.register(server, bridge)
+    tools_buttons.register(server, bridge)
+    tools_controls.register(server, bridge)
+    tools_tabs.register(server, bridge)
+    tools_toolbar.register(server, bridge)
+    tools_input.register(server, bridge)
+    tools_hw.register(server, bridge)
+    tools_sys.register(server, bridge)
+    forbid_unknown_arguments(server)
+    return server
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point of the `mcp9x-bridge` command."""
+    try:
+        config = load_config(argv)
+    except ConfigError as exc:
+        build_parser().print_usage(sys.stderr)
+        sys.stderr.write(f"mcp9x-bridge: error: {exc}\n")
+        return 2
+    build_server(config).run("stdio")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

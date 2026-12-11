@@ -1,0 +1,193 @@
+# Single source of the wire protocol constants (PLAN.md sections 5 and 7).
+# tools/genproto.py turns this file into include/mcp9x_proto.h and
+# bridge/src/mcp9x_bridge/proto.py; "make proto" runs it and "make check"
+# fails when the generated files are stale.
+#
+# Line format:   <table> <NAME> <value> [-- comment]
+# Tables: const, kind, flag, status, cap, wclass, health, evmask, cmd.
+# docs/PROTOCOL.md describes the payload of every command.
+
+const PROTO_VERSION      1        -- protocol version of this file
+const TCP_PORT           9800     -- default port of the daemon
+const HEADER_SIZE        24       -- size of Mcp9xHeader on the wire
+const MAX_PAYLOAD        0x10000  -- default cap of one frame's payload
+const MIN_PAYLOAD        0x400    -- smallest cap a peer may ask for
+const MAX_RESPONSE       0x400000 -- default ceiling of one whole response
+const NONCE_SIZE         16       -- SYS_HELLO nonce
+const MAC_SIZE           32       -- SYS_AUTH proof (HMAC-SHA-256)
+const DEFAULT_TIMEOUT_MS 5000     -- deadline of a request with timeout_ms = 0
+const DAEMON_VERSION     0x0001   -- high byte major, low byte minor
+
+kind REQUEST   1
+kind RESPONSE  2
+kind EVENT     3
+
+flag MORE        0x0001 -- the response continues in another frame
+flag UI_STALLED  0x0002 -- set by the daemon while the ui thread is stalled
+
+status OK             0
+status E_BAD_FRAME    1  -- malformed frame; the connection is closed
+status E_AUTH         2  -- not authenticated
+status E_UNSUPPORTED  3  -- unknown opcode, or feature missing here
+status E_BAD_ARGS     4  -- payload failed validation
+status E_TOO_LARGE    5  -- data exceeds the per-response ceiling
+status E_DENIED       6  -- write class disabled on the daemon
+status E_TIMEOUT      7  -- deadline expired
+status E_UI_STALLED   8  -- ui worker blocked, typically on Win16Mutex
+status E_BUSY         9  -- worker still occupied by an abandoned request
+status E_CANCELLED    10 -- cancelled by SYS_CANCEL
+status E_WIN32        11 -- payload starts with the GetLastError value
+status E_HRESULT      12 -- payload starts with the HRESULT
+status E_VXD          13 -- driver not loaded, or its IOCTL failed
+
+# Capability bitmap of the SYS_HELLO response.
+cap DEBUG        0x00000001 -- debug build: the DBG_* commands exist
+cap VXD_DYNAMIC  0x00000002 -- driver loaded dynamically
+cap VXD_STATIC   0x00000004 -- driver loaded statically
+cap SERIAL       0x00000008 -- emergency serial channel present
+cap WIN9X        0x00000010 -- VER_PLATFORM_WIN32_WINDOWS (shared arena)
+cap UI           0x00000100 -- UI namespace
+cap REG          0x00000200 -- registry commands
+cap PROC         0x00000400 -- process commands
+cap FS           0x00000800 -- file commands
+cap COM          0x00001000 -- COM namespace
+cap HW_PORT      0x00002000 -- port I/O
+cap HW_VOLUME    0x00004000 -- logical volume sectors and locks
+cap HW_PHYSMEM   0x00008000 -- physical memory (driver)
+cap HW_DISK      0x00010000 -- physical sectors (driver)
+
+# Write classes (PLAN.md section 6); a bitmap in the SYS_HELLO response.
+wclass W_PORT     0x01
+wclass W_PHYSMEM  0x02
+wclass W_SECTOR   0x04
+wclass W_PROCMEM  0x08
+wclass W_GENERAL  0x10 -- registry, file and process changes
+
+# Flags word of the SYS_HEALTH response.
+health UI_STALLED   0x0001
+health UI_BUSY      0x0002 -- an abandoned ui job is still running
+health IO_BUSY      0x0004 -- an abandoned io job is still running
+health EXEC_FULL    0x0008 -- every exec thread is occupied
+
+# UI_WINDOW_TREE: request flags and node flags.
+const UI_TREE_VISIBLE_ONLY 0x0001 -- skip windows that are not visible
+const UI_TREE_NO_TEXT      0x0002 -- do not read window text
+const UI_NODE_VISIBLE      0x0001
+const UI_NODE_ENABLED      0x0002
+const UI_NODE_HUNG         0x0004 -- the window did not answer WM_GETTEXT in time
+const UI_NODE_TEXT_CUT     0x0008 -- the text is longer than max_text
+const UI_NODE_MINIMIZED    0x0010
+const UI_NODE_MAXIMIZED    0x0020
+const UI_NODE_MORE         0x0040 -- has children below max_depth that were not listed
+
+# UI_MESSAGES: how one message is delivered.
+const UI_MSG_SEND          0 -- SendMessageTimeout, lParam is a number
+const UI_MSG_POST          1 -- PostMessage, lParam is a number
+const UI_MSG_SEND_BUF      2 -- lParam points to a buffer in the daemon (system messages)
+const UI_MSG_SEND_SHARED   3 -- lParam points to a buffer in the shared arena (Windows 9x)
+const UI_MSG_ARENA_SIZE    0x10000 -- largest buffer of one message
+
+# UI_GET_MENU: item state.
+const UI_MENU_GRAYED       0x0001
+const UI_MENU_DISABLED     0x0002
+const UI_MENU_CHECKED      0x0004
+const UI_MENU_SEPARATOR    0x0008
+const UI_MENU_POPUP        0x0010 -- has a submenu
+const UI_MENU_OWNERDRAW    0x0020 -- the text is not available
+const UI_MENU_DEFAULT      0x0040
+
+# UI_WINDOW_ACTION.
+const UI_ACT_FOREGROUND    0
+const UI_ACT_RESTORE       1
+const UI_ACT_MINIMIZE      2
+const UI_ACT_MAXIMIZE      3
+const UI_ACT_CLOSE         4 -- post WM_CLOSE
+const UI_ACT_FOCUS         5 -- give the keyboard focus to the window
+
+# UI_INPUT: event kinds.
+const UI_IN_KEY            0
+const UI_IN_MOUSE_MOVE     1
+const UI_IN_MOUSE_BUTTON   2
+const UI_IN_DELAY          3
+const UI_IN_KEY_UP         0x01 -- KEY flag: release
+const UI_IN_KEY_EXTENDED   0x02 -- KEY flag: extended key
+
+# PROC_EXEC flags.
+const EXEC_WAIT            0x0001 -- wait for the exit, up to wait_ms
+const EXEC_CAPTURE         0x0002 -- run through COMMAND.COM /C with the output in a file
+const EXEC_HIDE            0x0004 -- SW_HIDE
+const EXEC_MINIMIZE        0x0008 -- SW_SHOWMINNOACTIVE
+
+# FS_WRITE flags.
+const FS_WRITE_CREATE      0x0001 -- create the file, or cut an existing one to length 0, first
+const FS_WRITE_NEW         0x0002 -- fail when the file exists
+
+# Event mask of SYS_SUBSCRIBE.
+evmask UI_STALL  0x0001
+
+cmd SYS_HELLO      0x0001
+cmd SYS_AUTH       0x0002
+cmd SYS_PING       0x0003
+cmd SYS_HEALTH     0x0004
+cmd SYS_SYSINFO    0x0005
+cmd SYS_CANCEL     0x0006
+cmd SYS_SUBSCRIBE  0x0007
+cmd SYS_RESET      0x0008
+
+# UI namespace: every command runs on the ui worker.
+cmd UI_WINDOW_TREE   0x0101 -- windows below a root, with class, text and state
+cmd UI_GET_TEXT      0x0102 -- WM_GETTEXT with a time limit
+cmd UI_SET_TEXT      0x0103 -- WM_SETTEXT with a time limit
+cmd UI_MESSAGES      0x0104 -- a list of window messages, with buffers for lParam
+cmd UI_GET_MENU      0x0105 -- the items of a menu bar or of a system menu
+cmd UI_INVOKE_MENU   0x0106 -- post WM_COMMAND for a menu item
+cmd UI_WINDOW_ACTION 0x0107 -- foreground, restore, minimize, maximize, close
+cmd UI_CAPTURE       0x0108 -- pixels of a window or of the screen
+cmd UI_INPUT         0x0109 -- synthetic keyboard and mouse events
+cmd UI_TYPE_TEXT     0x010A -- text as key presses of the active layout
+
+# Registry: io worker.
+cmd REG_ENUM         0x0201 -- subkeys and values of a key
+cmd REG_GET          0x0202 -- one value
+cmd REG_SET          0x0203 -- write one value
+cmd REG_CREATE_KEY   0x0204
+cmd REG_DELETE_VALUE 0x0205
+cmd REG_DELETE_KEY   0x0206
+
+# Processes: io worker, but PROC_EXEC and PROC_KILL on an exec thread.
+cmd PROC_LIST        0x0220 -- Toolhelp32 process list
+cmd PROC_KILL        0x0221 -- TerminateProcess
+cmd PROC_EXEC        0x0222 -- CreateProcess, optionally with captured output
+cmd PROC_READ_MEM    0x0223 -- ReadProcessMemory
+cmd PROC_WRITE_MEM   0x0224 -- WriteProcessMemory (write class W_PROCMEM)
+
+# Files: io worker.
+cmd FS_LIST          0x0240 -- directory listing with long and short names
+cmd FS_STAT          0x0241 -- attributes, size and times of one path
+cmd FS_READ          0x0242 -- bytes of a file at an offset
+cmd FS_WRITE         0x0243 -- bytes into a file at an offset
+cmd FS_DELETE        0x0244
+cmd FS_MKDIR         0x0245
+cmd FS_RMDIR         0x0246
+cmd FS_MOVE          0x0247
+cmd FS_DRIVES        0x0248 -- drive letters with type, label and space
+
+# Hardware without the driver.
+cmd HW_PORT_READ     0x0401 -- in, 8/16/32 bits (net thread)
+cmd HW_PORT_WRITE    0x0402 -- out (write class W_PORT, net thread)
+cmd HW_SECTOR_READ   0x0410 -- sectors of a logical volume (io worker)
+cmd HW_SECTOR_WRITE  0x0411 -- write class W_SECTOR and a held volume lock
+cmd HW_VOL_LOCK      0x0412
+cmd HW_VOL_UNLOCK    0x0413
+
+# Debug builds only (cap DEBUG).
+cmd DBG_CRASH      0x00F0 -- the net thread writes through a null pointer
+cmd DBG_HANG_NET   0x00F1 -- the net thread stops in an endless loop
+cmd DBG_EXIT       0x00F2 -- the worker process exits with the given code
+cmd DBG_UI_ECHO    0x00F3 -- echo through the ui worker, after a USER call
+cmd DBG_IO_ECHO    0x00F4 -- echo through the io worker
+cmd DBG_PULSE_HOLD 0x00F5 -- the pulse thread sleeps: the daemon sees a ui stall
+cmd DBG_BIG        0x00F6 -- the net thread answers with the given number of bytes
+cmd DBG_NET_DOWN   0x00F7 -- the net thread treats its sockets as failed and opens them again
+
+cmd EVT_UI_STALL   0x0501 -- the ui stall began or ended

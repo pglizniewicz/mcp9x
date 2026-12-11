@@ -1,0 +1,106 @@
+   0.00  version: v 4.10.2222 platform=1 mode=select
+   1.01  probe u: ok u (1 ms)
+   1.02  probe K: ok K (3 ms)
+   1.03    reg: not run, 0 ms, error 0, detail 0
+   1.03    regw: not run, 0 ms, error 0, detail 0
+   1.03    attr: not run, 0 ms, error 0, detail 0
+   1.03    find: not run, 0 ms, error 0, detail 0
+   1.03    open: not run, 0 ms, error 0, detail 0
+   1.03    read: not run, 0 ms, error 0, detail 0
+   1.03    filew: not run, 0 ms, error 0, detail 0
+   1.03    append: not run, 0 ms, error 0, detail 0
+   1.03    th32: not run, 0 ms, error 0, detail 0
+   1.03    exec32: not run, 0 ms, error 0, detail 0
+   1.03    execdos: not run, 0 ms, error 0, detail 0
+   1.03    user: done, 0 ms, error 0, detail 232
+   1.03    smto: not run, 0 ms, error 0, detail 0
+   1.03    thread: not run, 0 ms, error 0, detail 0
+   1.03    loadlib: not run, 0 ms, error 0, detail 0
+   1.03    alloc: not run, 0 ms, error 0, detail 0
+   1.03    mapping: not run, 0 ms, error 0, detail 0
+   1.03    wake: not run, 0 ms, error 0, detail 0
+   1.04    spawn: done, 18 ms, error 0, detail 4294830001
+   1.04    kill: not run, 0 ms, error 0, detail 0
+  15.35  new connection: ok in 160 ms
+  20.40  probe a: ok a (120 ms)
+  20.48  probe M: ok M (80 ms)
+  20.58  probe W: ok W (101 ms)
+  20.74  new connection: ok in 159 ms
+  21.15    alloc: done, 20 ms, error 0, detail 35586048
+  21.15    mapping: done, 15 ms, error 0, detail 2190094336
+  21.15    wake: done, 120 ms, error 0, detail 1
+  23.28  probe r: ok r (100 ms)
+  23.38  probe w: ok w (100 ms)
+  23.48    reg: done, 20 ms, error 0, detail 40
+  23.48    regw: done, 20 ms, error 0, detail 882130
+  25.54  new connection: ok in 160 ms
+  26.38  probe g: ok g (100 ms)
+  27.08    attr: done, 20 ms, error 0, detail 16
+  29.40  probe e: ok e (120 ms)
+  29.84    find: done, 25 ms, error 0, detail 249
+  30.64  new connection: ok in 160 ms
+  32.14  probe o: ok o (106 ms)
+  32.24    open: done, 20 ms, error 0, detail 6819
+  35.14  probe f: ok f (99 ms)
+  35.58    read: done, 20 ms, error 0, detail 2048
+  36.04  new connection: ok in 161 ms
+  38.18  probe F: ok F (100 ms)
+  38.88    filew: done, 80 ms, error 0, detail 8192
+  41.38  probe A: ok A (100 ms)
+  41.54  new connection: ok in 161 ms
+  41.94    append: done, 60 ms, error 0, detail 1024
+  44.14  probe t: ok t (99 ms)
+  44.24    th32: done, 20 ms, error 0, detail 15
+  46.74  new connection: ok in 160 ms
+  47.14  probe T: ok T (100 ms)
+  47.54    thread: started
+  50.38  probe L: ok L (100 ms)
+  50.79    loadlib: started
+  52.04  new connection: ok in 141 ms
+  53.48  probe c: ok c (101 ms)
+  54.18    exec32: started
+  56.28  probe d: ok d (100 ms)
+  56.40    execdos: started
+  57.19  new connection: ok in 159 ms
+  59.38  probe U: ok U (101 ms)
+  59.79    smto: started
+  62.38  probe u: ok u (100 ms)
+  62.54  new connection: ok in 159 ms
+  63.28    user: started
+  65.28  probe k: ok k (100 ms)
+  65.69    kill: started
+  67.64  new connection: ok in 161 ms
+  72.34    exec32: done, 18369 ms, error 0, detail 18337
+  72.34    execdos: done, 15623 ms, error 0, detail 15527
+  72.34    user: done, 9441 ms, error 0, detail 232
+  72.34    smto: done, 12442 ms, error 0, detail 1
+  72.34    thread: done, 24687 ms, error 0, detail 24658
+  72.34    loadlib: done, 21441 ms, error 0, detail 3219587072
+  72.34    kill: done, 6550 ms, error 0, detail 6522
+
+pings: 321, without answer: 0, reconnects: 0
+longest round trip: 96 ms
+longest loop gap seen by NETPROBE: 278 ms
+new connections: {'ok': 19}
+closed port: {'refused': 19}
+probes at the end:
+  reg: done, 20 ms, error 0, detail 40
+  regw: done, 20 ms, error 0, detail 882130
+  attr: done, 20 ms, error 0, detail 16
+  find: done, 25 ms, error 0, detail 249
+  open: done, 20 ms, error 0, detail 6819
+  read: done, 20 ms, error 0, detail 2048
+  filew: done, 80 ms, error 0, detail 8192
+  append: done, 60 ms, error 0, detail 1024
+  th32: done, 20 ms, error 0, detail 15
+  exec32: done, 18369 ms, error 0, detail 18337
+  execdos: done, 15623 ms, error 0, detail 15527
+  user: done, 9441 ms, error 0, detail 232
+  smto: done, 12442 ms, error 0, detail 1
+  thread: done, 24687 ms, error 0, detail 24658
+  loadlib: done, 21441 ms, error 0, detail 3219587072
+  alloc: done, 20 ms, error 0, detail 35586048
+  mapping: done, 15 ms, error 0, detail 2190094336
+  wake: done, 120 ms, error 0, detail 1
+  spawn: done, 18 ms, error 0, detail 4294830001
+  kill: done, 6550 ms, error 0, detail 6522

@@ -1,0 +1,133 @@
+# mcp9x
+
+An MCP bridge to Windows 9x: a daemon on the Windows machine
+(`MCP9X.EXE`, Ring 3, Winsock 1.1) and an MCP server on the host
+(`mcp9x-bridge`, Python) that turns tool calls into frames of a binary
+protocol over TCP. An agent reads and drives windows, menus and controls,
+the registry, files, processes and, without a driver, ports and volume
+sectors of the guest.
+
+`PLAN.md` is the design and the roadmap; section 9 has the state of each
+phase. `docs/PROTOCOL.md` describes the wire protocol, `docs/TESTING.md`
+the test bench and the results of the checks, `docs/STALL.md` the
+measurements with a blocked `Win16Mutex`.
+
+## Status
+
+The exit checks of phases 0 to 2 of `PLAN.md` are met: the Ring 3
+daemon and the bridge with the tools for windows, menus, controls, screen
+capture and input, the registry, files, processes, ports and volume
+sectors pass them on Windows 95 retail (4.00.950) and Windows 98 SE in
+86Box and, for the commands that Wine supports, under Wine. The daemon
+has not run on physical hardware. COM automation (phase 3), the Ring 0
+driver `MCP9X.VXD` (phase 4) and the serial emergency channel (phase 5)
+are not built.
+
+The daemon and the bridge are at version 0.1 (`DAEMON_VERSION` in
+`proto/mcp9x.def`, `version` in `bridge/pyproject.toml`); version 1.0 is
+phases 0 to 5 of `PLAN.md`. The protocol is at version 1.
+
+## Security
+
+The daemon gives every client that knows the secret control of the
+machine: by default it changes the registry, files and processes, and
+starts programs. Run it only on an isolated network segment or a direct
+cable to the bridge host (`PLAN.md` sections 2 and 6):
+
+- The traffic is not encrypted. `SYS_AUTH` is an HMAC-SHA-256
+  challenge-response with a shared secret; it stops casual access, not
+  an attacker on the network path.
+- Set `Bridge` in `MCP9X.INI` to the address of the bridge host. With the
+  default `0.0.0.0` the daemon accepts a connection from any address.
+- The write classes for ports, sectors and process memory are off by
+  default; each one has to be switched on in both
+  `MCP9X.INI` and the configuration of the bridge.
+- `tests/guest/MCP9X.INI` and `tests/guest/bridge-*.toml` hold a secret
+  that is published here (`test-secret`); `tests/guest/MCP9X.INI` also
+  switches the write classes for ports, sectors and process memory on.
+  These files are for the test VMs on the private network of the test
+  bench only.
+
+## Layout
+
+| Path | Content |
+| :--- | :--- |
+| `proto/mcp9x.def` | the constants of the protocol; `tools/genproto.py` writes `include/mcp9x_proto.h` and `bridge/src/mcp9x_bridge/proto.py` from it |
+| `src/daemon/` | `MCP9X.EXE` |
+| `src/fixtures/` | test programs for the guest (`HANG16`, `HANG32`, `NETPROBE`, `MODALSRV`, `MODALCLI`) |
+| `bridge/` | the MCP server and its unit tests (a fake daemon stands in for the guest) |
+| `tests/host/` | host tests of the plain C modules |
+| `tests/live/` | tests against a running daemon: under Wine, or on a test VM |
+| `tests/guest/` | files for the test VMs: daemon settings, bridge settings, batch files |
+| `tools/` | build gates, the deploy tool, the VM control script |
+
+## Build and checks
+
+The daemon is cross-built on Linux with Open Watcom v2; `make toolchain`
+downloads the pinned snapshot (150 MB) to `.cache/dl`, checks its
+SHA-256 and unpacks it to `.cache/watcom` (520 MB). The other programs
+of the build and the checks: GNU make, Python 3, curl, tar and xz
+(`make toolchain`), binutils (`objdump`), gcc with libasan and libubsan
+(`make hosttest`), cppcheck, ruff, shellcheck, xorriso
+(`make guestkit`), Wine (`make smoke`), [uv](https://docs.astral.sh/uv/)
+(the bridge and `make smoke`) and mtools (`tools/mkvm.sh`,
+`tools/guest-unattended.sh`). The header of the `Makefile` lists the
+targets. The usual sequence of commands:
+
+```
+make toolchain                              # once
+make                                        # daemon, gates, fixtures
+make gate-selftest check-proto hosttest analyze cppcheck lint
+make smoke                                  # daemon under Wine + tests/live
+uv run --project bridge pytest bridge/tests
+```
+
+`tools/headless.sh make smoke` runs the smoke test on a display of its
+own, from the `headless.sh` of 86box-vm-tools (see below); the tests
+that open windows need a display (`docs/TESTING.md`, "Under Wine").
+
+## On a guest
+
+The daemon reads `MCP9X.INI` beside its executable; the keys are listed
+at the top of `src/daemon/config.c`. `MCP9X.EXE /install` adds it to
+`RunServices` and starts it, `/uninstall` reverses that, `/stop` ends a
+running daemon.
+
+`docs/TESTING.md` describes the two test VMs under 86Box, how a build
+reaches them (`tools/deploy.py`) and how the live tests run against them.
+The VMs are driven with the scripts of
+[86box-vm-tools](https://github.com/pglizniewicz/86box-vm-tools), in
+`$BOX86_HOME/tools` (by default `~/sw/86box/tools`); its `vmnet.sh`
+creates the private network of the VMs:
+
+```
+~/sw/86box/tools/vmnet.sh exec uv run --project bridge pytest tests/live --guest 10.0.9.98
+```
+
+## The bridge
+
+```
+uv run --project bridge mcp9x-bridge --config FILE
+```
+
+The settings are in a TOML file (`bridge/src/mcp9x_bridge/config.py`
+describes it): the address of the guest, the shared secret and the write
+classes that the bridge allows. The bridge speaks MCP on stdio; an MCP
+client such as Claude Code starts it, for example:
+
+```
+claude mcp add mcp9x -- uv run --project /path/to/mcp9x/bridge mcp9x-bridge --config /path/to/bridge.toml
+```
+
+`tools/guest-net.sh bridge win98` starts the bridge for a test VM inside
+the network namespace of the VMs.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
+
+`MCP9X.EXE` and the test fixtures, built with Open Watcom, contain its C
+runtime, linked statically. That runtime is under the Sybase Open Watcom
+Public License 1.0, not under MIT; its source code is available under
+that license at https://github.com/open-watcom/open-watcom-v2. This
+repository publishes no built programs.

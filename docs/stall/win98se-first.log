@@ -1,0 +1,59 @@
+   0.01  version: v 4.10.2222 platform=1 mode=select
+   5.04  status: s reg=0,0,0,0 regw=0,0,0,0 file=0,0,0,0 filew=0,0,0,0 th32=0,0,0,0 exec32=0,0,0,0 execdos=0,0,0,0 user=0,0,0,0 spawn=0,0,0,0 kill=0,0,0,0
+   5.04  new connection: ok in 2 ms
+   5.04  closed port 9809: refused in 2 ms
+  10.07  status: s reg=0,0,0,0 regw=0,0,0,0 file=0,0,0,0 filew=0,0,0,0 th32=0,0,0,0 exec32=0,0,0,0 execdos=0,0,0,0 user=0,0,0,0 spawn=0,0,0,0 kill=0,0,0,0
+  10.08  new connection: ok in 2 ms
+  10.08  closed port 9809: refused in 1 ms
+  15.46  status: s reg=0,0,0,0 regw=0,0,0,0 file=0,0,0,0 filew=0,0,0,0 th32=0,0,0,0 exec32=0,0,0,0 execdos=0,0,0,0 user=0,0,0,0 spawn=0,0,0,0 kill=0,0,0,0
+  15.62  new connection: ok in 160 ms
+  15.62  closed port 9809: refused in 1 ms
+  20.57  status: s reg=0,0,0,0 regw=0,0,0,0 file=0,0,0,0 filew=0,0,0,0 th32=0,0,0,0 exec32=0,0,0,0 execdos=0,0,0,0 user=0,0,0,0 spawn=0,0,0,0 kill=0,0,0,0
+  20.73  new connection: ok in 160 ms
+  20.73  closed port 9809: refused in 1 ms
+  25.66  status: s reg=0,0,0,0 regw=0,0,0,0 file=0,0,0,0 filew=0,0,0,0 th32=0,0,0,0 exec32=0,0,0,0 execdos=0,0,0,0 user=0,0,0,0 spawn=0,0,0,0 kill=0,0,0,0
+  25.83  new connection: ok in 160 ms
+  25.83  closed port 9809: refused in 1 ms
+  60.07  probe r: None
+  71.79  probe w: ok r
+  71.86  probe f: ok w
+  71.86  probe F: ok f
+  71.86  probe t: ok F
+  71.86  probe c: ok t
+  71.87  probe d: ok c
+  71.88  probe u: ok d
+  72.13  status: p 416089 340 41631 41631
+  72.13  new connection: ok in 2 ms
+  72.13  closed port 9809: refused in 1 ms
+  77.14  status: p 421098 384 202 41631
+  77.14  new connection: ok in 2 ms
+  77.14  closed port 9809: refused in 1 ms
+  82.14  status: p 426107 428 202 41631
+  82.15  new connection: ok in 2 ms
+  82.15  closed port 9809: refused in 1 ms
+  87.15  status: p 431117 472 202 41631
+  87.15  new connection: ok in 2 ms
+  87.16  closed port 9809: refused in 1 ms
+  92.16  status: p 436126 516 204 41631
+  92.16  new connection: ok in 2 ms
+  92.16  closed port 9809: refused in 1 ms
+  97.17  status: p 441135 560 200 41631
+  97.17  new connection: ok in 2 ms
+  97.17  closed port 9809: refused in 1 ms
+ 102.18  status: p 446144 604 201 41631
+ 102.18  new connection: ok in 2 ms
+ 102.18  closed port 9809: refused in 1 ms
+ 107.19  status: p 451153 648 203 41631
+ 107.19  new connection: ok in 2 ms
+ 107.19  closed port 9809: refused in 1 ms
+
+pings: 257, without answer: 0
+longest round trip: 115 ms
+longest loop gap seen by NETPROBE: 278 ms
+new connections: {'ok': 13}
+closed port: {'refused': 13}
+probes (state,ms,error,detail):
+  453911
+  674
+  204
+  41631

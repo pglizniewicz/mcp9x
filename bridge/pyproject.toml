@@ -1,0 +1,28 @@
+[project]
+name = "mcp9x-bridge"
+version = "0.1.0"
+description = "Host bridge of MCP9X: an MCP server in front of the MCP9X daemon of a Windows 9x guest"
+license = "MIT"
+authors = [{ name = "Piotr Gliźniewicz" }]
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.3,<3",
+]
+
+[project.scripts]
+mcp9x-bridge = "mcp9x_bridge.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9",
+    "pytest-asyncio>=1.5",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

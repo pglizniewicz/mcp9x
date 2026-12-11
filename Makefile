@@ -1,0 +1,293 @@
+# mcp9x build (GNU make on Linux, Open Watcom v2 cross-compiler).
+#
+#   make toolchain   download the pinned Open Watcom snapshot to .cache/watcom
+#                    (a symlink to a shared copy works as well)
+#   make             build MCP9X.EXE (release and debug), run the gates,
+#                    build the test fixtures
+#   make daemon      build/MCP9X.EXE and build/debug/MCP9X.EXE
+#   make check       import gate and net-thread gate on both builds,
+#                    stale check of the generated protocol files
+#   make proto       write include/mcp9x_proto.h and the bridge's proto.py
+#                    from proto/mcp9x.def
+#   make check-proto compile the protocol header with three compilers
+#   make gate-selftest  check that both gates reject what they must reject
+#   make hosttest    host tests of the plain C modules (gcc, ASan, UBSan)
+#   make apichk      build/apichk.exe and build/ALLOWED.TXT: run on Windows
+#                    95 RTM to verify the import allow-list
+#   make fixtures    HANG16.EXE, HANG32.EXE, NETPROBE.EXE, MODALSRV.EXE and
+#                    MODALCLI.EXE in build/fixtures
+#   make guestkit    build/mcp9x-kit.iso: the daemon, the fixtures and the
+#                    files of tests/guest, to mount as a CD in a Windows 9x
+#                    guest
+#   make smoke       run the debug daemon under Wine and the live tests
+#                    against it
+#   make lint        ruff on the Python tools, shellcheck on the shell tools
+#   make cppcheck    cppcheck on the sources of the daemon and of the
+#                    Win32 fixtures
+#   make analyze     gcc -fanalyzer on the plain C modules of the daemon
+#                    (the ones that the host tests build)
+#   make clean
+
+WATCOM  ?= $(CURDIR)/.cache/watcom
+export WATCOM
+export PATH := $(WATCOM)/binl64:$(PATH)
+
+PYTHON  ?= python3
+OBJDUMP ?= objdump
+
+CC      = wcc386
+CC16    = wcc
+LD      = wlink
+
+# -bt=nt   Win32 target            -4r   i486 code, register convention
+# -s       no stack probes         -os   optimize for size
+# -fpi87   no FP emulator (the code uses no floating point)
+# -wx -we  all warnings, warnings are errors
+# -zp8     MSVC default structure alignment (Win32 headers)
+# -bm      multi-threaded C runtime
+CFLAGS  = -q -bt=nt -4r -s -os -fpi87 -wx -we -d0 -zp8 -bm
+DEFS    = -DWIN32_LEAN_AND_MEAN -DSTRICT -DWINVER=0x0400 -D_WIN32_WINNT=0x0400
+INCS    = -i=include -i=src/daemon -i=$(WATCOM)/h -i=$(WATCOM)/h/nt
+
+# 16-bit Windows: small model, -zW gives every far function the prolog
+# of a Windows callback.
+CFLAGS16 = -q -bt=windows -ms -zW -s -os -wx -we -d0
+INCS16   = -i=$(WATCOM)/h -i=$(WATCOM)/h/win
+
+FIX      = build/fixtures
+FIXTURES = $(FIX)/HANG16.EXE $(FIX)/HANG32.EXE $(FIX)/NETPROBE.EXE \
+           $(FIX)/MODALSRV.EXE $(FIX)/MODALCLI.EXE
+GUESTBAT = $(wildcard tests/guest/*.BAT tests/guest/*.REG tests/guest/*.ID tests/guest/*.INI)
+KIT      = build/mcp9x-kit.iso
+
+# ---- MCP9X.EXE ------------------------------------------------------
+#
+# NET_MODS are the modules that the net thread runs (PLAN.md 4.1.1). They
+# may refer only to each other, to the KERNEL32 and WSOCK32 functions of
+# tools/net-allowed.txt and to the data named there; tools/check_netthread.py
+# checks their object files. A module that calls USER32, creates a thread
+# or a process, or calls a function that waits for Win16Mutex belongs to
+# OTHER_MODS.
+NET_MODS   = net transport_tcp frame auth sha256 nonce buf mem jobs log sys \
+             dbg_net globals hw_port
+OTHER_MODS = main super worker config ini sysinfo threads routes dbg \
+             fs reg proc ui uiinput hw_vol
+MODS       = $(NET_MODS) $(OTHER_MODS)
+
+EXE      = build/MCP9X.EXE
+EXE_DBG  = build/debug/MCP9X.EXE
+OBJS     = $(MODS:%=obj/rel/%.obj)
+OBJS_DBG = $(MODS:%=obj/dbg/%.obj)
+LIBS     = wsock32
+
+GENERATED = include/mcp9x_proto.h bridge/src/mcp9x_bridge/proto.py
+
+.PHONY: all analyze apichk check check-imports check-netthread check-proto clean cppcheck \
+        daemon fixtures gate-selftest guestkit hosttest lint proto smoke toolchain \
+        FORCE
+
+all: daemon check fixtures
+
+toolchain:
+	tools/get-watcom.sh
+
+obj obj/rel obj/dbg build build/debug build/host:
+	mkdir -p $@
+
+proto $(GENERATED): proto/mcp9x.def tools/genproto.py
+	$(PYTHON) -I tools/genproto.py
+
+daemon: $(EXE) $(EXE_DBG)
+
+obj/rel/%.obj: src/daemon/%.c include/mcp9x_proto.h | obj/rel
+	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
+	$(CC) $(CFLAGS) $(DEFS) -DNDEBUG $(INCS) -ad=obj/rel/$*.d -adt=$@ -add=$< -fo=$@ $<
+
+obj/dbg/%.obj: src/daemon/%.c include/mcp9x_proto.h | obj/dbg
+	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
+	$(CC) $(CFLAGS) $(DEFS) -DMCP9X_DEBUG $(INCS) -ad=obj/dbg/$*.d -adt=$@ -add=$< -fo=$@ $<
+
+# $(call linkfile,EXE,MAP,OBJECTS)
+define linkfile
+{ echo "system nt_win"; \
+  echo "name $(1)"; \
+  echo "option quiet"; \
+  echo "option map=$(2)"; \
+  echo "option eliminate"; \
+  echo "option stack=64k"; \
+  echo "runtime windows=4.0"; \
+  for o in $(3); do echo "file $$o"; done; \
+  for l in $(LIBS); do echo "library $$l"; done; \
+}
+endef
+
+$(EXE): $(OBJS) Makefile | build
+	$(call linkfile,$@,build/MCP9X.map,$(OBJS)) > obj/rel/mcp9x.lnk
+	$(LD) @obj/rel/mcp9x.lnk
+
+$(EXE_DBG): $(OBJS_DBG) Makefile | build/debug
+	$(call linkfile,$@,build/debug/MCP9X.map,$(OBJS_DBG)) > obj/dbg/mcp9x.lnk
+	$(LD) @obj/dbg/mcp9x.lnk
+
+# ---- gates -----------------------------------------------------------
+
+check: check-imports check-netthread
+	$(PYTHON) -I tools/genproto.py --check
+
+# Every import must be on the allow-list of functions that Windows 95 RTM
+# has; a build that fails the gate is deleted. tools/apichk-win95rtm.txt is
+# what build/apichk.exe wrote on Windows 95 retail (4.00.950) for the
+# entries of the allow-list; an import that it does not confirm is
+# reported as a warning.
+check-imports: $(EXE) $(EXE_DBG)
+	for exe in $(EXE) $(EXE_DBG); do \
+	    $(PYTHON) -I tools/check_imports.py --objdump $(OBJDUMP) \
+	        --allow tools/allowed-imports.txt --verified tools/apichk-win95rtm.txt \
+	        --list $$exe.imports $$exe \
+	        || { rm -f $$exe; exit 1; }; \
+	done
+
+check-netthread: $(OBJS) $(OBJS_DBG)
+	$(PYTHON) -I tools/check_netthread.py --allow tools/net-allowed.txt $(NET_MODS:%=obj/rel/%.obj)
+	$(PYTHON) -I tools/check_netthread.py --allow tools/net-allowed.txt $(NET_MODS:%=obj/dbg/%.obj)
+
+# Both gates must reject a program that calls a function they forbid.
+gate-selftest: | obj build
+	$(CC) $(CFLAGS) $(DEFS) $(INCS) -fo=obj/forbidden.obj tests/gate/forbidden.c
+	$(LD) option quiet system nt_win name build/forbidden.exe file obj/forbidden.obj
+	@if $(PYTHON) -I tools/check_imports.py --objdump $(OBJDUMP) \
+	        --allow tools/allowed-imports.txt build/forbidden.exe; then \
+	    echo "gate-selftest: FAILED, the forbidden import was accepted"; exit 1; \
+	else \
+	    echo "gate-selftest: OK, the forbidden import was rejected"; \
+	fi
+	@if $(PYTHON) -I tools/check_netthread.py --allow tools/net-allowed.txt \
+	        obj/forbidden.obj; then \
+	    echo "gate-selftest: FAILED, the USER32 call was accepted on the net thread"; exit 1; \
+	else \
+	    echo "gate-selftest: OK, the USER32 call was rejected on the net thread"; \
+	fi
+
+# The header must compile, with a 24-byte Mcp9xHeader, for the daemon
+# (Win32), for a VxD (no C runtime) and for the host tests.
+check-proto: include/mcp9x_proto.h | obj
+	$(PYTHON) -I tools/genproto.py --check
+	$(CC) $(CFLAGS) -i=include -i=$(WATCOM)/h -fo=obj/proto_nt.obj tests/gate/proto_size.c
+	$(CC) -q -bt=windows -zl -4r -s -os -wx -we -d0 -zp8 -i=include -fo=obj/proto_vxd.obj tests/gate/proto_size.c
+	gcc -std=c89 -pedantic -Wall -Wextra -Werror -Iinclude -fsyntax-only tests/gate/proto_size.c
+	@echo "check-proto: OK"
+
+# Runs on the target Windows 95 machine to verify the allow-list; built
+# without the C runtime (own entry point, kernel32 only).
+apichk: build/apichk.exe build/ALLOWED.TXT
+build/ALLOWED.TXT: tools/allowed-imports.txt | build
+	cp tools/allowed-imports.txt $@
+build/apichk.exe: tools/apichk.c | obj build
+	$(CC) $(CFLAGS) $(DEFS) $(INCS) -zl -fo=obj/apichk.obj tools/apichk.c
+	$(LD) option quiet format windows nt runtime console=4.0 name $@ \
+	    option start=_apichk_start option nodefaultlibs \
+	    libpath $(WATCOM)/lib386/nt library kernel32 file obj/apichk.obj
+
+# ---- host tests ------------------------------------------------------
+#
+# The modules without a Win32 call are tested with the host compiler,
+# AddressSanitizer and UndefinedBehaviorSanitizer (packages libasan and
+# libubsan); the first error ends the test with exit 1.
+# "make hosttest HOSTSAN=" builds without the sanitizers.
+HOSTCC     ?= gcc
+HOSTSAN    ?= -fsanitize=address,undefined -fno-sanitize-recover=all \
+              -fno-omit-frame-pointer
+HOSTCFLAGS  = -std=c99 -Wall -Wextra -Werror -g $(HOSTSAN) -Iinclude -Isrc/daemon
+HOSTMODS    = sha256 auth frame ini buf
+HOSTSRCS    = $(HOSTMODS:%=src/daemon/%.c)
+export ASAN_OPTIONS ?= fast_unwind_on_malloc=0
+
+build/host/cflags: FORCE | build/host
+	echo '$(HOSTCC) $(HOSTCFLAGS)' | cmp -s - $@ || echo '$(HOSTCC) $(HOSTCFLAGS)' > $@
+
+build/host/test_core: tests/host/test_core.c $(HOSTSRCS) $(wildcard src/daemon/*.h) \
+                      include/mcp9x_proto.h build/host/cflags
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ tests/host/test_core.c $(HOSTSRCS)
+
+# The same modules must also be strict C89: the daemon is built by a C89
+# compiler.
+hosttest: build/host/test_core
+	$(HOSTCC) -std=c89 -pedantic -Wall -Wextra -Werror -Iinclude -Isrc/daemon -fsyntax-only $(HOSTSRCS)
+	build/host/test_core tests/vectors
+
+# ---- Wine ------------------------------------------------------------
+
+smoke: $(EXE_DBG)
+	tools/wine-smoke.sh $(EXE_DBG)
+
+obj/fix $(FIX):
+	mkdir -p $@
+
+obj/fix/%.obj: src/fixtures/%.c | obj/fix
+	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
+	$(CC) $(CFLAGS) $(DEFS) $(INCS) -ad=obj/fix/$*.d -adt=$@ -add=$< -fo=$@ $<
+
+fixtures: $(FIXTURES)
+
+# The fixtures are test programs: not shipped and not import-gated.
+$(FIX)/HANG16.EXE: src/fixtures/hang16.c | obj/fix $(FIX)
+	$(CC16) $(CFLAGS16) $(INCS16) -fo=obj/fix/hang16.obj $<
+	$(LD) option quiet system windows name $@ file obj/fix/hang16.obj
+
+$(FIX)/HANG32.EXE: obj/fix/hang32.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ file $<
+
+$(FIX)/NETPROBE.EXE: obj/fix/netprobe.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ library wsock32 file $<
+
+$(FIX)/MODALSRV.EXE: obj/fix/modalsrv.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ library ole32, oleaut32, uuid file $<
+
+$(FIX)/MODALCLI.EXE: obj/fix/modalcli.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ library ole32, oleaut32, uuid file $<
+
+# ISO 9660 level 1: 8.3 upper-case names, readable by Windows 95.
+guestkit: $(KIT)
+
+$(KIT): $(FIXTURES) $(GUESTBAT) $(EXE) $(EXE_DBG) build/apichk.exe build/ALLOWED.TXT
+	rm -rf obj/guestkit
+	mkdir -p obj/guestkit
+	cp $(FIXTURES) $(EXE) build/apichk.exe build/ALLOWED.TXT obj/guestkit/
+	cp $(EXE_DBG) obj/guestkit/MCP9XD.EXE
+	for f in $(GUESTBAT); do sed 's/$$/\r/' "$$f" > "obj/guestkit/$${f##*/}"; done
+	xorriso -as mkisofs -quiet -V MCP9XKIT -iso-level 1 -o $@ obj/guestkit
+
+lint:
+	ruff check --no-cache tools/ tests/
+	shellcheck tools/*.sh
+
+# Static analysis with the Win32 library description of cppcheck. A
+# finding that is intended has a cppcheck-suppress comment with the reason
+# at its place in the source. HANG32 makes its three child controls with
+# the control id cast to HMENU and does not keep their handles.
+CPPCHECK      ?= cppcheck
+CPPCHECKFLAGS  = -q --std=c89 --inline-suppr --error-exitcode=1 --template=gcc \
+                 --enable=warning,performance,portability \
+                 --platform=win32A --funsigned-char --library=windows \
+                 --suppress=intToPointerCast:src/fixtures/hang32.c \
+                 --suppress=ignoredReturnValue:src/fixtures/hang32.c
+CPPCHECK_SRCS  = $(MODS:%=src/daemon/%.c) src/fixtures/hang32.c \
+                 src/fixtures/netprobe.c src/fixtures/modalsrv.c \
+                 src/fixtures/modalcli.c
+
+cppcheck:
+	$(CPPCHECK) $(CPPCHECKFLAGS) $(DEFS) -D_WIN32 -DMCP9X_DEBUG \
+	    -Iinclude -Isrc/daemon -Isrc/fixtures $(CPPCHECK_SRCS)
+
+analyze:
+	for f in $(HOSTSRCS); do \
+	    $(HOSTCC) -std=c99 -Wall -Wextra -Werror -fanalyzer -Iinclude -Isrc/daemon \
+	        -c -o /dev/null $$f || exit 1; \
+	done
+
+clean:
+	rm -rf obj build
+
+FORCE:
+
+-include $(wildcard obj/fix/*.d obj/rel/*.d obj/dbg/*.d)

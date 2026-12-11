@@ -1,0 +1,214 @@
+# Imports allowed in build/MCP9X.EXE and build/debug/MCP9X.EXE (checked by
+# tools/check_imports.py).
+#
+# Format: dll!Function  [?]  # who uses it
+#
+# A "?" marks an entry that build/apichk.exe has not confirmed on Windows
+# 95 retail (4.00.950); it is reported as a warning. `make apichk` builds
+# the checker and build/ALLOWED.TXT; the checker writes APICHK.OUT on the
+# guest. That file is kept as tools/apichk-win95rtm.txt and passed to the
+# gate with --verified, which removes the warning of every entry it
+# reports as OK and makes a MISSING entry an error.
+#
+# An entry is added only when the daemon or the Open Watcom C runtime
+# starts to import the function.
+
+# --- Open Watcom C runtime (clib3r.lib, multi-threaded, static); some are also called by the daemon ---
+kernel32!CloseHandle                   ?  # CRT file handles; handles of the daemon
+kernel32!CreateEventA                  ?  # CRT thread data; job queues (jobs.c), stop event
+kernel32!CreateThread                  ?  # CRT _beginthreadex: the worker threads, all created at startup (threads.c)
+kernel32!DeleteCriticalSection         ?  # CRT locks
+kernel32!EnterCriticalSection          ?  # CRT locks; job queues and log ring
+kernel32!ExitProcess                   ?  # CRT exit
+kernel32!ExitThread                    ?  # CRT _endthreadex
+kernel32!GetACP                        ?  # CRT multibyte init; code page reported by SYS_HELLO
+kernel32!GetCPInfo                     ?  # CRT multibyte init
+kernel32!GetCommandLineA               ?  # CRT startup
+kernel32!GetCommandLineW               ?  # CRT startup; exported by the KERNEL32.DLL of Windows 95 RTM (a stub on 9x)
+kernel32!GetCurrentThreadId            ?  # CRT thread data
+kernel32!GetFileType                   ?  # CRT handle init
+kernel32!GetModuleFileNameA            ?  # CRT startup (argv[0]); path of MCP9X.EXE (config.c)
+kernel32!GetModuleFileNameW            ?  # CRT startup; exported by the KERNEL32.DLL of Windows 95 RTM (a stub on 9x)
+kernel32!GetModuleHandleA              ?  # CRT startup; RegisterServiceProcess lookup (worker.c)
+kernel32!GetOEMCP                      ?  # CRT multibyte init; code page reported by SYS_HELLO
+kernel32!GetProcAddress                ?  # CRT (GetEnvironmentStrings); RegisterServiceProcess lookup (absent on the NT family)
+kernel32!GetStdHandle                  ?  # CRT handle init
+kernel32!GetVersion                    ?  # CRT startup
+kernel32!InitializeCriticalSection     ?  # CRT locks; job queues and log ring
+kernel32!LeaveCriticalSection          ?  # CRT locks; job queues and log ring
+kernel32!LoadLibraryA                  ?  # CRT startup only; the daemon does not call it
+kernel32!MultiByteToWideChar           ?  # CRT multibyte (implemented on 9x)
+kernel32!ResumeThread                  ?  # CRT _beginthreadex (creates the thread suspended)
+kernel32!SetConsoleCtrlHandler         ?  # CRT signal()
+kernel32!SetEnvironmentVariableA       ?  # CRT putenv
+kernel32!SetLastError                  ?  # CRT thread data
+kernel32!SetStdHandle                  ?  # CRT handle redirection
+kernel32!SetUnhandledExceptionFilter   ?  # CRT exception handling; fault filter of the worker (worker.c)
+kernel32!TlsAlloc                      ?  # CRT per-thread data
+kernel32!TlsFree                       ?  # CRT per-thread data
+kernel32!TlsGetValue                   ?  # CRT per-thread data
+kernel32!TlsSetValue                   ?  # CRT per-thread data
+kernel32!UnhandledExceptionFilter      ?  # CRT exception handling
+kernel32!VirtualAlloc                  ?  # CRT near heap
+kernel32!VirtualFree                   ?  # CRT near heap
+kernel32!VirtualQuery                  ?  # CRT stack size
+kernel32!WriteFile                     ?  # CRT; MCP9X.LOG (log.c)
+user32!CharUpperA                      ?  # CRT multibyte upper case
+
+# --- KERNEL32, called by the daemon ---
+kernel32!CreateFileA                   ?  # MCP9X.INI (GENERIC_READ), MCP9X.LOG
+kernel32!CreateFileMappingA            ?  # supervisor: the mapping MCP9X.Shared (paging file)
+kernel32!CreateMutexA                  ?  # supervisor: MCP9X.Running, one supervisor at a time
+kernel32!CreateProcessA                ?  # supervisor starts the worker; /install starts the supervisor
+kernel32!GetComputerNameA              ?  # SYS_SYSINFO
+kernel32!GetCurrentProcess             ?  # fault filter of the worker
+kernel32!GetCurrentProcessId           ?  # nonce seed; worker PID in MCP9X.Shared
+kernel32!GetExitCodeProcess            ?  # supervisor: exit code of the worker
+kernel32!GetFileSize                   ?  # size of MCP9X.INI
+kernel32!GetLastError                  ?  # ERROR_ALREADY_EXISTS of CreateMutexA
+kernel32!GetProcessHeap                ?  # mem_alloc
+kernel32!GetSystemDirectoryA           ?  # SYS_SYSINFO; called at startup only (waits for Win16Mutex)
+kernel32!GetSystemInfo                 ?  # SYS_SYSINFO
+kernel32!GetSystemTimeAsFileTime       ?  # nonce seed
+kernel32!GetTickCount                  ?  # deadlines, ui stamp, uptime
+kernel32!GetVersionExA                 ?  # SYS_HELLO, SYS_SYSINFO (OSVERSIONINFOA, 148 bytes)
+kernel32!GetWindowsDirectoryA          ?  # SYS_SYSINFO; called at startup only (waits for Win16Mutex)
+kernel32!GlobalMemoryStatus            ?  # SYS_SYSINFO, nonce seed
+kernel32!HeapAlloc                     ?  # mem_alloc
+kernel32!HeapFree                      ?  # mem_free
+kernel32!HeapReAlloc                   ?  # mem_realloc
+kernel32!InterlockedDecrement          ?  # job reference count and counters
+kernel32!InterlockedExchange           ?  # ui stamp
+kernel32!InterlockedIncrement          ?  # job counters; net counter in MCP9X.Shared
+kernel32!IsDBCSLeadByte                ?  # last backslash of the path of MCP9X.EXE
+kernel32!MapViewOfFile                 ?  # view of MCP9X.Shared
+kernel32!OpenEventA                    ?  # worker and /stop: the event MCP9X.Stop
+kernel32!OpenFileMappingA              ?  # worker: MCP9X.Shared
+kernel32!OpenMutexA                    ?  # /install and /stop: is a supervisor running
+kernel32!QueryPerformanceCounter       ?  # nonce seed
+kernel32!ReadFile                      ?  # MCP9X.INI
+kernel32!ReleaseMutex                  ?  # supervisor exit
+kernel32!SetErrorMode                  ?  # no critical-error and no fault dialog in the daemon processes
+kernel32!SetEvent                      ?  # job queues; /stop
+kernel32!SetFilePointer                ?  # append to MCP9X.LOG
+kernel32!Sleep                         ?  # bind retry, /stop wait; DBG_UI_ECHO and DBG_IO_ECHO delay
+kernel32!TerminateProcess              ?  # supervisor ends a worker whose net thread is stuck; fault filter of the worker
+kernel32!WaitForMultipleObjects        ?  # supervisor: stop event or worker exit
+kernel32!WaitForSingleObject           ?  # job queues, stop event, worker exit
+
+# --- ADVAPI32 ---
+advapi32!RegCloseKey                   ?  # /install, /uninstall
+advapi32!RegCreateKeyExA               ?  # /install: HKLM RunServices (KEY_WRITE)
+advapi32!RegDeleteValueA               ?  # /uninstall
+advapi32!RegOpenKeyExA                 ?  # /uninstall (KEY_WRITE)
+advapi32!RegSetValueExA                ?  # /install (REG_SZ)
+
+# --- USER32: the ui worker and the installer commands; never the net thread (tools/check_netthread.py) ---
+user32!DispatchMessageA                ?  # ui worker message loop
+user32!FindWindowA                     ?  # DBG_UI_ECHO (debug build only)
+user32!MessageBoxA                     ?  # result of /install and /uninstall
+user32!MsgWaitForMultipleObjects       ?  # ui worker: wait for a job or a message
+user32!PeekMessageA                    ?  # ui worker message loop
+user32!TranslateMessage                ?  # ui worker message loop
+
+# --- WSOCK32: Winsock 1.1, the net thread (transport_tcp.c) ---
+wsock32!WSACleanup                     ?
+wsock32!WSAGetLastError                ?
+wsock32!WSAStartup                     ?  # version 1.1
+wsock32!__WSAFDIsSet                   ?  # FD_ISSET
+wsock32!accept                         ?
+wsock32!bind                           ?
+wsock32!closesocket                    ?
+wsock32!connect                        ?  # UDP wake socket to 127.0.0.1
+wsock32!getsockname                    ?  # port of the UDP wake socket
+wsock32!htonl                          ?
+wsock32!htons                          ?
+wsock32!ioctlsocket                    ?  # FIONBIO
+wsock32!listen                         ?
+wsock32!recv                           ?
+wsock32!select                         ?  # the one wait of the net thread
+wsock32!send                           ?
+wsock32!setsockopt                     ?  # SO_LINGER: connections are closed with a reset
+wsock32!socket                         ?
+
+# --- file commands (fs.c) ---
+kernel32!CreateDirectoryA              ?  # FS_MKDIR
+kernel32!DeleteFileA                   ?  # FS_DELETE; temporary file of PROC_EXEC
+kernel32!FindClose                     ?  # FS_LIST, FS_STAT
+kernel32!FindFirstFileA                ?  # FS_LIST, FS_STAT
+kernel32!FindNextFileA                 ?  # FS_LIST
+kernel32!GetDiskFreeSpaceA             ?  # FS_DRIVES
+kernel32!GetDriveTypeA                 ?  # FS_DRIVES
+kernel32!GetFileAttributesA            ?  # FS_STAT
+kernel32!GetLogicalDrives              ?  # FS_DRIVES
+kernel32!GetVolumeInformationA         ?  # FS_DRIVES
+kernel32!MoveFileA                     ?  # FS_MOVE
+kernel32!RemoveDirectoryA              ?  # FS_RMDIR
+
+# --- registry commands (reg.c) ---
+advapi32!RegDeleteKeyA                 ?  # REG_DELETE_KEY
+advapi32!RegEnumKeyExA                 ?  # REG_ENUM, REG_DELETE_KEY
+advapi32!RegEnumValueA                 ?  # REG_ENUM
+advapi32!RegQueryInfoKeyA              ?  # REG_DELETE_KEY
+advapi32!RegQueryValueExA              ?  # REG_GET, REG_ENUM
+
+# --- process commands (proc.c) ---
+kernel32!CreateToolhelp32Snapshot      ?  # PROC_LIST
+kernel32!GetEnvironmentVariableA       ?  # PROC_EXEC: COMSPEC
+kernel32!GetShortPathNameA             ?  # PROC_EXEC: name of the output file
+kernel32!GetTempFileNameA              ?  # PROC_EXEC: output file
+kernel32!GetTempPathA                  ?  # PROC_EXEC: output file
+kernel32!OpenProcess                   ?  # PROC_KILL, PROC_READ_MEM, PROC_WRITE_MEM
+kernel32!Process32First                ?  # PROC_LIST
+kernel32!Process32Next                 ?  # PROC_LIST
+kernel32!ReadProcessMemory             ?  # PROC_READ_MEM
+kernel32!WriteProcessMemory            ?  # PROC_WRITE_MEM
+
+# --- volume commands (hw_vol.c) ---
+kernel32!DeviceIoControl               ?  # calls to VWIN32: sectors and volume locks
+
+# --- window commands (ui.c), ui worker only ---
+user32!ExitWindowsEx                   ?  # SYS_RESET
+user32!GetClassNameA                   ?  # UI_WINDOW_TREE
+user32!GetDesktopWindow                ?  # UI_WINDOW_TREE
+user32!GetDlgCtrlID                    ?  # UI_WINDOW_TREE
+user32!GetMenu                         ?  # UI_GET_MENU, UI_INVOKE_MENU
+user32!GetMenuItemCount                ?  # UI_GET_MENU, UI_INVOKE_MENU
+user32!GetMenuItemInfoA                ?  # UI_GET_MENU, UI_INVOKE_MENU
+user32!GetMenuStringA                  ?  # UI_GET_MENU: text of an item that has a bitmap
+user32!GetSystemMenu                   ?  # UI_GET_MENU, UI_INVOKE_MENU
+user32!GetWindow                       ?  # UI_WINDOW_TREE
+user32!GetWindowLongA                  ?  # UI_WINDOW_TREE
+user32!GetWindowRect                   ?  # UI_WINDOW_TREE, UI_CAPTURE
+user32!GetWindowThreadProcessId        ?  # UI_WINDOW_TREE, UI_TYPE_TEXT
+user32!IsIconic                        ?  # UI_WINDOW_TREE, UI_WINDOW_ACTION
+user32!IsMenu                          ?  # UI_GET_MENU, UI_INVOKE_MENU
+user32!IsWindow                        ?  # every UI command that takes a window
+user32!IsWindowEnabled                 ?  # UI_WINDOW_TREE
+user32!IsWindowVisible                 ?  # UI_WINDOW_TREE
+user32!IsZoomed                        ?  # UI_WINDOW_TREE
+user32!PostMessageA                    ?  # UI_MESSAGES, UI_INVOKE_MENU, UI_WINDOW_ACTION, UI_TYPE_TEXT
+user32!SendMessageTimeoutA             ?  # every message that the ui worker sends
+user32!SetFocus                        ?  # UI_WINDOW_ACTION: focus
+user32!SetForegroundWindow             ?  # UI_WINDOW_ACTION
+
+# --- capture and input (uiinput.c), ui worker only ---
+gdi32!BitBlt                           ?  # UI_CAPTURE
+gdi32!CreateCompatibleDC               ?  # UI_CAPTURE
+gdi32!CreateDIBSection                 ?  # UI_CAPTURE
+gdi32!DeleteDC                         ?  # UI_CAPTURE
+gdi32!DeleteObject                     ?  # UI_CAPTURE
+gdi32!GdiFlush                         ?  # UI_CAPTURE
+gdi32!SelectObject                     ?  # UI_CAPTURE
+user32!AttachThreadInput               ?  # UI_TYPE_TEXT: focus window of the foreground thread
+user32!GetClientRect                   ?  # UI_CAPTURE
+user32!GetDC                           ?  # UI_CAPTURE
+user32!GetFocus                        ?  # UI_TYPE_TEXT
+user32!GetForegroundWindow             ?  # UI_TYPE_TEXT
+user32!GetSystemMetrics                ?  # UI_CAPTURE, UI_INPUT
+user32!GetWindowDC                     ?  # UI_CAPTURE
+user32!MapVirtualKeyA                  ?  # UI_INPUT, UI_TYPE_TEXT
+user32!ReleaseDC                       ?  # UI_CAPTURE
+user32!VkKeyScanA                      ?  # UI_TYPE_TEXT
+user32!keybd_event                     ?  # UI_INPUT, UI_TYPE_TEXT
+user32!mouse_event                     ?  # UI_INPUT

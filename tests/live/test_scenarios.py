@@ -1,0 +1,444 @@
+"""The exit scenarios of phase 2, through the tools of the bridge.
+
+Each test drives a program of the guest with the MCP tools only: no
+screenshot and no synthetic input. The tests need a Windows 9x guest
+(the common-control tools need its shared arena) and the fixture
+HANG32.EXE in C:\\MCP9X; on another daemon they are skipped.
+
+    uv run --project bridge pytest tests/live/test_scenarios.py --guest 10.0.9.98
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
+
+from mcp9x_bridge.errors import BridgeError
+
+if TYPE_CHECKING:
+    from conftest import Guest, GuestRun
+
+TEST_KEY = "Software\\MCP9X-Test"
+NOTE_PATH = "C:\\MCP9X\\SCENARIO.TXT"
+NOTE_TEXT = "Written through the bridge.\r\nSecond line: \u00e9\u00f3\u00fc 123\r\n"
+# File types that the Explorer of Windows 9x hides by default.
+HIDDEN_TYPES = (".sys", ".dll", ".vxd", ".386", ".drv")
+
+Scenario = Callable[["Guest"], Awaitable[None]]
+
+
+async def attempt(guest: Guest, tool: str, /, **arguments: Any) -> None:
+    """Calls a tool whose failure does not matter (cleaning up)."""
+    with contextlib.suppress(BridgeError):
+        await guest.mcp_client.call_tool(tool, arguments)
+
+
+def run_on_windows_9x(guest_run: GuestRun, scenario: Scenario) -> None:
+    """Runs the scenario; skips the test when the daemon is not on Windows 9x."""
+
+    async def body(guest: Guest) -> None:
+        guest.need_win9x("a scenario of phase 2")
+        await scenario(guest)
+
+    guest_run(body)
+
+
+async def wait_for(
+    probe: Callable[[], Awaitable[Any]], what: str, seconds: float = 10.0
+) -> Any:
+    """Calls `probe` until its result is true; returns that result."""
+    deadline = time.monotonic() + seconds
+    while True:
+        result = await probe()
+        if result:
+            return result
+        assert time.monotonic() < deadline, f"{what}: not reached in {seconds:g} s"
+        await asyncio.sleep(0.25)
+
+
+async def windows(
+    guest: Guest, class_name: str, pid: int | None = None
+) -> list[dict[str, Any]]:
+    found = await guest.call("ui_find_window", class_name=class_name)
+    return [w for w in found["windows"] if pid is None or w["pid"] == pid]
+
+
+async def children(guest: Guest, hwnd: int, max_depth: int = 1) -> list[dict[str, Any]]:
+    tree = await guest.call("ui_get_window_tree", root=hwnd, max_depth=max_depth)
+    return tree["windows"]
+
+
+def control(
+    nodes: list[dict[str, Any]], class_name: str, ident: int | None = None
+) -> int:
+    """The handle of the one control with this class (and control id)."""
+    found = [
+        node["hwnd"]
+        for node in nodes
+        if node["class"].lower() == class_name.lower()
+        and (ident is None or node["id"] == ident)
+    ]
+    assert len(found) == 1, (class_name, ident, [(n["class"], n["id"]) for n in nodes])
+    return found[0]
+
+
+async def close_all(guest: Guest, class_name: str) -> None:
+    for window in await windows(guest, class_name):
+        await attempt(guest, "ui_window_action", hwnd=window["hwnd"], action="close")
+
+    async def gone() -> bool:
+        return not await windows(guest, class_name)
+
+    await wait_for(gone, f"windows of class {class_name} closed")
+
+
+# -- Notepad -----------------------------------------------------------
+
+
+def test_notepad_text_is_saved_through_the_save_as_dialog(guest_run: GuestRun) -> None:
+    async def scenario(guest: Guest) -> None:
+        await attempt(guest, "fs_delete", path=NOTE_PATH)
+        pid = (await guest.call("proc_exec", command="notepad.exe"))["pid"]
+        try:
+            notepad = (
+                await wait_for(lambda: windows(guest, "Notepad", pid), "Notepad window")
+            )[0]
+            hwnd = notepad["hwnd"]
+            edit = control(await children(guest, hwnd), "Edit")
+            await guest.call("ui_set_text", hwnd=edit, text=NOTE_TEXT)
+
+            invoked = await guest.call(
+                "ui_invoke_menu", hwnd=hwnd, path="File > Save As..."
+            )
+            assert invoked["posted"] is True
+            dialog = (
+                await wait_for(lambda: windows(guest, "#32770", pid), "Save As dialog")
+            )[0]
+            assert dialog["text"] == "Save As"
+
+            async def dialog_controls() -> list[dict[str, Any]]:
+                nodes = await children(guest, dialog["hwnd"])
+                return (
+                    nodes
+                    if any(n["class"] == "Edit" and n["id"] == 1152 for n in nodes)
+                    else []
+                )
+
+            nodes = await wait_for(dialog_controls, "controls of the Save As dialog")
+            await guest.call(
+                "ui_set_text", hwnd=control(nodes, "Edit", 1152), text=NOTE_PATH
+            )
+            await guest.call("ui_click", hwnd=control(nodes, "Button", 1))
+
+            async def dialog_gone() -> bool:
+                return not await windows(guest, "#32770", pid)
+
+            await wait_for(dialog_gone, "Save As dialog closed")
+            saved = await guest.call("fs_read", path=NOTE_PATH, encoding="text")
+            assert saved["text"] == NOTE_TEXT
+            assert saved["eof"] is True
+
+            await guest.call("ui_invoke_menu", hwnd=hwnd, path="File > Exit")
+
+            async def notepad_gone() -> bool:
+                return not await windows(guest, "Notepad", pid)
+
+            await wait_for(notepad_gone, "Notepad closed by File > Exit")
+        finally:
+            await attempt(guest, "proc_kill", pid=pid)
+            await attempt(guest, "fs_delete", path=NOTE_PATH)
+
+    run_on_windows_9x(guest_run, scenario)
+
+
+# -- Registry Editor ---------------------------------------------------
+
+
+def shown_data(value: dict[str, Any]) -> str:
+    """The text of the Data column of the Registry Editor for a value."""
+    if value["type"] == "REG_DWORD":
+        return f"0x{value['value']:08x} ({value['value']})"
+    return f'"{value["value"]}"'
+
+
+def test_registry_editor_value_is_changed_through_edit_modify(
+    guest_run: GuestRun,
+) -> None:
+    async def scenario(guest: Guest) -> None:
+        await close_all(guest, "RegEdit_RegEdit")
+        await attempt(
+            guest, "reg_delete_key", root="HKCU", path=TEST_KEY, recursive=True
+        )
+        await guest.call("reg_create_key", root="HKCU", path=TEST_KEY)
+        await guest.call(
+            "reg_set_value",
+            root="HKCU",
+            path=TEST_KEY,
+            name="Text",
+            value="hello",
+            type="REG_SZ",
+        )
+        await guest.call(
+            "reg_set_value",
+            root="HKCU",
+            path=TEST_KEY,
+            name="Number",
+            value=7,
+            type="REG_DWORD",
+        )
+        pid = (await guest.call("proc_exec", command="regedit.exe"))["pid"]
+        try:
+            hwnd = (
+                await wait_for(
+                    lambda: windows(guest, "RegEdit_RegEdit"), "Regedit window"
+                )
+            )[0]["hwnd"]
+            nodes = await children(guest, hwnd, max_depth=3)
+            tree = control(nodes, "SysTreeView32")
+            values = control(nodes, "SysListView32")
+
+            # The Registry Editor fills its tree a moment after the window appears.
+            async def tree_filled() -> bool:
+                return bool((await guest.call("ui_treeview_get", hwnd=tree))["items"])
+
+            await wait_for(tree_filled, "tree of the Registry Editor filled")
+            key_path = "My Computer > HKEY_CURRENT_USER > Software"
+            expanded = await guest.call("ui_treeview_expand", hwnd=tree, path=key_path)
+            assert "MCP9X-Test" in expanded["children"]
+            await guest.call(
+                "ui_treeview_select", hwnd=tree, path=f"{key_path} > MCP9X-Test"
+            )
+
+            async def value_rows() -> list[dict[str, Any]]:
+                listed = await guest.call("ui_listview_get", hwnd=values)
+                return listed["rows"] if listed["item_count"] == 3 else []
+
+            rows = await wait_for(value_rows, "value list of the test key")
+            shown = {row["cells"][0]: row["cells"][1] for row in rows}
+            stored = await guest.call("reg_list_key", root="HKCU", path=TEST_KEY)
+            assert {v["name"]: shown_data(v) for v in stored["values"]} == {
+                name: data for name, data in shown.items() if name != "(Default)"
+            }
+            assert shown["(Default)"] == "(value not set)"
+
+            await guest.call("ui_listview_select", hwnd=values, text="Text")
+            invoked = await guest.call(
+                "ui_invoke_menu", hwnd=hwnd, path="Edit > Modify"
+            )
+            assert invoked["posted"] is True
+            dialog = (
+                await wait_for(
+                    lambda: windows(guest, "#32770", pid), "Edit String dialog"
+                )
+            )[0]
+            assert dialog["text"] == "Edit String"
+            fields = await children(guest, dialog["hwnd"])
+            await guest.call(
+                "ui_set_text",
+                hwnd=control(fields, "Edit", 1001),
+                text="changed through the bridge",
+            )
+            await guest.call("ui_click", hwnd=control(fields, "Button", 1))
+
+            async def changed() -> bool:
+                value = await guest.call(
+                    "reg_get_value", root="HKCU", path=TEST_KEY, name="Text"
+                )
+                return value["value"] == "changed through the bridge"
+
+            await wait_for(changed, "new value in the registry")
+            after = await guest.call("ui_listview_get", hwnd=values)
+            assert ["Text", '"changed through the bridge"'] in [
+                r["cells"] for r in after["rows"]
+            ]
+            await close_all(guest, "RegEdit_RegEdit")
+        finally:
+            await attempt(guest, "proc_kill", pid=pid)
+            await attempt(
+                guest, "reg_delete_key", root="HKCU", path=TEST_KEY, recursive=True
+            )
+
+    run_on_windows_9x(guest_run, scenario)
+
+
+# -- Explorer ----------------------------------------------------------
+
+
+async def open_explorer(guest: Guest) -> dict[str, Any]:
+    """Opens an Explorer window on C:\\ and returns its node."""
+    await close_all(guest, "CabinetWClass")
+    await guest.call("proc_exec", command="explorer.exe C:\\")
+    return (await wait_for(lambda: windows(guest, "CabinetWClass"), "Explorer window"))[
+        0
+    ]
+
+
+async def explorer_names(guest: Guest, hwnd: int) -> list[str]:
+    """The names in the list view of an Explorer window, once it is filled."""
+
+    async def list_view() -> list[dict[str, Any]]:
+        nodes = await children(guest, hwnd, max_depth=4)
+        return [n for n in nodes if n["class"] == "SysListView32"]
+
+    # The first Explorer window after a start of Windows gets its controls
+    # some seconds after the window itself.
+    listing = (await wait_for(list_view, "list view of the Explorer window", 30.0))[0][
+        "hwnd"
+    ]
+    counts: list[int] = []
+
+    async def filled() -> list[str]:
+        listed = await guest.call("ui_listview_get", hwnd=listing, count=1000)
+        counts.append(listed["item_count"])
+        steady = len(counts) >= 3 and counts[-1] == counts[-2] == counts[-3] > 0
+        return [row["cells"][0] for row in listed["rows"]] if steady else []
+
+    return await wait_for(filled, "list view of the Explorer window filled")
+
+
+def test_explorer_shows_the_entries_that_fs_list_reports(guest_run: GuestRun) -> None:
+    async def scenario(guest: Guest) -> None:
+        window = await open_explorer(guest)
+        try:
+            shown = [
+                name.lower() for name in await explorer_names(guest, window["hwnd"])
+            ]
+            listed = await guest.call("fs_list", directory="C:\\")
+            assert listed["truncated"] is False
+            not_shown = []
+            for entry in listed["entries"]:
+                name = entry["name"].lower()
+                if {"hidden", "system"} & set(entry["attributes"]):
+                    continue
+                if name.endswith(HIDDEN_TYPES):
+                    continue
+                # The Explorer hides the extension of a registered type.
+                stem = name.rsplit(".", 1)[0]
+                if name in shown:
+                    shown.remove(name)
+                elif stem in shown:
+                    shown.remove(stem)
+                else:
+                    not_shown.append(entry["name"])
+            assert (not_shown, shown) == ([], [])
+        finally:
+            await close_all(guest, "CabinetWClass")
+
+    run_on_windows_9x(guest_run, scenario)
+
+
+# The command of File > New > Folder in the menu of the Explorer of Windows
+# 95 retail. The Explorer of Windows 98 SE has no window menu to read the
+# id from, and it runs the same command when the id is posted to its window.
+EXPLORER_NEW_FOLDER = 29281
+WM_COMMAND = 0x0111
+
+
+def test_explorer_makes_a_folder(guest_run: GuestRun) -> None:
+    async def scenario(guest: Guest) -> None:
+        window = await open_explorer(guest)
+        made: set[str] = set()
+        try:
+            await explorer_names(guest, window["hwnd"])
+            before = {
+                e["name"]
+                for e in (await guest.call("fs_list", directory="C:\\"))["entries"]
+            }
+            menu = await guest.call("ui_get_menu", hwnd=window["hwnd"])
+            if menu["count"]:
+                invoked = await guest.call(
+                    "ui_invoke_menu", hwnd=window["hwnd"], path="File > New > Folder"
+                )
+                assert invoked["id"] == EXPLORER_NEW_FOLDER
+            else:
+                # Its menu bar is a toolbar (PLAN.md section 10, item 14).
+                invoked = await guest.call(
+                    "ui_send_message",
+                    hwnd=window["hwnd"],
+                    msg=WM_COMMAND,
+                    wparam=EXPLORER_NEW_FOLDER,
+                    mode="post",
+                )
+            assert invoked["posted"] is True
+
+            async def new_entries() -> set[str]:
+                listed = await guest.call("fs_list", directory="C:\\")
+                return {e["name"] for e in listed["entries"]} - before
+
+            made |= await wait_for(new_entries, "new folder in C:\\")
+            assert made == {"New Folder"}
+            assert "New Folder" in await explorer_names(guest, window["hwnd"])
+        finally:
+            for name in made:
+                await attempt(guest, "fs_rmdir", path=f"C:\\{name}")
+            await close_all(guest, "CabinetWClass")
+
+    run_on_windows_9x(guest_run, scenario)
+
+
+# -- HANG32 ------------------------------------------------------------
+
+
+def test_a_window_that_does_not_answer_fails_alone(guest_run: GuestRun) -> None:
+    async def scenario(guest: Guest) -> None:
+        # The window procedure stops returning 2 s after the start, for 12 s.
+        started = time.monotonic()
+        pid = (await guest.call("proc_exec", command="C:\\MCP9X\\HANG32.EXE 2 12"))[
+            "pid"
+        ]
+        try:
+            window = (
+                await wait_for(lambda: windows(guest, "Hang32", pid), "HANG32 window")
+            )[0]
+            edit = control(await children(guest, window["hwnd"]), "Edit")
+            if time.monotonic() - started < 1.5:
+                assert (await guest.call("ui_get_text", hwnd=edit))[
+                    "text"
+                ] == "edit text"
+            await asyncio.sleep(max(0.0, 4.0 - (time.monotonic() - started)))
+
+            began = time.monotonic()
+            top = await guest.call("ui_get_window_tree")
+            assert time.monotonic() - began < 2.0
+            node = next(w for w in top["windows"] if w["hwnd"] == window["hwnd"])
+            assert node.get("hung") is True
+            assert all(
+                w.get("hung") is True for w in await children(guest, window["hwnd"])
+            )
+
+            assert "E_TIMEOUT" in await guest.error("ui_get_text", hwnd=edit)
+            assert "E_TIMEOUT" in await guest.error("ui_set_text", hwnd=edit, text="x")
+
+            # Everything else works while that window does not answer.
+            health = await guest.call("sys_health")
+            assert health["state"] == "ok"
+            assert health["ui_stalled_flag"] is False
+            progman = (await windows(guest, "Progman"))[0]
+            assert (await guest.call("ui_get_text", hwnd=progman["hwnd"]))["text"] == (
+                "Program Manager"
+            )
+            assert (await guest.call("fs_list", directory="C:\\MCP9X"))["entries"]
+            assert (await guest.call("proc_list"))["count"] > 0
+            assert time.monotonic() - started < 13.0, "the checks ran past the hold"
+
+            async def answers_again() -> bool:
+                found = await guest.call(
+                    "ui_get_window_tree", root=window["hwnd"], max_depth=1
+                )
+                return not any(w.get("hung") for w in found["windows"])
+
+            await wait_for(answers_again, "HANG32 answers again", 20.0)
+            assert (await guest.call("ui_get_text", hwnd=edit))["text"] == "edit text"
+            await guest.call("ui_window_action", hwnd=window["hwnd"], action="close")
+
+            async def closed() -> bool:
+                return not await windows(guest, "Hang32", pid)
+
+            await wait_for(closed, "HANG32 closed")
+        finally:
+            await attempt(guest, "proc_kill", pid=pid)
+
+    run_on_windows_9x(guest_run, scenario)

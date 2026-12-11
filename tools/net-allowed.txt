@@ -1,0 +1,71 @@
+# Names that the net-thread modules of MCP9X.EXE may refer to (checked by
+# tools/check_netthread.py; the modules are NET_MODS in the Makefile).
+#
+# Format: kind!name  # basis
+#   kernel32, wsock32   a function of that DLL
+#   data                a data object defined outside the net-thread modules
+#   rtl                 a helper of the compiler or of its startup code
+#
+# The net thread must keep running while a 16-bit task holds Win16Mutex.
+# A function is listed only with a basis:
+#   "loop"    the select() loop of NETPROBE.EXE called it on every pass of
+#             the measurement in docs/STALL.md, on Windows 95 retail and
+#             on Windows 98 SE, and the loop never stood longer than 299 ms;
+#   "probe X" probe X of that measurement returned during the hold;
+#   "daemon"  not called by NETPROBE; the stall test of the daemon
+#             (tests/live/test_stall.py) runs it during the hold.
+# A function that docs/STALL.md lists as waiting must never be added:
+# CreateThread, CreateProcessA, TerminateProcess, LoadLibraryA,
+# GetWindowsDirectoryA, GetSystemDirectoryA, the profile functions, and
+# everything in USER32 and GDI32.
+
+# --- time, waiting, events ---
+kernel32!GetTickCount               # loop
+kernel32!Sleep                      # loop (NETPROBE /sleep mode); the daemon calls it only at startup and exit
+kernel32!WaitForSingleObject        # loop (zero timeout on an event)
+kernel32!SetEvent                   # loop; probe event
+kernel32!CreateEventA               # probe event; called at startup only
+kernel32!OpenEventA                 # called at startup only
+
+# --- locks and counters ---
+kernel32!InitializeCriticalSection  # called at startup only
+kernel32!EnterCriticalSection       # daemon
+kernel32!LeaveCriticalSection       # daemon
+kernel32!InterlockedIncrement       # daemon
+kernel32!InterlockedDecrement       # daemon
+kernel32!InterlockedExchange        # daemon; called by the ui worker
+
+# --- memory ---
+kernel32!GetProcessHeap             # probe alloc
+kernel32!HeapAlloc                  # probe alloc
+kernel32!HeapFree                   # probe alloc
+kernel32!HeapReAlloc                # daemon
+
+# --- log file (log.c): opened at startup, written by the io worker ---
+kernel32!CreateFileA                # probe open; called at startup only
+kernel32!SetFilePointer             # probe read; called at startup only
+kernel32!WriteFile                  # probe append; called by the io worker
+
+# --- Winsock 1.1 ---
+wsock32!WSAStartup                  # called at startup only
+wsock32!WSACleanup                  # called at exit only
+wsock32!WSAGetLastError             # loop
+wsock32!__WSAFDIsSet                # loop (FD_ISSET)
+wsock32!socket                      # called at startup only
+wsock32!bind                        # called at startup only
+wsock32!listen                      # called at startup only
+wsock32!connect                     # called at startup only (UDP wake socket)
+wsock32!getsockname                 # called at startup only
+wsock32!htonl                       # called at startup only
+wsock32!htons                       # called at startup only
+wsock32!ioctlsocket                 # loop (FIONBIO on an accepted socket)
+wsock32!select                      # loop
+wsock32!accept                      # loop; measured in the hold
+wsock32!recv                        # loop
+wsock32!send                        # loop; probe wake (UDP datagram to 127.0.0.1)
+wsock32!closesocket                 # loop
+wsock32!setsockopt                  # daemon (SO_LINGER before every close of a connection)
+
+# --- data defined in routes.c, which is not a net-thread module ---
+data!g_routes                       # the table of commands and workers; the net thread reads it, it does not call the handlers
+data!g_route_count

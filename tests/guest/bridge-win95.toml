@@ -1,0 +1,15 @@
+# Bridge configuration for the Windows 95 retail test VM (docs/TESTING.md).
+# The secret is the one of tests/guest/MCP9X.INI; it protects nothing.
+
+[guest]
+host = "10.0.9.95"
+secret = "test-secret"
+
+[write]
+general = true
+port = false
+sector = false
+procmem = false
+
+[bridge]
+audit_log = "../../build/audit-win95.jsonl"
