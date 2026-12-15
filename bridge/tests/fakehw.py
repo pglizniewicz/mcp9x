@@ -87,7 +87,8 @@ class FakeHardware:
             volume.data[0] = bytes(boot)
         # Drive number to (level, key of the connection that took the lock).
         self.locks: dict[int, tuple[int, int]] = {}
-        # True models Windows 95 retail: no lock level 1.
+        # True models a system other than Windows 98 SE: the daemon offers
+        # no lock level 1 there.
         self.no_lock_levels = False
         # (drive, level, permissions) of every lock that was granted.
         self.granted: list[tuple[int, int, int]] = []

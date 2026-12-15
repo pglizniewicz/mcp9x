@@ -671,12 +671,13 @@ differs from Windows 9x:
 
 ## Checks of 2026-12-15
 
-Checks of four changes to the daemon: the volume lock levels, the thread
-for `ExitWindowsEx` that starts with the other threads, the flag for
-`WSACleanup`, and the short read of `PROC_READ_MEM`. Both guests ran the
-debug build with `tests/guest/MCP9X.INI`. The lock measurements were
-driven with scripts on the host that are not part of the repository; the
-times are those of the client on the host.
+Checks of five changes to the daemon: the volume lock levels, the level
+1 lock offered on Windows 98 SE only, the thread for `ExitWindowsEx`
+that starts with the other threads, the flag for `WSACleanup`, and the
+short read of `PROC_READ_MEM`. Both guests ran the debug build with
+`tests/guest/MCP9X.INI`. The lock measurements were driven with scripts
+on the host that are not part of the repository; the times are those of
+the client on the host.
 
 The change to `PROC_READ_MEM` (a count below the length asked for
 shortens the blob) has no run of its own: such a count was not produced
@@ -806,8 +807,38 @@ Windows Me.
 (`test_level_1_lock_on_volumes_in_use`): on Windows 98 SE a sector write
 and its undoing on `D:`, a write to a sector behind the end of `D:`
 (`E_WIN32`), the level 0 lock after the unlock, and on `C:` the lock
-with a file copy by another program and no sector write; on Windows 95
-retail the refusal of level 1 (`E_UNSUPPORTED`).
+with a file copy by another program and no sector write; on every other
+system it expects the refusal of level 1 (`E_UNSUPPORTED`). The refusal
+was run on Windows 95 retail.
+
+### Level 1 on Windows 98 SE only
+
+The runs above are the only runs in which a level 1 lock was granted,
+all on Windows 98 SE, and what stopped the guest after the level 2
+request is not known. The daemon offers level 1 on Windows 98 SE only
+(`level_1_measured()` in `hw_vol.c`: version 4.10, build 2222) and gives
+`E_UNSUPPORTED` on every other system. The runs above were made with
+builds that offered level 1 from Windows 95 OSR2 on. The build of the
+checks below differs from the last of them only in that check. Its
+results:
+
+| Check | Result |
+| :--- | :--- |
+| `tests/live` | 87 passed and 1 skipped on each system, in 76 s (Windows 95) and 83 s (Windows 98 SE) |
+| `make smoke` under Wine | 77 passed and 11 skipped |
+| `hw_volume_lock` level 1 on `D:` and on `C:`, Windows 98 SE | granted, and the unlock after each was granted |
+| The same on Windows 95 retail | `E_UNSUPPORTED` for both; level 0 on `D:` granted |
+| The same on Windows 98 SE with a build whose check names build 9999 (two bytes of the program differ) | `E_UNSUPPORTED` for both; level 0 on `D:` granted |
+| Batch file of `COMMAND.COM`, 300 copies to `D:`, sector writes meanwhile | 36 writes of 1 sector, 7 ms to 172 ms; 8 writes of 64 sectors, 32 ms to 302 ms; every sector read equal to what was written; the 100 files equal to `WIN.INI` |
+| `WRITE16`, 300 files on `D:`, sector writes meanwhile | 18 writes of 1 sector, 8 ms to 393 ms; 4 writes of 64 sectors, 40 ms to 374 ms; every sector read equal to what was written; no failed `_lcreat` or `_lwrite`; each of the 100 files with its 8192 bytes |
+| `WRITE16`, 6000 files on `C:` (ended within 14.5 s), writes of sector 2096576 with the bytes it held meanwhile | 20 writes, 387 ms to 560 ms; every read equal; no failed `_lcreat` or `_lwrite`; each of the 100 files with its 8192 bytes |
+
+After each of the three runs with another writer `HW_VOL_UNLOCK` was
+granted and `SYS_HEALTH` showed no stall and no pending job; on `D:` the
+level 0 lock was granted after the unlock. No system other than Windows
+98 SE and Windows 95 retail was tested. A measurement of level 1 on
+Windows 95 OSR2, Windows 98 or Windows Me needs a build whose check
+admits that system.
 
 ### The daemon log of the Windows 98 SE guest
 
@@ -887,6 +918,7 @@ section on the suspend of Windows 95 came from another client.
 
 ### `tests/live`
 
-87 passed and 1 skipped on each system, in 73 s (Windows 95) and 89 s
-(Windows 98 SE). The skipped test needs a daemon without the write class
-`procmem`.
+With the build before the check for Windows 98 SE: 87 passed and 1
+skipped on each system, in 73 s (Windows 95) and 89 s (Windows 98 SE).
+The skipped test needs a daemon without the write class `procmem`. The
+table of "Level 1 on Windows 98 SE only" has the run with that check.

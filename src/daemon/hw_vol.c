@@ -18,6 +18,9 @@
 #define SECTOR       512
 #define MAX_SECTORS  64
 #define OSR2_BUILD   1111
+/* Windows 98 SE, as GetVersionEx reports it. */
+#define W98SE_MINOR  10
+#define W98SE_BUILD  2222
 
 typedef struct {
     DWORD ebx;
@@ -95,6 +98,20 @@ static DWORD dos_call(DWORD code, Regs *regs)
 static int has_7305(void)
 {
     return (g_sys.os_build & 0xFFFF) >= OSR2_BUILD;
+}
+
+/*
+ * The level 1 lock is offered on the only system on which it was
+ * measured, Windows 98 SE (docs/TESTING.md). On Windows 95 retail the
+ * lock levels can deadlock (KB Q176905). On the other systems no run was
+ * made, and on Windows 98 SE a level 2 request that a client sent as a
+ * request of its own was not answered, and the desktop did not react to a
+ * key press afterwards.
+ */
+static int level_1_measured(void)
+{
+    return g_sys.os_major == 4 && g_sys.os_minor == W98SE_MINOR &&
+           (g_sys.os_build & 0xFFFF) == W98SE_BUILD;
 }
 
 static DWORD sector_io(u8 drive, u32 sector, u16 count, u8 *data, int write)
@@ -313,7 +330,7 @@ void hw_vol_lock(Job *job)
     if (!job_allowed(job, MCP9X_W_SECTOR)) {
         return;
     }
-    if (!open_vwin32() || (level > 0 && !has_7305())) {
+    if (!open_vwin32() || (level > 0 && !level_1_measured())) {
         job_fail(job, MCP9X_E_UNSUPPORTED);
         return;
     }

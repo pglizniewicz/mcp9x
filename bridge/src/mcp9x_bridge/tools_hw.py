@@ -375,8 +375,9 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "while a program has a file of the volume open, so it cannot be "
             "taken on the drive that Windows runs from. `level` 1 can be "
             "taken on a volume with open files, the drive that Windows runs "
-            "from included (tested on Windows 98 SE); Windows 95 retail has "
-            "no level 1 (E_UNSUPPORTED). `permissions` is used with level 1 "
+            "from included. The daemon offers level 1 on Windows 98 SE only, "
+            "the only system on which it was tested; every other system "
+            "gives E_UNSUPPORTED. `permissions` is used with level 1 "
             "only and has two bits (Win32 SDK): value 1 allows the writes of "
             "other programs, value 2 makes their new file mappings fail. "
             "`permissions` 1 (default): other programs go on reading and "
@@ -433,13 +434,16 @@ def register(server: MCPServer, bridge: Bridge) -> None:
                     "free."
                 ),
                 proto.E_UNSUPPORTED: (
-                    "This guest has no such lock: level 1 does not exist on "
-                    "Windows 95 retail."
+                    "The daemon offers level 1 on Windows 98 SE only, the only "
+                    "system on which sector writes under it were tested. On "
+                    "Windows 95 retail the lock levels can deadlock "
+                    "(KB Q176905); on the other systems no test was run. "
+                    "Level 0 works on a volume that has no open file."
                 ),
                 proto.E_WIN32: (
                     "Windows refused the lock. With level 0 the usual cause is "
-                    "an open file on the volume; level 1 can be taken on "
-                    "such a volume. The code is a DOS error code."
+                    "an open file on the volume; on Windows 98 SE level 1 can "
+                    "be taken on such a volume. The code is a DOS error code."
                 ),
             },
         )

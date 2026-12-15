@@ -23,9 +23,9 @@ if TYPE_CHECKING:
 POST_PORT = 0x80
 # A sector of drive D: that no file of the test guests uses.
 SECTOR = 60000
-# The first build of Windows 95 on which the daemon offers lock level 1
-# (OSR2).
-OSR2_BUILD = 1111
+# The system on which the daemon offers lock level 1, Windows 98 SE, as
+# (os_major, os_minor, os_build).
+LEVEL_1_SYSTEM = (4, 10, 2222)
 
 
 def need(guest: Guest, cap: int, write_class: int, what: str) -> None:
@@ -114,7 +114,12 @@ def test_sectors_are_written_under_a_lock_and_put_back(guest_run: GuestRun) -> N
 def test_level_1_lock_on_volumes_in_use(guest_run: GuestRun) -> None:
     async def scenario(guest: Guest) -> None:
         need(guest, proto.CAP_HW_VOLUME, proto.W_SECTOR, "sector I/O")
-        if int(guest.system["os_build"]) & 0xFFFF < OSR2_BUILD:
+        version = (
+            int(guest.system["os_major"]),
+            int(guest.system["os_minor"]),
+            int(guest.system["os_build"]) & 0xFFFF,
+        )
+        if version != LEVEL_1_SYSTEM:
             refused = await guest.error("hw_volume_lock", drive="C", level=1)
             assert "E_UNSUPPORTED" in refused
             return

@@ -632,14 +632,16 @@ and every file it wrote was complete. With bit 0 clear, a file copy by
 `COMMAND.COM` to the volume did not end within 4 s and returned no error.
 Bit 1 was not tried.
 
-Level 1 gives `E_UNSUPPORTED` on Windows 95 retail (4.00.950), where the
-hierarchy can deadlock (KB Q176905). A level above 1 gives `E_BAD_ARGS`:
-the daemon holds levels 2 and 3 inside `HW_SECTOR_WRITE` only, as the
-Win32 SDK asks for level 3 ("Volume-Locking Guidelines"). On Windows 98
-SE the request for a level 2 lock that a client sent as a request of its
-own got no answer, and the desktop did not react to a key press
-afterwards (`docs/TESTING.md`). A lock request for a drive that is locked
-already gives `E_BUSY`.
+Level 1 gives `E_UNSUPPORTED` on every system but Windows 98 SE
+(4.10.2222), the only system on which it was measured. On Windows 95
+retail (4.00.950) the hierarchy can deadlock (KB Q176905); on Windows 95
+OSR2, Windows 98 and Windows Me no run was made. A level above 1 gives
+`E_BAD_ARGS`: the daemon holds levels 2 and 3 inside `HW_SECTOR_WRITE`
+only, as the Win32 SDK asks for level 3 ("Volume-Locking Guidelines").
+On Windows 98 SE the request for a level 2 lock that a client sent as a
+request of its own got no answer, and the desktop did not react to a key
+press afterwards (`docs/TESTING.md`). A lock request for a drive that is
+locked already gives `E_BUSY`.
 
 Unlock request: `u8 drive`. `E_BAD_ARGS` when the session holds no lock on
 the drive. `E_WIN32` when Windows refuses the unlock call; the session

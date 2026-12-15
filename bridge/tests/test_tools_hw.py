@@ -349,15 +349,15 @@ async def test_lock_levels(guest: FakeGuest) -> None:
         await tools.call("hw_volume_lock", drive="D", permissions=3)
         await tools.call("hw_volume_unlock", drive="D")
         guest.hw.no_lock_levels = True
-        retail = await tools.error("hw_volume_lock", drive="C", level=1)
+        other_system = await tools.error("hw_volume_lock", drive="C", level=1)
         level = await tools.error("hw_volume_lock", drive="C", level=2)
         bits = await tools.error("hw_volume_lock", drive="C", level=1, permissions=4)
     assert shared == {"drive": "C", "level": 1, "locked": True}
     assert written["sectors_written"] == 1
     assert guest.hw.volumes[C_DRIVE].data[9] == data
     assert guest.hw.granted == [(C_DRIVE, 1, 1), (C_DRIVE, 1, 2), (D_DRIVE, 0, 0)]
-    assert "E_UNSUPPORTED" in retail
-    assert "Windows 95 retail" in retail
+    assert "E_UNSUPPORTED" in other_system
+    assert "level 1 on Windows 98 SE only" in other_system
     assert "level must be from 0 to 1; it is 2" in level
     assert "permissions must be from 0 to 3; it is 4" in bits
     assert sent(guest, proto.HW_VOL_LOCK) == 4
