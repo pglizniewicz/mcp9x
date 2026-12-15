@@ -10,8 +10,6 @@
  */
 #include "mcp9x.h"
 
-#include <process.h>
-
 #define MENUITEMINFO_SIZE_V4 44     /* cbSize of Windows 95 and NT 4.0 */
 #define EM_GETLINE_MSG       0x00C4
 #define MAX_HUNG             16
@@ -830,21 +828,37 @@ void ui_window_action(Job *job)
 #define RESET_DELAY_MS 500
 
 static volatile LONG s_reset_running;
+static volatile LONG s_reset_how;   /* the flags of the next ExitWindowsEx */
+static HANDLE        s_reset_event; /* auto-reset: sys_reset asks for a call */
+
+int reset_init(void)
+{
+    s_reset_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+    return s_reset_event ? 0 : -1;
+}
 
 /*
  * ExitWindowsEx on a thread of its own. Without EWX_FORCE the call does
  * not return while a program asks the user whether to save a document,
  * and the ui worker has to stay free to answer that dialog. The delay
- * lets the response to SYS_RESET leave first.
+ * lets the response to SYS_RESET leave first. The thread starts with the
+ * other threads and waits for the event: CreateThread does not return
+ * while Win16Mutex is held (docs/STALL.md).
  */
-static unsigned __stdcall reset_thread(void *arg)
+unsigned __stdcall reset_thread(void *arg)
 {
-    Sleep(RESET_DELAY_MS);
-    if (!ExitWindowsEx((UINT)(DWORD)arg, 0)) {
-        log_text_u("ui: ExitWindowsEx failed, error ", GetLastError());
+    (void)arg;
+    for (;;) {
+        if (WaitForSingleObject(s_reset_event, INFINITE) != WAIT_OBJECT_0) {
+            Sleep(1000);
+            continue;
+        }
+        Sleep(RESET_DELAY_MS);
+        if (!ExitWindowsEx((UINT)s_reset_how, 0)) {
+            log_text_u("ui: ExitWindowsEx failed, error ", GetLastError());
+        }
+        InterlockedExchange((LONG *)&s_reset_running, 0);
     }
-    InterlockedExchange((LONG *)&s_reset_running, 0);
-    return 0;
 }
 
 void sys_reset(Job *job)
@@ -853,8 +867,6 @@ void sys_reset(Job *job)
     u32 mode;
     u8 force;
     UINT how;
-    unsigned tid;
-    HANDLE thread;
 
     rd_init(&r, job->in, job->in_len);
     mode = rd_u32(&r);
@@ -874,11 +886,11 @@ void sys_reset(Job *job)
         job_fail(job, MCP9X_E_BUSY);
         return;
     }
-    thread = (HANDLE)_beginthreadex(NULL, 0, reset_thread, (void *)(DWORD)how, 0, &tid);
-    if (!thread) {
+    InterlockedExchange((LONG *)&s_reset_how, (LONG)how);
+    if (!SetEvent(s_reset_event)) {
+        DWORD err = GetLastError();
+
         InterlockedExchange((LONG *)&s_reset_running, 0);
-        job_fail(job, MCP9X_E_BUSY);
-        return;
+        job_fail_win32(job, err);
     }
-    CloseHandle(thread);
 }

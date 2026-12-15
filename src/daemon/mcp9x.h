@@ -239,6 +239,8 @@ void ui_capture(Job *job);
 void ui_input(Job *job);
 void ui_type_text(Job *job);
 void sys_reset(Job *job);
+/* Creates the event of the reset thread. Returns 0 on success. */
+int  reset_init(void);
 
 void hw_sector_read(Job *job);
 void hw_sector_write(Job *job);
@@ -273,6 +275,8 @@ unsigned __stdcall pulse_thread(void *arg);
 unsigned __stdcall ui_thread(void *arg);
 unsigned __stdcall io_thread(void *arg);
 unsigned __stdcall exec_thread(void *arg);
+/* ui.c: calls ExitWindowsEx when sys_reset() asks for it. */
+unsigned __stdcall reset_thread(void *arg);
 
 /* ---- processes ---------------------------------------------------- */
 

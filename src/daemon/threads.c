@@ -1,7 +1,7 @@
 /*
- * threads.c - the worker threads. All of them start in jobs_init(), before
- * the net thread serves: CreateThread does not return while Win16Mutex is
- * held (docs/STALL.md).
+ * threads.c - the worker threads. All of them start in threads_start(),
+ * before the net thread serves: CreateThread does not return while
+ * Win16Mutex is held (docs/STALL.md).
  */
 #include <process.h>
 
@@ -36,8 +36,11 @@ int threads_start(void)
 {
     int i;
 
+    if (reset_init() != 0) {
+        return -1;
+    }
     if (start_thread(pulse_thread) != 0 || start_thread(ui_thread) != 0 ||
-        start_thread(io_thread) != 0) {
+        start_thread(io_thread) != 0 || start_thread(reset_thread) != 0) {
         return -1;
     }
     for (i = 0; i < EXEC_THREADS; i++) {
