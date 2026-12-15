@@ -890,6 +890,14 @@ the free space. Neither was corrected. The guest has `AutoScan=0` in
 improper shutdown. PLAN.md, section 10, item 19 has the open question
 for the daemon.
 
+On 2026-12-15 both errors were repaired with ScanDisk for Windows
+(Standard test, "Repair the error" for each). With the daemon running,
+ScanDisk reported "must restart" after the first repair, because the
+daemon writes its log during the scan; `MCP9XD.EXE /stop` before the scan
+avoided it. A second Standard scan ended with "did not find any errors
+on this drive", and the daemon was started again and accepted a
+connection on port 9800. `MCP9X.OLD` is still on the guest.
+
 ### The reset thread
 
 `SYS_RESET` creates no thread. The thread that calls `ExitWindowsEx`
