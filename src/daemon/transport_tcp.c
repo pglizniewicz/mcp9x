@@ -23,6 +23,8 @@ static SOCKET s_listen = INVALID_SOCKET;
 static SOCKET s_wake_rx = INVALID_SOCKET;
 static SOCKET s_wake_tx = INVALID_SOCKET;
 static SOCKET s_link[TP_MAX_LINKS];
+static int    s_wsa_up;             /* 1 from a WSAStartup that succeeded
+                                       until the next WSACleanup */
 
 static int set_nonblocking(SOCKET s)
 {
@@ -79,6 +81,7 @@ int tp_open(u32 retry_ms)
     if (err != 0) {
         return err;
     }
+    s_wsa_up = 1;
     err = open_wake();
     if (err != 0) {
         return err;
@@ -104,7 +107,9 @@ int tp_open(u32 retry_ms)
         }
         Sleep(250);
     }
-    if (listen(s_listen, TP_MAX_LINKS) != 0 || set_nonblocking(s_listen) != 0) {
+    /* The socket is made non-blocking before listen(), because tp_close()
+       calls accept() on the listening socket until accept() fails. */
+    if (set_nonblocking(s_listen) != 0 || listen(s_listen, TP_MAX_LINKS) != 0) {
         return WSAGetLastError();
     }
     return 0;
@@ -139,7 +144,12 @@ void tp_close(void)
         closesocket(s_wake_tx);
         s_wake_tx = INVALID_SOCKET;
     }
-    WSACleanup();
+    /* The caller closes the transport also after a tp_open() that failed,
+       and WSAStartup may be the call that failed there. */
+    if (s_wsa_up) {
+        s_wsa_up = 0;
+        WSACleanup();
+    }
 }
 
 /* Takes one waiting connection. Returns the link, or -1. */
