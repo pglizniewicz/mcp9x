@@ -219,8 +219,14 @@ void proc_read_mem(Job *job)
     }
     buf_u32(&job->out, length);
     dst = buf_extend(&job->out, length);
-    if (dst && !ReadProcessMemory(proc, (LPCVOID)address, dst, length, &got)) {
-        job_fail_win32(job, GetLastError());
+    if (dst) {
+        if (!ReadProcessMemory(proc, (LPCVOID)address, dst, length, &got)) {
+            job_fail_win32(job, GetLastError());
+        } else if (got < length) {
+            /* The blob holds the bytes that the call reported as read. */
+            job->out.len -= length - got;
+            buf_patch_u32(&job->out, 0, got);
+        }
     }
     CloseHandle(proc);
 }
