@@ -106,9 +106,9 @@ rest of the hold (`p 416089 340 41631 41631` in `win98se-first.log`).
 * The `select()` loop with a timeout works as the `net` thread on both
   systems; the zero-timeout fallback of PLAN.md 4.1.1 is not needed.
 * The loopback UDP wake-up works during a stall.
-* Every thread exists before the daemon serves: `net`, `ui`, `io`, `com`
-  and a fixed pool of `exec` threads. Nothing calls `CreateThread` after
-  startup.
+* Every thread exists before the daemon serves: `net`, `ui`, `io`, `com`,
+  `pulse`, `reset` and a fixed pool of `exec` threads. Nothing calls
+  `CreateThread` after startup.
 * The `net` thread does not call `GetWindowsDirectoryA`,
   `GetSystemDirectoryA`, the profile API, `LoadLibraryA`, `CreateThread`,
   `CreateProcessA` or `TerminateProcess`. Values of that kind are read once

@@ -656,7 +656,7 @@ power settings were not read.
 ### Under Wine
 
 `make smoke` runs the live tests against the debug build under Wine: 77
-passed and 10 skipped (the tests that need Windows 9x or a display). Two
+passed and 11 skipped (the tests that need Windows 9x or a display). Two
 runs at the same time fail each other's tests, because they share the
 prefix `.cache/wine` and port 19800. For the commands of phase 2 Wine
 differs from Windows 9x:
@@ -668,3 +668,225 @@ differs from Windows 9x:
 * `SetForegroundWindow` fails for the daemon (Win32 error 5).
 * Without a display, programs with windows end at once; the UI checks
   need `tools/headless.sh`.
+
+## Checks of 2026-12-15
+
+Checks of four changes to the daemon: the volume lock levels, the thread
+for `ExitWindowsEx` that starts with the other threads, the flag for
+`WSACleanup`, and the short read of `PROC_READ_MEM`. Both guests ran the
+debug build with `tests/guest/MCP9X.INI`. The lock measurements were
+driven with scripts on the host that are not part of the repository; the
+times are those of the client on the host.
+
+The change to `PROC_READ_MEM` (a count below the length asked for
+shortens the blob) has no run of its own: such a count was not produced
+on the guests. The live tests of `PROC_READ_MEM` pass.
+
+### Volume lock levels on Windows 98 SE
+
+The Win32 SDK describes the levels ("Locking Hierarchy"): level 1, then
+level 2, then level 3, one lock call each; each unlock call goes down one
+level; direct writes to a volume with open files should be made only at
+level 3, where other programs cannot read the volume. Its "Volume-Locking
+Guidelines" ask for the shortest time at level 3, for no call there that
+yields or that makes Windows load code, and for all the code of a level 3
+lock inside the processing of one message. KB Q176905 describes a
+deadlock between a 32-bit program that holds level 2 and asks for
+level 3 and a 16-bit process that makes a 16-bit API call for write
+access to the volume and owns the kernel32 lock. The article says that
+32-bit code has no workaround, and that Windows 95 OSR2 has the fix.
+
+A build of the daemon that is not in the repository passed each lock
+request to Windows, so that a client could take level 1, 2 and 3 with
+three requests:
+
+| Step | Result |
+| :--- | :--- |
+| `HW_VOL_LOCK` level 1, permissions 0, on `D:` | granted |
+| `HW_SECTOR_WRITE` of sector 60000 under that level 1 lock, nothing above it (first run) | Windows accepted the write; read back equal |
+| `HW_VOL_LOCK` level 2 as the next lock request | no answer in 6 s (first run) and in 9 s (second run) |
+| The guest after that request | the desktop did not open the Start menu on Ctrl+Esc (both runs). In the first run a new connection to the port was accepted and its hello got no answer in 3 s, and ICMP echo was answered; neither was tried in the second run. Each run ended with a hard reset of the VM. |
+
+In the first run another program had listed `D:` and run one more
+command, and the session had written and read the sector, between the
+level 1 request and the level 2 request. The second run was on a guest
+started for it: the session wrote and read the sector under a level 0
+lock, released that lock, and sent the level 1 request and the level 2
+request with nothing between them. Whether the lock call for level 2
+returned inside the daemon was not seen in either run.
+
+The build of the repository lets a session hold level 0 or level 1. A
+sector write under level 1 takes level 2 and level 3, writes, and makes
+two unlock calls, all inside a single request (`write_at_level_3` in
+`src/daemon/hw_vol.c`). The rows of the next table were measured with a
+build that had this sequence; the handling of an unlock call that fails
+was changed after them. "Another program" is `COMMAND.COM`, started with
+`PROC_EXEC` and captured output.
+
+| Step | Result |
+| :--- | :--- |
+| `D:`, level 1, permissions 1; `HW_SECTOR_WRITE` of sector 60000, three writes | each answered, 4 ms to 32 ms; the sector read back began with the bytes written (the live test below compares all 512) |
+| `SYS_HEALTH` after such a write | no stall, no pending job |
+| Another program lists `D:` and copies a file to `D:` while the lock is held | both ended with exit code 0; the file was in the next listing |
+| `HW_VOL_UNLOCK`, then `HW_VOL_LOCK` level 0 on `D:` | both granted: no level of the hierarchy was left |
+| `HW_VOL_LOCK` level 2 as a request | `E_BAD_ARGS` from the daemon |
+| `D:`, level 1, permissions 0: another program lists `D:` | exit code 0 |
+| The same lock: another program copies a file to `D:` | not ended after 4 s; no file in the listing. A DOS box (`WINOA386.MOD`) was in the process list after the unlock and was ended with `PROC_KILL`; that the copy had started it was not checked by its process id, and what the copy waited for was not read. |
+| The same lock: `FS_LIST` of `D:` by the daemon, two sector writes | answered (the writes after 3 ms and 18 ms) |
+| The session ends with a level 1 lock on `D:` after a sector write | the next session got level 0 on `D:` 2 s later. With the build of the repository, the level 0 request of the next session, sent as its first request, was granted after 3 ms. On Windows 95, where the first session held level 0, the request was granted after 5 ms, and the log has "hw: released the lock of drive 3". |
+| `C:` (FAT32, the volume that Windows runs from): level 0 | Win32 error 5 |
+| `C:`, level 1, permissions 1 | granted, after 667 ms the first time and 32 ms the second (the lock call passes device category 08h for this FAT32 volume too) |
+| Another program lists a directory of `C:`, copies a file to the root of `C:` and deletes it while the lock is held | exit code 0 each time |
+| `C:` under that lock: sector 2096576, the last of the volume, written with the 512 bytes it held; twice | answered after 33 ms and 64 ms; read back equal |
+| `HW_VOL_UNLOCK` of `C:`; `SYS_HEALTH`; another program lists a directory of `C:` | granted after 57 ms and 112 ms; no stall; exit code 0 |
+
+The next runs write sectors while another program writes files. With the
+default permissions of the bridge, other programs can write to a volume
+in use while a session holds the lock. The first writer is a program in
+a DOS box: a batch file run by `COMMAND.COM` copied `WIN.INI` (6819
+bytes) to 100 file names on the volume, 3, 30 or 60 times over. From its
+start until its end the client sent `HW_SECTOR_WRITE` under a level 1
+lock with permissions 1, one request after the other. On `D:` nine
+requests wrote sector 60000, then two wrote the 64 sectors from 60000 on
+(a pattern, then zeros), and so on. The client read the sectors back
+after each request but those that wrote 64 sectors of zeros; a read at
+the end of the run found the zeros. On `C:` each request wrote sector
+2096576 with the 512 bytes read from it just before, and the client read
+the sector back. These runs used the build of the repository.
+
+| Volume | Copies by the batch file | The batch file ended within | Writes of 1 sector in that time | Writes of 64 sectors in that time |
+| :--- | :--- | :--- | :--- | :--- |
+| `D:` | 300 | 5.1 s | 36, 9 ms to 198 ms | 8, 38 ms to 336 ms |
+| `D:` | 300 | 4.8 s | 36, 6 ms to 199 ms | 8, 37 ms to 271 ms |
+| `D:` | 3000 | 29.8 s | 108, 9 ms to 355 ms | 24, 36 ms to 465 ms |
+| `D:` | 6000 | 57.6 s | 180, 72 ms to 400 ms | 40, 98 ms to 605 ms |
+| `C:` | 3000 | 54.5 s | 160, 10 ms to 968 ms | none |
+
+In every run each read back was equal to what the request had written,
+the batch file ended, the 100 files were equal to `WIN.INI`, and
+`HW_VOL_UNLOCK` was granted. On `D:` the level 0 lock was granted after
+the unlock. `SYS_HEALTH` was read after the second run of 300 copies and
+after the run on `C:` and showed no stall and no pending job. Without
+the other program a write of 64 sectors took 37 ms to 42 ms (six
+writes). An earlier build with the same lock sequence had made one run
+of each size on `D:` and one run on `C:`; the results were the same
+apart from the times.
+
+The second writer is a 16-bit Windows program, the other party of KB
+Q176905. `WRITE16.EXE`, written for these runs and not part of the
+repository, creates 100 files per round through the 16-bit KERNEL file
+functions (`_lcreat`, two `_lwrite` calls of 4096 bytes, `_lclose`) and
+empties its message queue after each file. At its end it writes to a
+file the number of files for which `_lcreat` or `_lwrite` failed. While
+the program ran, the client sent the same `HW_SECTOR_WRITE` requests as
+in the runs with the batch file, under a level 1 lock with permissions
+1, and read the sectors as in those runs.
+
+| Volume | Files written by `WRITE16` | `WRITE16` ended within | Writes of 1 sector in that time | Writes of 64 sectors in that time |
+| :--- | :--- | :--- | :--- | :--- |
+| `D:` | 300 | 2.0 s | 18, 10 ms to 284 ms | 4, 39 ms to 405 ms |
+| `D:` | 12000 | 43.3 s | 81, 35 ms to 385 ms | 18, 41 ms to 435 ms |
+| `C:` | 6000 | 14.5 s | 20, 386 ms to 546 ms | none |
+| `C:` | 40000 | 99.2 s | 160, 10 ms to 555 ms | none |
+
+In every run each sector that the client read after a request held what
+the request had written, `WRITE16` ended and reported no failed
+`_lcreat` or `_lwrite`, each of the 100 files, which every round writes
+again, held the 8192 bytes that `WRITE16` writes to a file, `SYS_HEALTH`
+showed no stall and no pending job, and `HW_VOL_UNLOCK` was granted. On
+`D:` the level 0 lock was granted after the unlock.
+
+Not run: a level 2 or level 3 request that reaches Windows without the
+level below it; a Win32 program as the other writer; a sector write
+under permissions 0 while another program writes; bit 1 of the
+permissions; an unlock call that fails; Windows 95 OSR2, Windows 98 and
+Windows Me.
+
+`tests/live/test_hw.py` tests the level 1 lock
+(`test_level_1_lock_on_volumes_in_use`): on Windows 98 SE a sector write
+and its undoing on `D:`, a write to a sector behind the end of `D:`
+(`E_WIN32`), the level 0 lock after the unlock, and on `C:` the lock
+with a file copy by another program and no sector write; on Windows 95
+retail the refusal of level 1 (`E_UNSUPPORTED`).
+
+### The daemon log of the Windows 98 SE guest
+
+The log of the daemon on the Windows 98 SE guest, `C:\MCP9X\MCP9X.LOG`,
+has 49136 bytes, 16 bytes less than 12 clusters of 4096 bytes. Its last
+lines are a stop and a start of the daemon at seconds 48 to 51 of a run
+of Windows, which fits the deploy that followed the second of the two
+hard resets after the level 2 requests (above). The file has no line of
+what the daemon did after that deploy: sessions, the next deploy, and
+two restarts of Windows through `SYS_RESET`. The directory entry has the
+time 16:52 on the clock of the guest; the next deploy was made at 16:52
+host time, and the file is closed when the daemon stops. In the time
+after it the daemon had the file open (a second open for writing failed
+with Win32 error 32) and went on answering requests. `log_flush()` does
+not look at the result of `WriteFile`, and nothing in the responses of
+the daemon shows that its log has stopped.
+
+The daemon was stopped, the file renamed to `MCP9X.OLD`, and the daemon
+started again. The FAT, read with `HW_SECTOR_READ`, has a chain of 13
+clusters for `MCP9X.OLD`, and the directory entry has the 49136 bytes.
+Windows does not extend the file: `FS_WRITE` of 64 bytes at its end
+fails with Win32 error 5. The same request to a copy of the file made
+with `COPY` is accepted, and the copy then has 13 clusters in the FAT
+and in its size. The daemon, the same program as before the rename,
+wrote a new `MCP9X.LOG`, also after sector writes under a level 1 lock
+on `D:` and on `C:`.
+
+Two observations suggest that the file had a chain of 13 clusters and a
+size inside the 12th before the two hard resets. In the file, the lines
+of an earlier run of Windows end with a line of tick 994833 (connection
+2 of a worker). The lines after it are a start of the daemon at second
+12 of a run of Windows and a stop at second 38, which fits the first
+deploy of the checks of this day: the guest was started for them 69 s
+before that deploy and 192 s before the first hard reset, so the run
+with tick 994833 is an earlier one. The 13th cluster starts with lines
+of connections 8 to 10, with ticks up to 1005342. Both fit a run of
+Windows that ended after the log had received its 13th cluster and
+before the directory entry had received a size that includes it. When
+that run took place and how it ended is not recorded. After the lines of
+the earlier run the file has the lines of two runs of Windows, each with
+a stop of the daemon. The run between the two hard resets had no stop of
+the daemon; by that reading its lines are not in the file.
+
+ScanDisk for Windows in preview mode, which corrects nothing, reports
+two errors on `C:` and none on `D:`: the size of `MCP9X.OLD` differs
+from the size in its folder, and the boot area holds invalid values for
+the free space. Neither was corrected. The guest has `AutoScan=0` in
+`MSDOS.SYS`, the setting that turns off the ScanDisk run after an
+improper shutdown. PLAN.md, section 10, item 19 has the open question
+for the daemon.
+
+### The reset thread
+
+`SYS_RESET` creates no thread. The thread that calls `ExitWindowsEx`
+starts with the other threads and waits for an event. The same calls on
+both systems, through the tools of the bridge:
+
+| Step | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| `sys_reset` without `force`, an unsaved text in Notepad | accepted | accepted |
+| A second `sys_reset` at once | `E_BUSY` | `E_BUSY` |
+| The question of Notepad in the window tree | 1.1 s after the call | 0.9 s after the call |
+| `sys_health` while the question is open | no stall | no stall |
+| Cancel clicked; `sys_reset` with `force` 2 s later | accepted; the daemon of the restarted Windows responded 38.1 s after the call | accepted; 28.0 s after the call |
+
+### Reopening the sockets 30 times in a row
+
+`tp_close()` calls `WSACleanup` only after a `WSAStartup` that
+succeeded, and `tp_open()` makes the listening socket non-blocking
+before the socket listens. One client sent `DBG_NET_DOWN` 30 times in a
+row on each system. Every round closes all sockets, calls `WSACleanup`
+and `WSAStartup`, and opens the sockets again. A session was open again
+0.5 s to 0.7 s after each request, and `restarts` of `SYS_HEALTH` did
+not change: the same worker served all rounds. The client of these runs
+waits 0.2 s or more between its connection attempts; the 0.3 s in the
+section on the suspend of Windows 95 came from another client.
+
+### `tests/live`
+
+87 passed and 1 skipped on each system, in 73 s (Windows 95) and 89 s
+(Windows 98 SE). The skipped test needs a daemon without the write class
+`procmem`.

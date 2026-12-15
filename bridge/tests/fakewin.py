@@ -1504,6 +1504,13 @@ class FakeWindows:
                 return bytes(self.files.get(rest).data).decode(self.codec, "replace")
             except Refused:
                 return f"File not found - {rest}\r\n"
+        if word.upper() == "COPY":
+            source, _, target = rest.partition(" ")
+            try:
+                self.files.put(target.strip(), bytes(self.files.get(source).data))
+            except Refused:
+                return f"File not found - {source}\r\n"
+            return "        1 file(s) copied\r\n"
         return "Bad command or file name\r\n"
 
     def _image(self, reader: Reader) -> tuple[Process, int]:

@@ -295,7 +295,10 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "afterwards. The lock ends with the session, so after a lost "
             "connection take it again. More than 64 sectors go in several "
             "requests: when one of them fails, the error says how many "
-            "sectors from which sector on were written before it. Read the "
+            "sectors from which sector on were written before it. Under a "
+            "level 1 lock other programs cannot read the volume while the "
+            "daemon writes the sectors of one request; between two requests "
+            "they can. Read the "
             "sectors back with hw_sector_read to verify. Windows 9x only. "
             "Needs the write class sector, which is off by default on the "
             "bridge and on the daemon."
@@ -338,6 +341,12 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             }
 
         hints = dict(_SECTOR_HINTS)
+        hints[proto.E_WIN32] += (
+            " Under a level 1 lock there is one more cause: Windows refused "
+            "an unlock call that takes the daemon back to level 1, before or "
+            "after the write (the log of the daemon has 'an unlock call "
+            "failed'). Read the sectors back to see what they hold."
+        )
         hints[proto.E_DENIED] = (
             "The session holds no lock on the volume, or the write class sector "
             "is off on the daemon. Call hw_volume_lock for the drive first; a "
@@ -361,30 +370,45 @@ def register(server: MCPServer, bridge: Bridge) -> None:
     @server.tool(
         description=(
             "Lock a logical volume of the guest for hw_sector_write. `drive` is "
-            "the drive letter. `level` 0 (default) is the exclusive lock: it "
-            "fails while a program has a file of the volume open, so it cannot "
-            "be taken on the drive that Windows runs from. Levels 1 to 3 are "
-            "the lock levels of a disk utility under running Windows "
-            "(`permissions` holds the permission bits of level 1); Windows 95 "
-            "retail has no levels 1 to 3 (E_UNSUPPORTED). While the lock is "
-            "held, other programs cannot use the volume: release it with "
-            "hw_volume_unlock as soon as the write is done. The daemon releases "
-            "the lock when the session ends. Windows 9x only. Needs the write "
-            "class sector."
+            "the drive letter. `level` 0 (default) is the exclusive lock: other "
+            "programs cannot use the volume while it is held, and it fails "
+            "while a program has a file of the volume open, so it cannot be "
+            "taken on the drive that Windows runs from. `level` 1 can be "
+            "taken on a volume with open files, the drive that Windows runs "
+            "from included (tested on Windows 98 SE); Windows 95 retail has "
+            "no level 1 (E_UNSUPPORTED). `permissions` is used with level 1 "
+            "only and has two bits (Win32 SDK): value 1 allows the writes of "
+            "other programs, value 2 makes their new file mappings fail. "
+            "`permissions` 1 (default): other programs go on reading and "
+            "writing the volume while the lock is held; their writes wait "
+            "while the daemon writes sectors, and they can change the volume "
+            "between two calls of the session. Tested on Windows 98 SE with a "
+            "program that copied files during the sector writes. "
+            "`permissions` 0: Windows fails the writes of other programs to "
+            "the volume for as long as the lock is held; in the test on "
+            "Windows 98 SE a file copy by another program had not ended "
+            "after 4 s and had returned no error, so on the drive that "
+            "Windows runs from hold such a lock for the shortest time. "
+            "`permissions` 2: as 0, and new file mappings fail too. "
+            "`permissions` 3: as 1, but new file mappings fail. 2 and 3 were "
+            "not tested. Release the lock with hw_volume_unlock as soon as "
+            "the write is done. The daemon releases it when the session "
+            "ends. "
+            "Windows 9x only. Needs the write class sector."
         ),
         annotations=CHANGES,
     )
     async def hw_volume_lock(
-        drive: str, level: int = 0, permissions: int = 0
+        drive: str, level: int = 0, permissions: int = 1
     ) -> dict[str, Any]:
         async def body(guest: Guest) -> dict[str, Any]:
             unit = drive_of(drive)
-            in_range(level, 0, 3, "level")
-            in_range(permissions, 0, 0xFFFF, "permissions")
+            in_range(level, 0, 1, "level")
+            in_range(permissions, 0, 3, "permissions")
             need_volumes(guest)
             await guest.request(
                 proto.HW_VOL_LOCK,
-                hwmsg.pack_vol_lock(unit, level, permissions),
+                hwmsg.pack_vol_lock(unit, level, permissions if level else 0),
                 changes=True,
             )
             return {"drive": chr(ord("A") + unit), "level": level, "locked": True}
@@ -397,19 +421,25 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             write_class=proto.W_SECTOR,
             hints={
                 proto.E_BUSY: (
-                    "One of two causes. The daemon holds a lock on this drive "
-                    "already: release it with hw_volume_unlock before you take "
-                    "another one. Or its worker is still in an earlier request "
-                    "that ran past its deadline: sys_health then names a busy "
-                    "worker; repeat the call when it is free."
+                    "One of three causes. The session holds a lock on this "
+                    "drive already: release it with hw_volume_unlock before "
+                    "you take another one. Or an earlier session took the "
+                    "lock, and Windows has refused the unlock call of the "
+                    "daemon (its log has the error). The daemon makes that "
+                    "call again every second, so repeat the call later. Or "
+                    "the worker of the daemon is still in an "
+                    "earlier request that ran past its deadline: sys_health "
+                    "then names a busy worker; repeat the call when it is "
+                    "free."
                 ),
                 proto.E_UNSUPPORTED: (
-                    "This guest has no such lock: levels 1 to 3 do not exist on "
+                    "This guest has no such lock: level 1 does not exist on "
                     "Windows 95 retail."
                 ),
                 proto.E_WIN32: (
                     "Windows refused the lock. With level 0 the usual cause is "
-                    "an open file on the volume. The code is a DOS error code."
+                    "an open file on the volume; level 1 can be taken on "
+                    "such a volume. The code is a DOS error code."
                 ),
             },
         )
@@ -417,7 +447,7 @@ def register(server: MCPServer, bridge: Bridge) -> None:
     @server.tool(
         description=(
             "Release the lock that hw_volume_lock took on a logical volume of "
-            "the guest. `drive` is the drive letter. A drive that the daemon "
+            "the guest. `drive` is the drive letter. A drive that the session "
             "has not locked gives E_BAD_ARGS. Windows 9x only. Needs the write "
             "class sector."
         ),
@@ -440,8 +470,8 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             write_class=proto.W_SECTOR,
             hints={
                 proto.E_BAD_ARGS: (
-                    "The daemon holds no lock on this drive: none was taken, or "
-                    "it ended with an earlier session."
+                    "The session holds no lock on this drive: none was taken, "
+                    "or it ended with an earlier session."
                 )
             },
         )

@@ -87,8 +87,10 @@ class FakeHardware:
             volume.data[0] = bytes(boot)
         # Drive number to (level, key of the connection that took the lock).
         self.locks: dict[int, tuple[int, int]] = {}
-        # True models Windows 95 retail: no lock levels 1 to 3.
+        # True models Windows 95 retail: no lock level 1.
         self.no_lock_levels = False
+        # (drive, level, permissions) of every lock that was granted.
+        self.granted: list[tuple[int, int, int]] = []
 
     def snapshot(self) -> dict[str, object]:
         """Ports, sectors and locks, for a comparison."""
@@ -201,8 +203,9 @@ class FakeHardware:
     def _lock(self, conn_key: int, payload: bytes) -> bytes:
         if len(payload) != 4:
             raise HwRefused(proto.E_BAD_ARGS)
-        drive, level, _permissions = struct.unpack("<BBH", payload)
-        if drive > 25 or level > 3:
+        drive, level, permissions = struct.unpack("<BBH", payload)
+        # The daemon holds levels 2 and 3 only inside a sector write.
+        if drive > 25 or level > 1:
             raise HwRefused(proto.E_BAD_ARGS)
         self._allowed(proto.W_SECTOR)
         self._volumes_exist()
@@ -214,13 +217,15 @@ class FakeHardware:
         if level == 0 and volume.open_files:
             raise _win32(ERROR_ACCESS_DENIED)
         self.locks[drive] = (level, conn_key)
+        self.granted.append((drive, level, permissions))
         return b""
 
-    def _unlock(self, _conn_key: int, payload: bytes) -> bytes:
+    def _unlock(self, conn_key: int, payload: bytes) -> bytes:
         if len(payload) != 1:
             raise HwRefused(proto.E_BAD_ARGS)
         drive = payload[0]
-        if drive > 25 or drive not in self.locks:
+        lock = self.locks.get(drive)
+        if drive > 25 or lock is None or lock[1] != conn_key:
             raise HwRefused(proto.E_BAD_ARGS)
         del self.locks[drive]
         return b""

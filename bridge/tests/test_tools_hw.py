@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from fakeguest import FakeGuest
 
 ALL = proto.W_GENERAL | proto.W_PORT | proto.W_SECTOR
+C_DRIVE = 2
 D_DRIVE = 3
 
 
@@ -158,10 +159,10 @@ async def test_sector_write_needs_a_lock(guest: FakeGuest, tmp_path: Path) -> No
     assert "E_DENIED" in unlocked
     assert "Call hw_volume_lock for the drive first" in unlocked
     assert lock == {"drive": "D", "level": 0, "locked": True}
-    # E_BUSY has two causes; the hint names both.
+    # The hint names the causes of E_BUSY; two of them are checked here.
     assert "E_BUSY" in twice
-    assert "The daemon holds a lock on this drive already" in twice
-    assert "its worker is still in an earlier request" in twice
+    assert "The session holds a lock on this drive already" in twice
+    assert "is still in an earlier request" in twice
     assert written == {
         "drive": "D",
         "sector": 60000,
@@ -333,18 +334,33 @@ async def test_sector_write_takes_whole_sectors_only(guest: FakeGuest) -> None:
 
 async def test_lock_levels(guest: FakeGuest) -> None:
     guest.write_classes = ALL
+    data = b"\x5a" * 512
     async with tools_for(guest, write_classes=ALL) as tools:
-        # A level above 0 can be taken while files are open.
-        shared = await tools.call("hw_volume_lock", drive="C", level=1, permissions=1)
+        # Level 1 can be taken while files are open, and a sector write
+        # succeeds under it.
+        shared = await tools.call("hw_volume_lock", drive="C", level=1)
+        written = await tools.call(
+            "hw_sector_write", drive="C", sector=9, data=data.hex()
+        )
         await tools.call("hw_volume_unlock", drive="C")
+        await tools.call("hw_volume_lock", drive="C", level=1, permissions=2)
+        await tools.call("hw_volume_unlock", drive="C")
+        # The permissions apply to level 1 only: level 0 is sent with permissions 0.
+        await tools.call("hw_volume_lock", drive="D", permissions=3)
+        await tools.call("hw_volume_unlock", drive="D")
         guest.hw.no_lock_levels = True
         retail = await tools.error("hw_volume_lock", drive="C", level=1)
-        level = await tools.error("hw_volume_lock", drive="C", level=4)
+        level = await tools.error("hw_volume_lock", drive="C", level=2)
+        bits = await tools.error("hw_volume_lock", drive="C", level=1, permissions=4)
     assert shared == {"drive": "C", "level": 1, "locked": True}
+    assert written["sectors_written"] == 1
+    assert guest.hw.volumes[C_DRIVE].data[9] == data
+    assert guest.hw.granted == [(C_DRIVE, 1, 1), (C_DRIVE, 1, 2), (D_DRIVE, 0, 0)]
     assert "E_UNSUPPORTED" in retail
     assert "Windows 95 retail" in retail
-    assert "level must be from 0 to 3; it is 4" in level
-    assert sent(guest, proto.HW_VOL_LOCK) == 2
+    assert "level must be from 0 to 1; it is 2" in level
+    assert "permissions must be from 0 to 3; it is 4" in bits
+    assert sent(guest, proto.HW_VOL_LOCK) == 4
     assert guest.hw.locks == {}
 
 

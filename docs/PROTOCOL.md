@@ -191,8 +191,8 @@ Request: `u32 mode` (0 = restart Windows, 1 = shut down, 2 = log off),
 `u8 force` (1 = `EWX_FORCE`: programs are not asked). Needs the write
 class `W_GENERAL`. Response: empty. The daemon answers first and calls
 `ExitWindowsEx` 500 ms later on a thread of its own; `E_BUSY` while an
-earlier call has not returned. A failure of the call is written to the
-log only. The caller sees the result from outside: the connection ends,
+earlier call has not returned, `E_WIN32` when the daemon could not signal
+that thread. A failure of `ExitWindowsEx` is written to the log only. The caller sees the result from outside: the connection ends,
 and after a restart the daemon of the next run of Windows answers.
 Three fields of `SYS_HEALTH` tell which daemon answers, without a clock
 of the caller: `tick` starts at zero with Windows; `tick - uptime_ms` is
@@ -590,16 +590,65 @@ Write request: `u8 drive`, `u32 sector`, `blob data` (a multiple of 512
 bytes, at most 64 sectors); write class `W_SECTOR`, and the session must
 hold a lock on the volume (`HW_VOL_LOCK`), else `E_DENIED`.
 
+Under a level 0 lock the daemon writes at once. Under a level 1 lock it
+reads the sectors first, so that a sector outside the volume fails while
+the volume is still at level 1; then it takes level 2 and level 3 of the
+locking hierarchy of Windows, writes, and goes back to level 1 before it
+answers. The Win32 SDK says that a direct write to a volume with open
+files should be made only at level 3, where other programs cannot read
+the volume. While the daemon is above level 1, the writes of other
+programs wait or fail according to the permissions of the lock
+(`HW_VOL_LOCK`). One request is one such step: when the caller sends a
+write in several requests, other programs read the volume between the
+requests and, with permission bit 0 set, write to it.
+
+An unlock call of such a request can fail. A level above 1 then stays
+held, and the response is `E_WIN32` with the code of that call (with the
+code of the write, when the write failed too). When the call that failed
+followed the write, the sectors were written. When it is the call at the
+start of a request, which gives back a level that an earlier request
+left held, nothing was written. The daemon makes the unlock call again
+after every request of the `io` worker and at least once a second.
+
 ### `HW_VOL_LOCK` (0x0412), `HW_VOL_UNLOCK` (0x0413)
 
-Lock request: `u8 drive`, `u8 level` (0 to 3), `u16 permissions` (for
-level 1). Write class `W_SECTOR`. Level 0 is the exclusive lock and fails
-while the volume has open files. Levels 1 to 3 give `E_UNSUPPORTED` on
-Windows 95 retail (4.00.950), where they can deadlock. A drive that the
-daemon has locked already gives `E_BUSY`. Response: empty.
-Unlock request: `u8 drive`. `E_BAD_ARGS` when the daemon holds no lock on
-the drive. Response: empty. The daemon releases the locks of a session
-when the session ends.
+Lock request: `u8 drive`, `u8 level` (0 or 1), `u16 permissions` (used
+for level 1; for level 0 the daemon passes 0 to Windows). Write class
+`W_SECTOR`. Response: empty.
+
+Level 0 is the exclusive lock and fails while the volume has open files.
+Level 1 is the first level of the locking hierarchy and can be taken on a
+volume with open files, the volume that Windows runs from among them.
+Its permissions, as the Win32 SDK describes them:
+
+| Bit | Set | Clear |
+| :--- | :--- | :--- |
+| 0 | write operations of other programs are allowed; they wait during a sector write of the session | write operations of other programs are failed for as long as the lock is held |
+| 1 | new file mappings of other programs are failed | new file mappings are allowed; they wait during a sector write of the session |
+
+Measured on Windows 98 SE (`docs/TESTING.md`): with bit 0 set, a program
+that copied files to the volume went on while the session wrote sectors,
+and every file it wrote was complete. With bit 0 clear, a file copy by
+`COMMAND.COM` to the volume did not end within 4 s and returned no error.
+Bit 1 was not tried.
+
+Level 1 gives `E_UNSUPPORTED` on Windows 95 retail (4.00.950), where the
+hierarchy can deadlock (KB Q176905). A level above 1 gives `E_BAD_ARGS`:
+the daemon holds levels 2 and 3 inside `HW_SECTOR_WRITE` only, as the
+Win32 SDK asks for level 3 ("Volume-Locking Guidelines"). On Windows 98
+SE the request for a level 2 lock that a client sent as a request of its
+own got no answer, and the desktop did not react to a key press
+afterwards (`docs/TESTING.md`). A lock request for a drive that is locked
+already gives `E_BUSY`.
+
+Unlock request: `u8 drive`. `E_BAD_ARGS` when the session holds no lock on
+the drive. `E_WIN32` when Windows refuses the unlock call; the session
+then still holds the lock. Response: empty.
+
+The daemon releases the locks of a session when the session ends. When
+Windows refuses that unlock call, the lock stays recorded and a lock
+request for the drive gives `E_BUSY`; the daemon makes the call again
+after every request of the `io` worker and at least once a second.
 
 ## Debug commands (builds with `CAP_DEBUG`)
 
