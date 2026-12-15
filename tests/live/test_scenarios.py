@@ -16,6 +16,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from mcp9x_bridge.errors import BridgeError
 
 if TYPE_CHECKING:
@@ -26,6 +27,16 @@ NOTE_PATH = "C:\\MCP9X\\SCENARIO.TXT"
 NOTE_TEXT = "Written through the bridge.\r\nSecond line: \u00e9\u00f3\u00fc 123\r\n"
 # File types that the Explorer of Windows 9x hides by default.
 HIDDEN_TYPES = (".sys", ".dll", ".vxd", ".386", ".drv")
+# Command ids of the menu of Notepad: the same on the five systems measured,
+# in English and in Polish (docs/TESTING.md).
+NOTEPAD_SAVE_AS = 2
+NOTEPAD_EXIT = 28
+# The folder that the Explorer scenarios open. The root of C: of Windows Me
+# shows a page of the Explorer ("Show Files") instead of a file list.
+EXPLORER_DIR = "C:\\MCP9X"
+# The id of the file name box of the Save As dialog: 1152 on Windows 95 and
+# 98 SE, 1148 (inside a ComboBoxEx32) on Windows Me.
+FILE_NAME_IDS = (1152, 1148)
 
 Scenario = Callable[["Guest"], Awaitable[None]]
 
@@ -110,27 +121,27 @@ def test_notepad_text_is_saved_through_the_save_as_dialog(guest_run: GuestRun) -
             edit = control(await children(guest, hwnd), "Edit")
             await guest.call("ui_set_text", hwnd=edit, text=NOTE_TEXT)
 
-            invoked = await guest.call(
-                "ui_invoke_menu", hwnd=hwnd, path="File > Save As..."
-            )
+            invoked = await guest.call("ui_invoke_menu", hwnd=hwnd, id=NOTEPAD_SAVE_AS)
             assert invoked["posted"] is True
             dialog = (
                 await wait_for(lambda: windows(guest, "#32770", pid), "Save As dialog")
             )[0]
-            assert dialog["text"] == "Save As"
 
             async def dialog_controls() -> list[dict[str, Any]]:
-                nodes = await children(guest, dialog["hwnd"])
+                nodes = await children(guest, dialog["hwnd"], max_depth=4)
                 return (
                     nodes
-                    if any(n["class"] == "Edit" and n["id"] == 1152 for n in nodes)
+                    if any(
+                        n["class"] == "Edit" and n["id"] in FILE_NAME_IDS for n in nodes
+                    )
                     else []
                 )
 
             nodes = await wait_for(dialog_controls, "controls of the Save As dialog")
-            await guest.call(
-                "ui_set_text", hwnd=control(nodes, "Edit", 1152), text=NOTE_PATH
+            name_box = next(
+                n for n in nodes if n["class"] == "Edit" and n["id"] in FILE_NAME_IDS
             )
+            await guest.call("ui_set_text", hwnd=name_box["hwnd"], text=NOTE_PATH)
             await guest.call("ui_click", hwnd=control(nodes, "Button", 1))
 
             async def dialog_gone() -> bool:
@@ -141,7 +152,7 @@ def test_notepad_text_is_saved_through_the_save_as_dialog(guest_run: GuestRun) -
             assert saved["text"] == NOTE_TEXT
             assert saved["eof"] is True
 
-            await guest.call("ui_invoke_menu", hwnd=hwnd, path="File > Exit")
+            await guest.call("ui_invoke_menu", hwnd=hwnd, id=NOTEPAD_EXIT)
 
             async def notepad_gone() -> bool:
                 return not await windows(guest, "Notepad", pid)
@@ -205,11 +216,12 @@ def test_registry_editor_value_is_changed_through_edit_modify(
                 return bool((await guest.call("ui_treeview_get", hwnd=tree))["items"])
 
             await wait_for(tree_filled, "tree of the Registry Editor filled")
-            key_path = "My Computer > HKEY_CURRENT_USER > Software"
+            top = await guest.call("ui_treeview_get", hwnd=tree, max_depth=0)
+            key_path = [top["items"][0]["text"], "HKEY_CURRENT_USER", "Software"]
             expanded = await guest.call("ui_treeview_expand", hwnd=tree, path=key_path)
             assert "MCP9X-Test" in expanded["children"]
             await guest.call(
-                "ui_treeview_select", hwnd=tree, path=f"{key_path} > MCP9X-Test"
+                "ui_treeview_select", hwnd=tree, path=[*key_path, "MCP9X-Test"]
             )
 
             async def value_rows() -> list[dict[str, Any]]:
@@ -219,22 +231,36 @@ def test_registry_editor_value_is_changed_through_edit_modify(
             rows = await wait_for(value_rows, "value list of the test key")
             shown = {row["cells"][0]: row["cells"][1] for row in rows}
             stored = await guest.call("reg_list_key", root="HKCU", path=TEST_KEY)
+            names = {v["name"] for v in stored["values"]}
             assert {v["name"]: shown_data(v) for v in stored["values"]} == {
-                name: data for name, data in shown.items() if name != "(Default)"
+                name: data for name, data in shown.items() if name in names
             }
-            assert shown["(Default)"] == "(value not set)"
+            # The default value has no entry in the registry; its row has a
+            # name and a text of the language of the system.
+            assert len(set(shown) - names) == 1
 
             await guest.call("ui_listview_select", hwnd=values, text="Text")
-            invoked = await guest.call(
-                "ui_invoke_menu", hwnd=hwnd, path="Edit > Modify"
+            # Edit > Modify is the first command of the second menu; it exists
+            # while the value list has the focus.
+            menu = await guest.call("ui_get_menu", hwnd=hwnd)
+            edit_menu = next(
+                i["path"]
+                for i in menu["items"]
+                if i["depth"] == 0 and i["position"] == 1
             )
+            modify = next(
+                i
+                for i in menu["items"]
+                if (i["depth"], i["position"], i["kind"]) == (1, 0, "command")
+                and i["path"].split(" > ")[0] == edit_menu
+            )
+            invoked = await guest.call("ui_invoke_menu", hwnd=hwnd, id=modify["id"])
             assert invoked["posted"] is True
             dialog = (
                 await wait_for(
                     lambda: windows(guest, "#32770", pid), "Edit String dialog"
                 )
             )[0]
-            assert dialog["text"] == "Edit String"
             fields = await children(guest, dialog["hwnd"])
             await guest.call(
                 "ui_set_text",
@@ -268,9 +294,9 @@ def test_registry_editor_value_is_changed_through_edit_modify(
 
 
 async def open_explorer(guest: Guest) -> dict[str, Any]:
-    """Opens an Explorer window on C:\\ and returns its node."""
+    """Opens an Explorer window on EXPLORER_DIR and returns its node."""
     await close_all(guest, "CabinetWClass")
-    await guest.call("proc_exec", command="explorer.exe C:\\")
+    await guest.call("proc_exec", command=f"explorer.exe {EXPLORER_DIR}")
     return (await wait_for(lambda: windows(guest, "CabinetWClass"), "Explorer window"))[
         0
     ]
@@ -306,7 +332,7 @@ def test_explorer_shows_the_entries_that_fs_list_reports(guest_run: GuestRun) ->
             shown = [
                 name.lower() for name in await explorer_names(guest, window["hwnd"])
             ]
-            listed = await guest.call("fs_list", directory="C:\\")
+            listed = await guest.call("fs_list", directory=EXPLORER_DIR)
             assert listed["truncated"] is False
             not_shown = []
             for entry in listed["entries"]:
@@ -339,18 +365,26 @@ WM_COMMAND = 0x0111
 
 def test_explorer_makes_a_folder(guest_run: GuestRun) -> None:
     async def scenario(guest: Guest) -> None:
+        if guest.system["os_minor"] == 90:
+            # The id of 95 and 98 SE does nothing in the Explorer of Windows
+            # Me (measured: 0x7050 to 0x7055 and 0x7261 to 0x7262 posted to
+            # the frame and to the folder view); its id is not known
+            # (PLAN.md section 10, item 14).
+            pytest.skip("the id of File > New > Folder of Windows Me is not known")
         window = await open_explorer(guest)
         made: set[str] = set()
         try:
             await explorer_names(guest, window["hwnd"])
             before = {
                 e["name"]
-                for e in (await guest.call("fs_list", directory="C:\\"))["entries"]
+                for e in (await guest.call("fs_list", directory=EXPLORER_DIR))[
+                    "entries"
+                ]
             }
             menu = await guest.call("ui_get_menu", hwnd=window["hwnd"])
             if menu["count"]:
                 invoked = await guest.call(
-                    "ui_invoke_menu", hwnd=window["hwnd"], path="File > New > Folder"
+                    "ui_invoke_menu", hwnd=window["hwnd"], id=EXPLORER_NEW_FOLDER
                 )
                 assert invoked["id"] == EXPLORER_NEW_FOLDER
             else:
@@ -365,15 +399,17 @@ def test_explorer_makes_a_folder(guest_run: GuestRun) -> None:
             assert invoked["posted"] is True
 
             async def new_entries() -> set[str]:
-                listed = await guest.call("fs_list", directory="C:\\")
+                listed = await guest.call("fs_list", directory=EXPLORER_DIR)
                 return {e["name"] for e in listed["entries"]} - before
 
-            made |= await wait_for(new_entries, "new folder in C:\\")
-            assert made == {"New Folder"}
-            assert "New Folder" in await explorer_names(guest, window["hwnd"])
+            made |= await wait_for(new_entries, f"new folder in {EXPLORER_DIR}")
+            # The new folder is named "New Folder" in English and "Nowy folder" in
+            # Polish.
+            assert len(made) == 1
+            assert made <= set(await explorer_names(guest, window["hwnd"]))
         finally:
             for name in made:
-                await attempt(guest, "fs_rmdir", path=f"C:\\{name}")
+                await attempt(guest, "fs_rmdir", path=f"{EXPLORER_DIR}\\{name}")
             await close_all(guest, "CabinetWClass")
 
     run_on_windows_9x(guest_run, scenario)

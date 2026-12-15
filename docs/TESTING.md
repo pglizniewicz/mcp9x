@@ -40,6 +40,67 @@ in `$BOX86_HOME/src/86box-mcp/server`.
 The host is 10.0.9.1 inside the namespace. A host program reaches a guest
 only under `vmnet.sh exec`.
 
+### The other systems of the full set
+
+The three VMs were made on 2026-12-15 with the steps of "Building a VM
+copy". The base VMs `win98-p55t2p4-net` and `winme-cubx-net` are reflink
+copies of `win98-p55t2p4-es1371` and `winme-cubx-sbpci128` with an RTL8029AS
+PCI card on SLiRP. `win95pl-net` is the base of the Polish Windows 95 VM.
+
+| Item | Windows 98 | Windows Me | Windows 95 OSR2 Polish |
+| :--- | :--- | :--- | :--- |
+| VM | `win98-p55t2p4-mcp9x` | `winme-cubx-mcp9x` | `win95pl-mcp9x` |
+| Build | 4.10.1998 | 4.90.3000 | 4.00.1111, CSD "B", code pages 1250 and 852 |
+| Card | RTL8029AS PCI, `00:E0:4C:98:11:01` | RTL8029AS PCI, `00:E0:4C:4D:45:01` | NE2000 ISA, `00:00:D8:95:52:01` |
+| veth end | `v3` | `v2` | `v2` (Windows Me and this VM do not run together) |
+| Address | 10.0.9.97 | 10.0.9.99 | 10.0.9.96 |
+| `tests/live` | 87 passed, 1 skipped | 86 passed, 2 skipped (see below) | 87 passed, 1 skipped |
+
+The addresses are in `vmnet.hosts` of 86box-vm-tools. Steps that these VMs
+needed beyond those of Windows 95 retail and Windows 98 SE:
+
+* **Windows 98:** the added card made the Add New Hardware wizard ask for
+  the Windows 98 CD (`E:\WIN98\SETUP` of `CD14.iso` of the collection
+  "Windows 98 Versions"; the drive letter the wizard offers is wrong).
+  A "Welcome to Windows 98" window and a channel bar come up at the first
+  start.
+* **Windows Me:** installs the card driver itself. Its "Enter Network
+  Password" box needs Primary Network Logon = Windows Logon. Windows Me
+  powers the VM off itself: the emulator ends and `vmctl.py VM shutdown`
+  reports "no 'safe to turn off' screen"; that is a clean end. ScanDisk
+  of its `C:` after such an end found no error.
+* **Windows 95 OSR2 Polish:** shows the same network password box as the
+  retail system and a welcome window at its first starts.
+
+The UI tests ran first with English texts and failed on the Polish
+system (7 tests) and on Windows Me (3 tests). The causes were in the
+tests: menu and tree texts, the box for the file name of the Save As
+dialog (id 1152 on 95 and 98 SE, 1148 inside a `ComboBoxEx32` on Me), and
+the root of `C:`, which the Explorer of Me shows as a page and not as a
+list. The tests use command ids and the ids of dialog controls.
+The command ids of the menus of Notepad and the Registry Editor and of
+the system menu are the same on all five systems and in English and Polish
+(measured; Notepad: Save As 2, Exit 28, Select All 7, Time/Date 12,
+About 11; system menu Close 61536). The Explorer opens
+`C:\MCP9X`. Results after the change: 87 passed and 1 skipped on 95
+retail, 95 OSR2 Polish, 98 and 98 SE; 86 passed and 2 skipped on Me
+The first full run on Windows Me had 1 failure, in the Explorer test. After
+that test was changed to skip on Windows Me, a full run there ended with
+86 passed and 2 skipped. The four runs of 87 passed and 1 skipped were made
+before that change, which only affects Windows Me.
+
+Two tests are skipped on Windows Me: the test that needs a daemon without the write class
+`procmem` (as on every system), and `test_explorer_makes_a_folder`. The
+Explorer of Windows Me has a menu bar that is a toolbar, and `UI_GET_MENU`
+returns nothing for it. The id of Windows 95 (29281) posted to its window
+creates no folder. The ids 0x7050 to 0x7055 and 0x7261 to 0x7262, posted to
+the window or to its folder view, create none either. PLAN.md section 10, item 14 has the open
+question.
+
+Only those tests check the Polish system. Input of non-ASCII characters
+through `ui_send_input` and the AltGr keys (PLAN.md section 8) have no
+test.
+
 ### Building a VM copy
 
 1. `tools/mkvm.sh BASE NEW VETH` makes the reflink copy, puts the card on
@@ -545,10 +606,10 @@ protocol client and then through the MCP tools of the bridge
 
 | Scenario | Windows 95 retail | Windows 98 SE |
 | :--- | :--- | :--- |
-| Notepad: start, `UI_SET_TEXT`, File > Save As by menu path, file name into the edit control of the dialog, click Save, `FS_READ` equals the text, File > Exit | yes | yes |
-| Registry Editor: expand My Computer > HKEY_CURRENT_USER > Software > the test key in the tree view, select it, value list equal to `REG_ENUM`, select the row, focus on the list, Edit > Modify, new text into the dialog, click OK, `REG_GET` has the new text | yes | yes |
-| Explorer on `C:\`: names in the list view against `FS_LIST` | equal for the entries Explorer shows | the same |
-| Explorer: File > New > Folder, `FS_LIST` has "New Folder", the list view shows it, removed with `FS_RMDIR` | yes, by menu path (command id 29281) | yes, but not by menu path: `WM_COMMAND` 29281 posted to the window |
+| Notepad: start, `UI_SET_TEXT`, File > Save As by command id (2), file name into the edit control of the dialog, click Save, `FS_READ` equals the text, File > Exit | yes | yes |
+| Registry Editor: expand My Computer > HKEY_CURRENT_USER > Software > the test key in the tree view, select it, value list equal to `REG_ENUM`, select the row, focus on the list, Edit > Modify (the first command of the second menu, by its id), new text into the dialog, click OK, `REG_GET` has the new text | yes | yes |
+| Explorer on `C:\MCP9X` (before 2026-12-15 on `C:\`): names in the list view against `FS_LIST` | equal for the entries Explorer shows | the same |
+| Explorer: File > New > Folder, `FS_LIST` has one new entry ("New Folder", "Nowy folder" on the Polish system), the list view shows it, removed with `FS_RMDIR` | yes, by command id 29281 | yes, but not by menu path: `WM_COMMAND` 29281 posted to the window |
 | `HANG32`: see below | yes | yes |
 
 Explorer shows display names: the extension of a registered file type is

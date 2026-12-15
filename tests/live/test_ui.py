@@ -26,6 +26,29 @@ LVM_GETITEMCOUNT = 0x1004
 NO_WINDOW = 0xFFFFFFF1
 
 
+# Command ids of the menu of Notepad and of the system menu. The ids are the
+# same on Windows 95 retail, 95 OSR2 (Polish), 98, 98 SE and Me, in English
+# and in Polish; the texts of the menus differ by language (measured on those
+# five systems, docs/TESTING.md).
+NOTEPAD_SELECT_ALL = 7
+NOTEPAD_TIME_DATE = 12
+NOTEPAD_EXIT = 28
+NOTEPAD_ABOUT = 11
+SC_CLOSE = 61536
+
+
+def menu_path(items: list[dict[str, object]], command_id: int) -> str:
+    """Returns the path of the menu command with this id, in the language of the system."""
+    found = [str(i["path"]) for i in items if i.get("id") == command_id]
+    assert len(found) == 1, f"menu command {command_id}: {found}"
+    return found[0]
+
+
+def edit_menu_name(items: list[dict[str, object]]) -> str:
+    """Returns the name of the second menu ("Edit" in English, "Edycja" in Polish)."""
+    return str(next(i for i in items if i["depth"] == 0 and i["position"] == 1)["path"])
+
+
 async def notepad(guest: Guest) -> tuple[int, int, int]:
     """Starts Notepad; returns its pid, its window and its edit control."""
     pid, hwnd = await guest.start_program("notepad.exe", "Notepad")
@@ -86,7 +109,10 @@ def test_window_tree_without_a_program(guest_run: GuestRun) -> None:
 def test_notepad_is_found_and_its_text_is_read_and_set(guest_run: GuestRun) -> None:
     async def scenario(guest: Guest) -> None:
         pid, hwnd, edit = await notepad(guest)
-        found = await guest.call("ui_find_window", text="notepad", visible_only=True)
+        title = await guest.call("ui_get_text", hwnd=hwnd)
+        # The name of the program is the last part of the title in English and Polish.
+        name = title["text"].split(" - ")[-1].lower()
+        found = await guest.call("ui_find_window", text=name, visible_only=True)
         assert hwnd in [node["hwnd"] for node in found["windows"]]
         node = next(node for node in found["windows"] if node["hwnd"] == hwnd)
         assert (node["class"], node["pid"], node["visible"]) == ("Notepad", pid, True)
@@ -96,8 +122,7 @@ def test_notepad_is_found_and_its_text_is_read_and_set(guest_run: GuestRun) -> N
         below = await guest.call("ui_get_window_tree", root=hwnd, max_depth=2)
         assert edit in [child["hwnd"] for child in below["windows"]]
 
-        title = await guest.call("ui_get_text", hwnd=hwnd)
-        assert "Notepad" in title["text"]
+        assert title["text"]
         assert title["length"] == len(title["text"].encode(guest.codec))
 
         text = "line one\r\nline two ó\r\nline three"
@@ -218,18 +243,22 @@ def test_notepad_menu_is_read_and_invoked(guest_run: GuestRun) -> None:
         pid, hwnd, edit = await notepad(guest)
         menu = await guest.call("ui_get_menu", hwnd=hwnd)
         items = {item.get("path"): item for item in menu["items"]}
+        exit_path = menu_path(menu["items"], NOTEPAD_EXIT)
+        top_name = exit_path.split(" > ")[0]
         assert menu["hmenu"]
-        assert items["File"]["kind"] == "submenu"
-        assert items["File > Exit"]["kind"] == "command"
-        assert items["File > Exit"]["id"] > 0
-        assert "id" not in items["File"]
+        assert items[top_name]["kind"] == "submenu"
+        assert items[exit_path]["kind"] == "command"
+        assert items[exit_path]["id"] > 0
+        assert "id" not in items[top_name]
         assert any(item["kind"] == "separator" for item in menu["items"])
         first_level = await guest.call("ui_get_menu", hwnd=hwnd, max_depth=0)
         assert all(item["depth"] == 0 for item in first_level["items"])
 
         assert (await guest.call("ui_get_text", hwnd=edit))["text"] == ""
-        stamped = await guest.call("ui_invoke_menu", hwnd=hwnd, path="edit > time/date")
-        assert (stamped["path"], stamped["posted"]) == ("Edit > Time/Date", True)
+        stamp_path = menu_path(menu["items"], NOTEPAD_TIME_DATE)
+        # The path is found without regard to case.
+        stamped = await guest.call("ui_invoke_menu", hwnd=hwnd, path=stamp_path.lower())
+        assert (stamped["path"], stamped["posted"]) == (stamp_path, True)
 
         async def text() -> str:
             return str((await guest.call("ui_get_text", hwnd=edit))["text"])
@@ -237,18 +266,18 @@ def test_notepad_menu_is_read_and_invoked(guest_run: GuestRun) -> None:
         assert await guest.wait_for(text, 5.0), "Time/Date inserted no text"
 
         missing = await guest.error(
-            "ui_invoke_menu", hwnd=hwnd, path="File > No Such Item"
+            "ui_invoke_menu", hwnd=hwnd, path=f"{top_name} > No Such Item"
         )
-        assert "has no item 'No Such Item' under File" in missing
-        submenu = await guest.error("ui_invoke_menu", hwnd=hwnd, path="File")
+        assert f"has no item 'No Such Item' under {top_name}" in missing
+        submenu = await guest.error("ui_invoke_menu", hwnd=hwnd, path=top_name)
         assert "is a submenu" in submenu
-        by_id = await guest.call(
-            "ui_invoke_menu", hwnd=hwnd, id=items["Edit > Select All"]["id"]
-        )
+        by_id = await guest.call("ui_invoke_menu", hwnd=hwnd, id=NOTEPAD_SELECT_ALL)
         assert by_id["posted"] is True
 
         # The dialog of Help > About Notepad, closed with its OK button.
-        await guest.call("ui_invoke_menu", hwnd=hwnd, path="Help > About Notepad")
+        await guest.call(
+            "ui_invoke_menu", hwnd=hwnd, path=menu_path(menu["items"], NOTEPAD_ABOUT)
+        )
 
         async def dialog() -> int:
             found = await guest.call("ui_find_window", class_name="#32770")
@@ -300,7 +329,7 @@ def test_system_menu_of_notepad_has_close(guest_run: GuestRun) -> None:
         guest.need_win9x("the menu of another process")
         _pid, hwnd, _edit = await notepad(guest)
         system = await guest.call("ui_get_menu", hwnd=hwnd, system_menu=True)
-        assert "Close" in [item.get("path") for item in system["items"]]
+        assert SC_CLOSE in [item.get("id") for item in system["items"]]
 
     guest_run(scenario)
 
@@ -365,10 +394,18 @@ def test_registry_editor_tree_list_and_dialog(guest_run: GuestRun) -> None:
         )
         assert state["rows"][0]["selected"] is True
 
-        # Edit > Modify exists while the value list has the focus.
+        # Edit > Modify exists while the value list has the focus; it is the
+        # first command of the second menu in English and Polish.
         before = await guest.call("ui_find_window", class_name="#32770")
         known = {node["hwnd"] for node in before["windows"]}
-        await guest.call("ui_invoke_menu", hwnd=hwnd, path="Edit > Modify")
+        focused = await guest.call("ui_get_menu", hwnd=hwnd)
+        modify = next(
+            i
+            for i in focused["items"]
+            if (i["depth"], i["position"], i["kind"]) == (1, 0, "command")
+            and i["path"].split(" > ")[0] == edit_menu_name(focused["items"])
+        )
+        await guest.call("ui_invoke_menu", hwnd=hwnd, id=modify["id"])
 
         async def dialog() -> int:
             found = await guest.call("ui_find_window", class_name="#32770")
