@@ -83,14 +83,14 @@ the system menu are the same on all five systems and in English and Polish
 (measured; Notepad: Save As 2, Exit 28, Select All 7, Time/Date 12,
 About 11; system menu Close 61536). The Explorer opens
 `C:\MCP9X`. Results after the change: 87 passed and 1 skipped on 95
-retail, 95 OSR2 Polish, 98 and 98 SE; 86 passed and 2 skipped on Me
+retail, 95 OSR2 Polish, 98 and 98 SE; 86 passed and 2 skipped on Me.
 The first full run on Windows Me had 1 failure, in the Explorer test. After
 that test was changed to skip on Windows Me, a full run there ended with
 86 passed and 2 skipped. The four runs of 87 passed and 1 skipped were made
 before that change, which only affects Windows Me.
 
-Two tests are skipped on Windows Me: the test that needs a daemon without the write class
-`procmem` (as on every system), and `test_explorer_makes_a_folder`. The
+Two tests are skipped on Windows Me: the test that needs a daemon without
+the write class `procmem` (as on every system), and `test_explorer_makes_a_folder`. The
 Explorer of Windows Me has a menu bar that is a toolbar, and `UI_GET_MENU`
 returns nothing for it. The id of Windows 95 (29281) posted to its window
 creates no folder. The ids 0x7050 to 0x7055 and 0x7261 to 0x7262, posted to
