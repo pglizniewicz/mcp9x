@@ -335,7 +335,7 @@ The order follows the layers: the Minimal profile is completed and released firs
 
 ### Phase 0: Test Rig & Fixtures
 - [x] Emulator/VM images for the minimal test set (Windows 95 retail, Windows 98 SE), each with a scratch volume for the sector tests (`docs/TESTING.md`).
-- [ ] The other four configurations of the full set, before Milestone A. Windows 98 and Windows Me have been on the bench since 2026-12-15 (`docs/TESTING.md`, "The other systems of the full set"). The Polish Windows 95 OSR2 (build 4.00.1111, CSD B) is there too and is used for the OSR2 entry until an English Windows 95 OSR2 is on the bench. Windows 98 SE Polish edition (4.10.2222) has been on the bench since 2026-12-16. Open: an English Windows 95 OSR2.
+- [x] The other four configurations of the full set. Windows 98 and Windows Me have been on the bench since 2026-12-15, Windows 98 SE Polish edition (4.10.2222) and the English Windows 95 OSR2 since 2026-12-16 (`docs/TESTING.md`, "The other systems of the full set"). The Polish Windows 95 OSR2 (build 4.00.1111, CSD B) stays on the bench as an additional system.
 - [x] Build `HANG16.EXE` and `HANG32.EXE`.
 - [x] Build `NETPROBE.EXE`, a throwaway probe that runs the planned `net` loop and the calls of the other threads under `HANG16.EXE`, before the daemon is built on those assumptions (section 10, items 1 and 11).
 - [x] Build `MODALSRV` (needed from Phase 3), with its client `MODALCLI`.
