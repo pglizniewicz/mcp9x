@@ -14,13 +14,16 @@
 #   make hosttest    host tests of the plain C modules (gcc, ASan, UBSan)
 #   make apichk      build/apichk.exe and build/ALLOWED.TXT: run on Windows
 #                    95 RTM to verify the import allow-list
-#   make fixtures    HANG16.EXE, HANG32.EXE, NETPROBE.EXE, MODALSRV.EXE and
-#                    MODALCLI.EXE in build/fixtures
+#   make fixtures    HANG16.EXE, HANG32.EXE, NETPROBE.EXE, MODALSRV.EXE,
+#                    TESTSRV.DLL, MODALCLI.EXE and COMPROBE.EXE in
+#                    build/fixtures
 #   make guestkit    build/mcp9x-kit.iso: the daemon, the fixtures and the
 #                    files of tests/guest, to mount as a CD in a Windows 9x
 #                    guest
 #   make smoke       run the debug daemon under Wine and the live tests
 #                    against it
+#   make fixsmoke    register the COM fixtures under Wine and run MODALCLI
+#                    against them
 #   make lint        ruff on the Python tools, shellcheck on the shell tools
 #   make cppcheck    cppcheck on the sources of the daemon and of the
 #                    Win32 fixtures
@@ -56,7 +59,8 @@ INCS16   = -i=$(WATCOM)/h -i=$(WATCOM)/h/win
 
 FIX      = build/fixtures
 FIXTURES = $(FIX)/HANG16.EXE $(FIX)/HANG32.EXE $(FIX)/NETPROBE.EXE \
-           $(FIX)/MODALSRV.EXE $(FIX)/MODALCLI.EXE
+           $(FIX)/MODALSRV.EXE $(FIX)/TESTSRV.DLL $(FIX)/MODALCLI.EXE \
+           $(FIX)/COMPROBE.EXE
 GUESTBAT = $(wildcard tests/guest/*.BAT tests/guest/*.REG tests/guest/*.ID tests/guest/*.INI)
 KIT      = build/mcp9x-kit.iso
 
@@ -83,8 +87,8 @@ LIBS     = wsock32
 GENERATED = include/mcp9x_proto.h bridge/src/mcp9x_bridge/proto.py
 
 .PHONY: all analyze apichk check check-imports check-netthread check-proto clean cppcheck \
-        daemon fixtures gate-selftest guestkit hosttest lint proto smoke toolchain \
-        FORCE
+        daemon fixsmoke fixtures gate-selftest guestkit hosttest lint proto smoke \
+        toolchain FORCE
 
 all: daemon check fixtures
 
@@ -220,6 +224,9 @@ hosttest: build/host/test_core
 smoke: $(EXE_DBG)
 	tools/wine-smoke.sh $(EXE_DBG)
 
+fixsmoke: fixtures
+	tools/wine-fixtures.sh
+
 obj/fix $(FIX):
 	mkdir -p $@
 
@@ -240,10 +247,28 @@ $(FIX)/HANG32.EXE: obj/fix/hang32.obj | $(FIX)
 $(FIX)/NETPROBE.EXE: obj/fix/netprobe.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ library wsock32 file $<
 
-$(FIX)/MODALSRV.EXE: obj/fix/modalsrv.obj | $(FIX)
-	$(LD) option quiet system nt_win name $@ library ole32, oleaut32, uuid file $<
+# testobj.c goes into both servers; the copy of the DLL is compiled with
+# -bd and TESTOBJ_DLL.
+obj/fix/testobj_dll.obj: src/fixtures/testobj.c | obj/fix
+	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
+	$(CC) $(CFLAGS) -bd -DTESTOBJ_DLL $(DEFS) $(INCS) -ad=obj/fix/testobj_dll.d -adt=$@ -add=$< -fo=$@ $<
+
+obj/fix/testsrv.obj: src/fixtures/testsrv.c | obj/fix
+	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
+	$(CC) $(CFLAGS) -bd $(DEFS) $(INCS) -ad=obj/fix/testsrv.d -adt=$@ -add=$< -fo=$@ $<
+
+$(FIX)/MODALSRV.EXE: obj/fix/modalsrv.obj obj/fix/testobj.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ library ole32, oleaut32, uuid file obj/fix/modalsrv.obj, obj/fix/testobj.obj
+
+# The names of the two exports are the undecorated names of the __stdcall
+# functions.
+$(FIX)/TESTSRV.DLL: obj/fix/testsrv.obj obj/fix/testobj_dll.obj | $(FIX)
+	$(LD) option quiet system nt_dll name $@ library ole32, oleaut32, uuid file obj/fix/testsrv.obj, obj/fix/testobj_dll.obj export "DllGetClassObject='_DllGetClassObject@12'", "DllCanUnloadNow='_DllCanUnloadNow@0'"
 
 $(FIX)/MODALCLI.EXE: obj/fix/modalcli.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ library ole32, oleaut32, uuid file $<
+
+$(FIX)/COMPROBE.EXE: obj/fix/comprobe.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ library ole32, oleaut32, uuid file $<
 
 # ISO 9660 level 1: 8.3 upper-case names, readable by Windows 95.
@@ -273,7 +298,8 @@ CPPCHECKFLAGS  = -q --std=c89 --inline-suppr --error-exitcode=1 --template=gcc \
                  --suppress=ignoredReturnValue:src/fixtures/hang32.c
 CPPCHECK_SRCS  = $(MODS:%=src/daemon/%.c) src/fixtures/hang32.c \
                  src/fixtures/netprobe.c src/fixtures/modalsrv.c \
-                 src/fixtures/modalcli.c
+                 src/fixtures/testobj.c src/fixtures/testsrv.c \
+                 src/fixtures/modalcli.c src/fixtures/comprobe.c
 
 cppcheck:
 	$(CPPCHECK) $(CPPCHECKFLAGS) $(DEFS) -D_WIN32 -DMCP9X_DEBUG \

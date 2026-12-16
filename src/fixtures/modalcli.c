@@ -1,29 +1,63 @@
 /*
- * MODALCLI - client of MODALSRV that shows that a call of ShowModal
+ * MODALCLI - client of the Automation test servers. It checks the members
+ * of the test object (testobj.c) on the local server MODALSRV.EXE and on
+ * the in-process server TESTSRV.DLL, and shows that a call of ShowModal
  * returns to its caller only after the message box of the server is
  * closed.
  *
- * Usage: MODALCLI.EXE [outfile]
+ * Usage: MODALCLI.EXE [outfile] [/nomodal] [/nodeferred]
+ *        MODALCLI.EXE [outfile] /active
  *
  * The program has no window and no console. It writes one line per step
  * to outfile (default: MODALCLI.TXT in the directory of the EXE) and
  * flushes the file after each line; other programs can read the file
- * while this one runs. The steps:
+ * while this one runs. The path of outfile may be in quotation marks. The
+ * switches are written as /name or -name; the other word is the name of
+ * the output file.
+ *
+ * The steps on the local server (the servers must be registered with
+ * MODALSRV.EXE /regserver):
  *   CoInitialize, CLSIDFromProgID("MCP9X.ModalSrv"), CoCreateInstance of
- *   the local server (OLE starts MODALSRV.EXE, which must be registered
- *   with MODALSRV.EXE /regserver);
+ *   the local server (OLE starts MODALSRV.EXE);
  *   Counter twice: as a property, then as a method;
  *   Echo of a string and of a number;
  *   Sleep(500), with the time that the call took;
  *   ShowModal("close me"): the line "ShowModal: calling" before the call,
  *   and after it "ShowModal: returned B after N ms", where B is the id of
- *   the pressed button (1 = OK, 2 = Cancel) and N the time of the call;
- *   Counter once more, then Release of the object.
+ *   the pressed button (1 = OK, 2 = Cancel) and N the time of the call.
+ *   /nomodal leaves this step out, for runs that nobody watches;
+ *   Counter once more;
+ *   Value (put, get, a wrong put, putref of a Child object), LastPut, Tag,
+ *   Raise (both variants of the EXCEPINFO, and a call without EXCEPINFO).
+ *   /nodeferred leaves out the variant with the deferred fill-in on the
+ *   local server, for runs under Wine: Wine 11.23 hands the client the
+ *   address that the fill-in function has in the server process, where
+ *   Windows 95 and 98 SE call the function in the server and return the
+ *   filled EXCEPINFO;
+ *   Child, Opt (three argument shapes), MakeArray (one and two
+ *   dimensions), MakeObjects, ProcessId (differs from the process of this
+ *   program), ThreadId, the type information (GetTypeInfoCount,
+ *   GetTypeInfo and the line "TypeInfo: F functions, V variables" with
+ *   the names);
+ *   Reject(300), then Counter at once (its HRESULT is only written; it is
+ *   no failure whatever it is), then a local sleep of 500 ms, then Counter
+ *   again, which must work;
+ *   Quit, then Release of the object.
+ *
+ * Then the same steps on the in-process object (ProgID "MCP9X.TestSrv",
+ * CLSCTX_INPROC_SERVER), without ShowModal and Reject. Their lines begin
+ * with "InProc ". There ProcessId must be that of this program.
+ *
+ * With /active the program does nothing else than: GetActiveObject of the
+ * CLSID of ModalSrv (the server was started with MODALSRV.EXE /active),
+ * Counter, Quit, Release.
+ *
+ * Crash is never called.
  *
  * Times are differences of GetTickCount. A step that fails writes
  * "<step>: failed 0x<HRESULT>"; a step whose result has the wrong type or
  * value writes a line that says so. When CLSIDFromProgID or
- * CoCreateInstance fails, the steps on the object are left out. The last
+ * CoCreateInstance fails, the steps on that object are left out. The last
  * line is "End: every step succeeded" or "End: a step failed".
  *
  * Exit code: 0 when every step succeeded, 1 when a step failed, 2 when
@@ -32,6 +66,11 @@
 /* The Open Watcom <oaidl.h> gives the unions of VARIANT the names n1, n2
    and n3 when it is compiled as C, but the V_VT, V_I4 and V_BSTR macros of
    <oleauto.h> use these names only when NONAMELESSUNION is defined. */
+/* The structures of OLE (FUNCDESC, TYPEATTR, ...) have enumerations
+   (FUNCKIND, TYPEKIND, ...) that are 4 bytes wide. Open Watcom gives an
+   enumeration the smallest type that holds its values, which changes the
+   layout of the structures. */
+#pragma enum int
 #define NONAMELESSUNION
 #include <windows.h>
 #include <stdarg.h>
@@ -40,8 +79,10 @@
 #include <initguid.h>
 #include "modalsrv.h"
 
-static HANDLE s_out = INVALID_HANDLE_VALUE;
-static int    s_failed;
+static HANDLE     s_out = INVALID_HANDLE_VALUE;
+static int        s_failed;
+static BOOL       s_nodeferred;       /* the switch /nodeferred */
+static const char *s_prefix = "";   /* at the start of every line */
 
 /*
  * Writes one line to the output file and flushes the file, so that a
@@ -50,13 +91,15 @@ static int    s_failed;
  */
 static void line(const char *fmt, ...)
 {
-    char buf[1024 + 3];
+    char buf[32 + 1024 + 3];
     va_list ap;
     DWORD written;
     int n;
 
+    lstrcpyA(buf, s_prefix);
+    n = lstrlenA(buf);
     va_start(ap, fmt);
-    n = wvsprintfA(buf, fmt, ap);
+    n += wvsprintfA(buf + n, fmt, ap);
     va_end(ap);
     buf[n++] = '\r';
     buf[n++] = '\n';
@@ -72,31 +115,69 @@ static void failed(const char *step, HRESULT hr)
     s_failed = 1;
 }
 
-/*
- * Copies the name of the output file to path: the command line without
- * the spaces and the quotation marks around it or, when the command line
- * is empty, MODALCLI.TXT in the directory of the EXE.
- */
-static BOOL output_path(const char *cmd, char *path, DWORD size)
+/* Writes a line about a wrong result and sets s_failed. */
+static void wrong(const char *step, const char *what)
 {
-    DWORD n = 0;
-    char stop = '\0';
+    line("%s: %s", step, what);
+    s_failed = 1;
+}
 
-    while (*cmd == ' ' || *cmd == '\t') {
-        cmd++;
+/*
+ * Takes the words of the command line: the switches /nomodal, /nodeferred
+ * and /active (also with -) and the name of the output file. A word in quotation
+ * marks may have spaces. When there is no name, the file is MODALCLI.TXT
+ * in the directory of the EXE.
+ */
+static BOOL parse_command(const char *cmd, char *path, DWORD size,
+                          BOOL *nomodal, BOOL *active)
+{
+    char word[MAX_PATH];
+    DWORD n;
+    char stop;
+
+    path[0] = '\0';
+    *nomodal = FALSE;
+    *active = FALSE;
+    for (;;) {
+        while (*cmd == ' ' || *cmd == '\t') {
+            cmd++;
+        }
+        if (!*cmd) {
+            break;
+        }
+        stop = ' ';
+        if (*cmd == '"') {
+            stop = '"';
+            cmd++;
+        }
+        n = 0;
+        while (*cmd && *cmd != stop && (stop != ' ' || *cmd != '\t')) {
+            if (n < sizeof(word) - 1) {
+                word[n++] = *cmd;
+            }
+            cmd++;
+        }
+        if (*cmd) {
+            cmd++;
+        }
+        word[n] = '\0';
+        if (stop == ' ' && (word[0] == '/' || word[0] == '-') &&
+            lstrcmpiA(word + 1, "nomodal") == 0) {
+            *nomodal = TRUE;
+        } else if (stop == ' ' && (word[0] == '/' || word[0] == '-') &&
+                   lstrcmpiA(word + 1, "nodeferred") == 0) {
+            s_nodeferred = TRUE;
+        } else if (stop == ' ' && (word[0] == '/' || word[0] == '-') &&
+                   lstrcmpiA(word + 1, "active") == 0) {
+            *active = TRUE;
+        } else if (!path[0]) {
+            if (n >= size) {
+                return FALSE;
+            }
+            lstrcpyA(path, word);
+        }
     }
-    if (*cmd == '"') {
-        stop = '"';
-        cmd++;
-    }
-    while (*cmd && *cmd != stop && n < size - 1) {
-        path[n++] = *cmd++;
-    }
-    while (n > 0 && (path[n - 1] == ' ' || path[n - 1] == '\t')) {
-        n--;
-    }
-    path[n] = '\0';
-    if (n > 0) {
+    if (path[0]) {
         return TRUE;
     }
 
@@ -115,15 +196,22 @@ static BOOL output_path(const char *cmd, char *path, DWORD size)
 }
 
 /*
- * Calls the member name of the object with no argument (arg == NULL) or
- * with one argument. The caller clears *result.
+ * Calls the member name of the object. args are the n arguments in the
+ * order of the call (DISPPARAMS gets them in reverse order). A write of a
+ * property (DISPATCH_PROPERTYPUT or DISPATCH_PROPERTYPUTREF) has the named
+ * argument DISPID_PROPERTYPUT, unless unnamed is TRUE. The caller clears
+ * *result. excep may be NULL.
  */
-static HRESULT call(IDispatch *disp, OLECHAR *name, WORD flags, VARIANT *arg,
-                    VARIANT *result)
+static HRESULT invoke(IDispatch *disp, OLECHAR *name, WORD flags,
+                      VARIANT *args, UINT n, BOOL unnamed, VARIANT *result,
+                      EXCEPINFO *excep)
 {
+    VARIANT rev[4];
     DISPPARAMS params;
     DISPID id;
+    DISPID put = DISPID_PROPERTYPUT;
     UINT arg_err = 0;
+    UINT i;
     HRESULT hr;
 
     VariantInit(result);
@@ -132,12 +220,100 @@ static HRESULT call(IDispatch *disp, OLECHAR *name, WORD flags, VARIANT *arg,
     if (FAILED(hr)) {
         return hr;
     }
-    params.rgvarg = arg;
+    for (i = 0; i < n; i++) {
+        rev[i] = args[n - 1 - i];
+    }
+    params.rgvarg = n ? rev : NULL;
+    params.cArgs = n;
     params.rgdispidNamedArgs = NULL;
-    params.cArgs = arg ? 1 : 0;
     params.cNamedArgs = 0;
+    if ((flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF)) &&
+        !unnamed) {
+        params.rgdispidNamedArgs = &put;
+        params.cNamedArgs = 1;
+    }
     return disp->lpVtbl->Invoke(disp, id, &IID_NULL, LOCALE_USER_DEFAULT,
-                                flags, &params, result, NULL, &arg_err);
+                                flags, &params, result, excep, &arg_err);
+}
+
+/*
+ * Calls the member name of the object with no argument (arg == NULL) or
+ * with one argument. The caller clears *result.
+ */
+static HRESULT call(IDispatch *disp, OLECHAR *name, WORD flags, VARIANT *arg,
+                    VARIANT *result)
+{
+    return invoke(disp, name, flags, arg, arg ? 1 : 0, FALSE, result, NULL);
+}
+
+static void set_i4(VARIANT *v, long n)
+{
+    VariantInit(v);
+    V_VT(v) = VT_I4;
+    V_I4(v) = n;
+}
+
+static void set_missing(VARIANT *v)
+{
+    VariantInit(v);
+    V_VT(v) = VT_ERROR;
+    V_ERROR(v) = DISP_E_PARAMNOTFOUND;
+}
+
+/*
+ * Calls a member whose result must be a VT_I4. On success returns TRUE and
+ * the number in *out; otherwise writes the line of the failure.
+ */
+static BOOL get_long(IDispatch *disp, OLECHAR *name, WORD flags,
+                     VARIANT *args, UINT n, const char *step, long *out)
+{
+    VARIANT result;
+    HRESULT hr;
+    BOOL ok = FALSE;
+
+    hr = invoke(disp, name, flags, args, n, FALSE, &result, NULL);
+    if (FAILED(hr)) {
+        failed(step, hr);
+    } else if (V_VT(&result) != VT_I4) {
+        line("%s: returned type %u, not VT_I4", step, (UINT)V_VT(&result));
+        s_failed = 1;
+    } else {
+        *out = V_I4(&result);
+        ok = TRUE;
+    }
+    VariantClear(&result);
+    return ok;
+}
+
+/* Writes the line of a step that returned the wrong number. */
+static void expect_long(const char *step, long got, long want)
+{
+    if (got != want) {
+        line("%s: returned %ld, expected %ld", step, got, want);
+        s_failed = 1;
+    }
+}
+
+/* Returns TRUE when the BSTR has exactly the characters of the string. */
+static BOOL bstr_is(BSTR b, const char *s)
+{
+    char text[256];
+
+    if (!b || !WideCharToMultiByte(CP_ACP, 0, b, -1, text, sizeof(text),
+                                   NULL, NULL)) {
+        return FALSE;
+    }
+    return lstrcmpA(text, s) == 0;
+}
+
+/* Returns the text of a BSTR as an ANSI string in a buffer of the caller. */
+static const char *bstr_text(BSTR b, char *text, int size)
+{
+    text[0] = '\0';
+    if (b) {
+        WideCharToMultiByte(CP_ACP, 0, b, -1, text, size, NULL, NULL);
+    }
+    return text;
 }
 
 /* Calls Counter and writes the returned number. */
@@ -199,9 +375,7 @@ static void step_echo_number(IDispatch *disp)
     VARIANT result;
     HRESULT hr;
 
-    VariantInit(&arg);
-    V_VT(&arg) = VT_I4;
-    V_I4(&arg) = 12345;
+    set_i4(&arg, 12345);
     hr = call(disp, L"Echo", DISPATCH_METHOD, &arg, &result);
     if (FAILED(hr)) {
         failed("Echo number", hr);
@@ -224,9 +398,7 @@ static void step_sleep(IDispatch *disp)
     DWORD start;
     DWORD ms;
 
-    VariantInit(&arg);
-    V_VT(&arg) = VT_I4;
-    V_I4(&arg) = 500;
+    set_i4(&arg, 500);
     start = GetTickCount();
     hr = call(disp, L"Sleep", DISPATCH_METHOD, &arg, &result);
     ms = GetTickCount() - start;
@@ -276,8 +448,736 @@ static void step_show_modal(IDispatch *disp)
     VariantClear(&arg);
 }
 
-/* Writes the CLSID as a line and compares it with the CLSID of modalsrv.h. */
-static BOOL check_clsid(const CLSID *clsid)
+/*
+ * Calls Child and gives the object in *out (one reference, which the
+ * caller releases). Returns FALSE after it has written the failure.
+ */
+static BOOL get_child(IDispatch *disp, const char *step, IDispatch **out)
+{
+    VARIANT result;
+    HRESULT hr;
+
+    *out = NULL;
+    hr = call(disp, L"Child", DISPATCH_METHOD, NULL, &result);
+    if (FAILED(hr)) {
+        failed(step, hr);
+    } else if (V_VT(&result) != VT_DISPATCH || !V_DISPATCH(&result)) {
+        line("%s: returned type %u, not VT_DISPATCH", step,
+             (UINT)V_VT(&result));
+        s_failed = 1;
+    } else {
+        *out = V_DISPATCH(&result);
+        (*out)->lpVtbl->AddRef(*out);
+    }
+    VariantClear(&result);
+    return *out != NULL;
+}
+
+/* Calls Counter of an object that a step got and writes the check. */
+static void check_counter_is(IDispatch *obj, const char *step, long want)
+{
+    long n;
+
+    if (get_long(obj, L"Counter", DISPATCH_METHOD, NULL, 0, step, &n)) {
+        expect_long(step, n, want);
+    }
+}
+
+/*
+ * Value: LastPut is 0 at first; a put of a number; a put without the
+ * named argument and a putref of a number, which both must fail; a putref
+ * of a Child object, after which Value returns an object that is the
+ * Child (its Counter is 1) and LastPut is 2.
+ */
+static void step_value(IDispatch *disp)
+{
+    VARIANT arg;
+    VARIANT result;
+    IDispatch *child;
+    long n;
+    HRESULT hr;
+
+    if (get_long(disp, L"LastPut", DISPATCH_PROPERTYGET, NULL, 0, "LastPut",
+                 &n)) {
+        line("LastPut: %ld", n);
+        expect_long("LastPut", n, 0);
+    }
+
+    set_i4(&arg, 42);
+    hr = invoke(disp, L"Value", DISPATCH_PROPERTYPUT, &arg, 1, FALSE,
+                &result, NULL);
+    VariantClear(&result);
+    if (FAILED(hr)) {
+        failed("Value put", hr);
+    } else if (get_long(disp, L"Value", DISPATCH_PROPERTYGET, NULL, 0,
+                        "Value get", &n)) {
+        line("Value put/get: %ld", n);
+        expect_long("Value get", n, 42);
+    }
+    if (get_long(disp, L"LastPut", DISPATCH_PROPERTYGET, NULL, 0, "LastPut",
+                 &n)) {
+        line("LastPut after put: %ld", n);
+        expect_long("LastPut after put", n, 1);
+    }
+
+    hr = invoke(disp, L"Value", DISPATCH_PROPERTYPUT, &arg, 1, TRUE, &result,
+                NULL);
+    VariantClear(&result);
+    line("Value put without the named argument: 0x%08lX", (unsigned long)hr);
+    if (hr != DISP_E_PARAMNOTFOUND) {
+        wrong("Value put without the named argument",
+              "expected 0x80020004 (DISP_E_PARAMNOTFOUND)");
+    }
+    hr = invoke(disp, L"Value", DISPATCH_PROPERTYPUTREF, &arg, 1, FALSE,
+                &result, NULL);
+    VariantClear(&result);
+    line("Value putref of a number: 0x%08lX", (unsigned long)hr);
+    if (hr != DISP_E_TYPEMISMATCH) {
+        wrong("Value putref of a number",
+              "expected 0x80020005 (DISP_E_TYPEMISMATCH)");
+    }
+
+    if (!get_child(disp, "Value putref", &child)) {
+        return;
+    }
+    VariantInit(&arg);
+    V_VT(&arg) = VT_DISPATCH;
+    V_DISPATCH(&arg) = child;
+    hr = invoke(disp, L"Value", DISPATCH_PROPERTYPUTREF, &arg, 1, FALSE,
+                &result, NULL);
+    VariantClear(&result);
+    if (FAILED(hr)) {
+        failed("Value putref", hr);
+    } else {
+        hr = call(disp, L"Value", DISPATCH_PROPERTYGET, NULL, &result);
+        if (FAILED(hr)) {
+            failed("Value get after putref", hr);
+        } else if (V_VT(&result) != VT_DISPATCH || !V_DISPATCH(&result)) {
+            line("Value get after putref: returned type %u, not VT_DISPATCH",
+                 (UINT)V_VT(&result));
+            s_failed = 1;
+        } else {
+            check_counter_is(V_DISPATCH(&result), "Value putref: Counter of the object", 1);
+            line("Value putref: the object that was stored");
+        }
+        VariantClear(&result);
+    }
+    if (get_long(disp, L"LastPut", DISPATCH_PROPERTYGET, NULL, 0, "LastPut",
+                 &n)) {
+        line("LastPut after putref: %ld", n);
+        expect_long("LastPut after putref", n, 2);
+    }
+    child->lpVtbl->Release(child);
+}
+
+/* Tag: a put of a string and a get of it. */
+static void step_tag(IDispatch *disp)
+{
+    VARIANT arg;
+    VARIANT result;
+    HRESULT hr;
+
+    VariantInit(&arg);
+    V_VT(&arg) = VT_BSTR;
+    V_BSTR(&arg) = SysAllocString(L"tag text");
+    if (!V_BSTR(&arg)) {
+        failed("Tag put", E_OUTOFMEMORY);
+        return;
+    }
+    hr = invoke(disp, L"Tag", DISPATCH_PROPERTYPUT, &arg, 1, FALSE, &result,
+                NULL);
+    VariantClear(&result);
+    VariantClear(&arg);
+    if (FAILED(hr)) {
+        failed("Tag put", hr);
+        return;
+    }
+    hr = call(disp, L"Tag", DISPATCH_PROPERTYGET, NULL, &result);
+    if (FAILED(hr)) {
+        failed("Tag get", hr);
+    } else if (V_VT(&result) != VT_BSTR || !bstr_is(V_BSTR(&result),
+                                                    "tag text")) {
+        line("Tag get: returned type %u, not the string that was put",
+             (UINT)V_VT(&result));
+        s_failed = 1;
+    } else {
+        line("Tag put/get: \"tag text\"");
+    }
+    VariantClear(&result);
+}
+
+/*
+ * Raise(code, text, [deferred]). Checks every field of the EXCEPINFO. The
+ * function pfnDeferredFillIn is called here when it is set. A call to a
+ * local server (local is TRUE) must not give the function: OLE calls it in
+ * the server, so the caller gets the finished EXCEPINFO.
+ */
+static void step_raise(IDispatch *disp, BOOL deferred, BOOL local)
+{
+    const char *step = deferred ? "Raise deferred" : "Raise";
+    VARIANT args[3];
+    VARIANT result;
+    EXCEPINFO ex;
+    char source[64];
+    char desc[64];
+    char help[64];
+    BOOL called = FALSE;
+    HRESULT hr;
+
+    set_i4(&args[0], deferred ? 77 : 1234);
+    VariantInit(&args[1]);
+    V_VT(&args[1]) = VT_BSTR;
+    V_BSTR(&args[1]) = SysAllocString(deferred ? L"later" : L"boom");
+    if (!V_BSTR(&args[1])) {
+        failed(step, E_OUTOFMEMORY);
+        return;
+    }
+    VariantInit(&args[2]);
+    V_VT(&args[2]) = VT_BOOL;
+    V_BOOL(&args[2]) = VARIANT_TRUE;
+
+    ZeroMemory(&ex, sizeof(ex));
+    hr = invoke(disp, L"Raise", DISPATCH_METHOD, args, deferred ? 3 : 2,
+                FALSE, &result, &ex);
+    VariantClear(&result);
+    VariantClear(&args[1]);
+    if (hr != DISP_E_EXCEPTION) {
+        failed(step, hr);
+        return;
+    }
+    if (ex.pfnDeferredFillIn && local) {
+        /* OLE calls the function in the server and gives the caller a
+           finished EXCEPINFO. A function pointer that arrives from another
+           process is an address in that process, which must not be
+           called. */
+        wrong(step, "pfnDeferredFillIn is set on a call across processes");
+        ex.pfnDeferredFillIn = NULL;
+    } else if (ex.pfnDeferredFillIn) {
+        if (!deferred) {
+            wrong(step, "pfnDeferredFillIn is set");
+        } else if (ex.bstrSource || ex.bstrDescription || ex.bstrHelpFile) {
+            wrong(step, "strings given before pfnDeferredFillIn was called");
+        }
+        hr = ex.pfnDeferredFillIn(&ex);
+        called = TRUE;
+        if (FAILED(hr)) {
+            failed("Raise pfnDeferredFillIn", hr);
+        }
+    }
+    line("%s: scode 0x%08lX wCode %u source \"%s\" description \"%s\" "
+         "help \"%s\" %lu, fill-in function %s", step,
+         (unsigned long)ex.scode, (UINT)ex.wCode,
+         bstr_text(ex.bstrSource, source, sizeof(source)),
+         bstr_text(ex.bstrDescription, desc, sizeof(desc)),
+         bstr_text(ex.bstrHelpFile, help, sizeof(help)),
+         (unsigned long)ex.dwHelpContext,
+         called ? "called by the client" : "not set");
+    if (ex.wCode != 0 || ex.scode != (deferred ? 77 : 1234) ||
+        !bstr_is(ex.bstrSource, "MCP9X.TestObj") ||
+        !bstr_is(ex.bstrDescription, deferred ? "later" : "boom") ||
+        !bstr_is(ex.bstrHelpFile, "mcp9x.hlp") || ex.dwHelpContext != 42) {
+        wrong(step, "a field of the EXCEPINFO has the wrong value");
+    }
+    SysFreeString(ex.bstrSource);
+    SysFreeString(ex.bstrDescription);
+    SysFreeString(ex.bstrHelpFile);
+}
+
+/* Raise with a null pointer for the EXCEPINFO must still give the error. */
+static void step_raise_no_excep(IDispatch *disp)
+{
+    VARIANT args[2];
+    VARIANT result;
+    HRESULT hr;
+
+    set_i4(&args[0], 5);
+    VariantInit(&args[1]);
+    V_VT(&args[1]) = VT_BSTR;
+    V_BSTR(&args[1]) = SysAllocString(L"none");
+    if (!V_BSTR(&args[1])) {
+        failed("Raise without EXCEPINFO", E_OUTOFMEMORY);
+        return;
+    }
+    hr = invoke(disp, L"Raise", DISPATCH_METHOD, args, 2, FALSE, &result,
+                NULL);
+    VariantClear(&result);
+    VariantClear(&args[1]);
+    line("Raise without EXCEPINFO: 0x%08lX", (unsigned long)hr);
+    if (hr != DISP_E_EXCEPTION) {
+        wrong("Raise without EXCEPINFO",
+              "expected 0x80020009 (DISP_E_EXCEPTION)");
+    }
+}
+
+/* Child: a new object whose Counter starts at 1. */
+static void step_child(IDispatch *disp)
+{
+    IDispatch *child;
+
+    if (get_child(disp, "Child", &child)) {
+        check_counter_is(child, "Child: Counter 1", 1);
+        check_counter_is(child, "Child: Counter 2", 2);
+        line("Child: Counter 1, 2");
+        child->lpVtbl->Release(child);
+    }
+}
+
+/* Opt in its argument shapes: (a), (a, omitted b), (omitted a, b). */
+static void step_opt(IDispatch *disp)
+{
+    VARIANT args[2];
+    char step[32];
+    long n;
+    int k;
+
+    for (k = 0; k < 3; k++) {
+        if (k == 2) {
+            set_missing(&args[0]);
+        } else {
+            set_i4(&args[0], 5);
+        }
+        if (k == 1) {
+            set_missing(&args[1]);
+        } else {
+            set_i4(&args[1], 7);
+        }
+        wsprintfA(step, "Opt shape %d", k + 1);
+        if (get_long(disp, L"Opt", DISPATCH_METHOD, args, k == 0 ? 1 : 2,
+                     step, &n)) {
+            line("Opt(%s): mask %ld",
+                 k == 0 ? "5" : (k == 1 ? "5, omitted" : "omitted, 7"), n);
+            expect_long(step, n, k == 2 ? 1 : 2);
+        }
+    }
+}
+
+/*
+ * Checks the bounds of dimension dim of an array. Returns FALSE after it
+ * has written the line of the failure.
+ */
+static BOOL check_bounds(SAFEARRAY *psa, UINT dim, long lo, long hi,
+                         const char *step)
+{
+    long l;
+    long u;
+
+    if (FAILED(SafeArrayGetLBound(psa, dim, &l)) ||
+        FAILED(SafeArrayGetUBound(psa, dim, &u))) {
+        wrong(step, "cannot read the bounds");
+        return FALSE;
+    }
+    if (l != lo || u != hi) {
+        line("%s: bounds of dimension %u are %ld..%ld, expected %ld..%ld",
+             step, dim, l, u, lo, hi);
+        s_failed = 1;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* Reads the element of a VARIANT array as a VT_I4 number. */
+static BOOL element_long(SAFEARRAY *psa, long *idx, long *out,
+                         const char *step)
+{
+    VARIANT v;
+    HRESULT hr;
+    BOOL ok = FALSE;
+
+    VariantInit(&v);
+    hr = SafeArrayGetElement(psa, idx, &v);
+    if (FAILED(hr)) {
+        failed(step, hr);
+    } else if (V_VT(&v) != VT_I4) {
+        line("%s: element type %u, not VT_I4", step, (UINT)V_VT(&v));
+        s_failed = 1;
+    } else {
+        *out = V_I4(&v);
+        ok = TRUE;
+    }
+    VariantClear(&v);
+    return ok;
+}
+
+/* Calls MakeArray(rows, cols); on success *out is the array. */
+static HRESULT make_array(IDispatch *disp, long rows, long cols,
+                          VARIANT *result)
+{
+    VARIANT args[2];
+
+    set_i4(&args[0], rows);
+    set_i4(&args[1], cols);
+    return invoke(disp, L"MakeArray", DISPATCH_METHOD, args, 2, FALSE,
+                  result, NULL);
+}
+
+/* MakeArray with one and two dimensions, and with sizes it must reject. */
+static void step_make_array(IDispatch *disp)
+{
+    VARIANT result;
+    SAFEARRAY *psa;
+    long idx[2];
+    long n[3];
+    HRESULT hr;
+
+    hr = make_array(disp, 3, 0, &result);
+    if (FAILED(hr)) {
+        failed("MakeArray(3, 0)", hr);
+    } else if (V_VT(&result) != (VT_ARRAY | VT_VARIANT) ||
+               !V_ARRAY(&result) || SafeArrayGetDim(V_ARRAY(&result)) != 1) {
+        line("MakeArray(3, 0): returned type %u, not a one-dimensional "
+             "VT_ARRAY | VT_VARIANT", (UINT)V_VT(&result));
+        s_failed = 1;
+    } else {
+        psa = V_ARRAY(&result);
+        if (check_bounds(psa, 1, 0, 2, "MakeArray(3, 0)")) {
+            idx[0] = 0;
+            element_long(psa, idx, &n[0], "MakeArray(3, 0)");
+            idx[0] = 1;
+            element_long(psa, idx, &n[1], "MakeArray(3, 0)");
+            idx[0] = 2;
+            if (element_long(psa, idx, &n[2], "MakeArray(3, 0)")) {
+                line("MakeArray(3, 0): 1 dimension, bounds 0..2, "
+                     "elements %ld %ld %ld", n[0], n[1], n[2]);
+                if (n[0] != 0 || n[1] != 1 || n[2] != 2) {
+                    wrong("MakeArray(3, 0)", "an element has the wrong value");
+                }
+            }
+        }
+    }
+    VariantClear(&result);
+
+    hr = make_array(disp, 2, 3, &result);
+    if (FAILED(hr)) {
+        failed("MakeArray(2, 3)", hr);
+    } else if (V_VT(&result) != (VT_ARRAY | VT_VARIANT) ||
+               !V_ARRAY(&result) || SafeArrayGetDim(V_ARRAY(&result)) != 2) {
+        line("MakeArray(2, 3): returned type %u, not a two-dimensional "
+             "VT_ARRAY | VT_VARIANT", (UINT)V_VT(&result));
+        s_failed = 1;
+    } else {
+        psa = V_ARRAY(&result);
+        if (check_bounds(psa, 1, 1, 2, "MakeArray(2, 3)") &&
+            check_bounds(psa, 2, 1, 3, "MakeArray(2, 3)")) {
+            idx[0] = 1;
+            idx[1] = 1;
+            element_long(psa, idx, &n[0], "MakeArray(2, 3)");
+            idx[0] = 2;
+            idx[1] = 1;
+            element_long(psa, idx, &n[1], "MakeArray(2, 3)");
+            idx[0] = 2;
+            idx[1] = 3;
+            if (element_long(psa, idx, &n[2], "MakeArray(2, 3)")) {
+                line("MakeArray(2, 3): 2 dimensions, bounds 1..2 and 1..3, "
+                     "elements (1,1)=%ld (2,1)=%ld (2,3)=%ld",
+                     n[0], n[1], n[2]);
+                if (n[0] != 101 || n[1] != 201 || n[2] != 203) {
+                    wrong("MakeArray(2, 3)", "an element has the wrong value");
+                }
+            }
+        }
+    }
+    VariantClear(&result);
+
+    hr = make_array(disp, -1, 0, &result);
+    VariantClear(&result);
+    line("MakeArray(-1, 0): 0x%08lX", (unsigned long)hr);
+    if (hr != E_INVALIDARG) {
+        wrong("MakeArray(-1, 0)", "expected 0x80070057 (E_INVALIDARG)");
+    }
+    hr = make_array(disp, 101, 100, &result);
+    VariantClear(&result);
+    line("MakeArray(101, 100): 0x%08lX", (unsigned long)hr);
+    if (hr != E_INVALIDARG) {
+        wrong("MakeArray(101, 100)", "expected 0x80070057 (E_INVALIDARG)");
+    }
+}
+
+/* MakeObjects(3): three objects, each answers Counter with 1. */
+static void step_make_objects(IDispatch *disp)
+{
+    VARIANT arg;
+    VARIANT result;
+    VARIANT v;
+    SAFEARRAY *psa;
+    long i;
+    long n;
+    int good = 0;
+    HRESULT hr;
+
+    set_i4(&arg, 3);
+    hr = invoke(disp, L"MakeObjects", DISPATCH_METHOD, &arg, 1, FALSE,
+                &result, NULL);
+    if (FAILED(hr)) {
+        failed("MakeObjects(3)", hr);
+    } else if (V_VT(&result) != (VT_ARRAY | VT_VARIANT) ||
+               !V_ARRAY(&result) || SafeArrayGetDim(V_ARRAY(&result)) != 1) {
+        line("MakeObjects(3): returned type %u, not a one-dimensional "
+             "VT_ARRAY | VT_VARIANT", (UINT)V_VT(&result));
+        s_failed = 1;
+    } else {
+        psa = V_ARRAY(&result);
+        if (check_bounds(psa, 1, 0, 2, "MakeObjects(3)")) {
+            for (i = 0; i < 3; i++) {
+                VariantInit(&v);
+                hr = SafeArrayGetElement(psa, &i, &v);
+                if (FAILED(hr)) {
+                    failed("MakeObjects(3) element", hr);
+                } else if (V_VT(&v) != VT_DISPATCH || !V_DISPATCH(&v)) {
+                    line("MakeObjects(3): element %ld has type %u, not "
+                         "VT_DISPATCH", i, (UINT)V_VT(&v));
+                    s_failed = 1;
+                } else if (get_long(V_DISPATCH(&v), L"Counter",
+                                    DISPATCH_METHOD, NULL, 0,
+                                    "MakeObjects(3) Counter", &n)) {
+                    expect_long("MakeObjects(3) Counter", n, 1);
+                    good += (n == 1);
+                }
+                VariantClear(&v);
+            }
+            line("MakeObjects(3): %d objects, Counter 1 on each", good);
+        }
+    }
+    VariantClear(&result);
+}
+
+/* ProcessId and ThreadId of the code that runs the calls. */
+static void step_ids(IDispatch *disp, BOOL local)
+{
+    long pid;
+    long tid;
+
+    if (get_long(disp, L"ProcessId", DISPATCH_PROPERTYGET, NULL, 0,
+                 "ProcessId", &pid)) {
+        line("ProcessId: %lu (this program: %lu)", (unsigned long)pid,
+             (unsigned long)GetCurrentProcessId());
+        if (local && pid == (long)GetCurrentProcessId()) {
+            wrong("ProcessId", "the server runs in this process");
+        } else if (!local && pid != (long)GetCurrentProcessId()) {
+            wrong("ProcessId", "the server does not run in this process");
+        }
+    }
+    if (get_long(disp, L"ThreadId", DISPATCH_PROPERTYGET, NULL, 0,
+                 "ThreadId", &tid)) {
+        line("ThreadId: %lu (this thread: %lu)", (unsigned long)tid,
+             (unsigned long)GetCurrentThreadId());
+        if (!local && tid != (long)GetCurrentThreadId()) {
+            wrong("ThreadId", "the call does not run in this thread");
+        }
+    }
+}
+
+/* Appends text and a space to list; a name that does not fit is dropped. */
+static void append_name(char *list, int size, const char *text)
+{
+    int n = lstrlenA(list);
+
+    if (n + lstrlenA(text) + 2 <= size) {
+        lstrcpyA(list + n, text);
+        lstrcatA(list, " ");
+    }
+}
+
+/* The functions and the variables that the type library describes. */
+#define EXPECT_FUNCS    17
+#define EXPECT_VARS     2
+#define EXPECT_FUNC_NAMES \
+    "Echo ShowModal Sleep Counter Value Value Value Raise Child Opt " \
+    "MakeArray MakeObjects Reject Crash Quit ProcessId ThreadId "
+#define EXPECT_VAR_NAMES "Tag LastPut "
+
+/*
+ * The type information: GetTypeInfoCount must be 1, GetTypeInfo(0) gives
+ * the dispinterface; the line "TypeInfo: F functions, V variables" and
+ * the lines with the names follow.
+ */
+static void step_typeinfo(IDispatch *disp)
+{
+    ITypeInfo *info = NULL;
+    TYPEATTR *attr;
+    FUNCDESC *fd;
+    VARDESC *vd;
+    BSTR name;
+    char text[64];
+    char list[600];
+    UINT count = 99;
+    UINT got;
+    UINT i;
+    UINT nfuncs = 0;
+    UINT nvars = 0;
+    HRESULT hr;
+
+    hr = disp->lpVtbl->GetTypeInfoCount(disp, &count);
+    if (FAILED(hr)) {
+        failed("GetTypeInfoCount", hr);
+        return;
+    }
+    line("GetTypeInfoCount: %u", count);
+    if (count != 1) {
+        wrong("GetTypeInfoCount", "expected 1");
+        return;
+    }
+    hr = disp->lpVtbl->GetTypeInfo(disp, 0, LOCALE_USER_DEFAULT, &info);
+    if (FAILED(hr) || !info) {
+        failed("GetTypeInfo", hr);
+        return;
+    }
+    hr = info->lpVtbl->GetTypeAttr(info, &attr);
+    if (FAILED(hr)) {
+        failed("GetTypeAttr", hr);
+        info->lpVtbl->Release(info);
+        return;
+    }
+    line("TypeInfo: %u functions, %u variables", (UINT)attr->cFuncs,
+         (UINT)attr->cVars);
+    if (!IsEqualGUID(&attr->guid, &DIID_ITestObj) ||
+        attr->typekind != TKIND_DISPATCH) {
+        wrong("TypeInfo", "not the dispinterface of the test object");
+    }
+
+    list[0] = '\0';
+    for (i = 0; i < attr->cFuncs; i++) {
+        hr = info->lpVtbl->GetFuncDesc(info, i, &fd);
+        if (FAILED(hr)) {
+            line("TypeInfo: GetFuncDesc(%u) failed 0x%08lX", i,
+                 (unsigned long)hr);
+            break;
+        }
+        nfuncs++;
+        got = 0;
+        name = NULL;
+        if (SUCCEEDED(info->lpVtbl->GetNames(info, fd->memid, &name, 1,
+                                             &got)) && got) {
+            append_name(list, sizeof(list), bstr_text(name, text,
+                                                      sizeof(text)));
+        }
+        SysFreeString(name);
+        info->lpVtbl->ReleaseFuncDesc(info, fd);
+    }
+    line("TypeInfo functions: %s", list);
+    if (lstrcmpA(list, EXPECT_FUNC_NAMES) != 0) {
+        wrong("TypeInfo functions",
+              "not the names of the members in their spelling");
+    }
+    list[0] = '\0';
+    for (i = 0; i < attr->cVars; i++) {
+        hr = info->lpVtbl->GetVarDesc(info, i, &vd);
+        if (FAILED(hr)) {
+            line("TypeInfo: GetVarDesc(%u) failed 0x%08lX", i,
+                 (unsigned long)hr);
+            break;
+        }
+        nvars++;
+        got = 0;
+        name = NULL;
+        if (SUCCEEDED(info->lpVtbl->GetNames(info, vd->memid, &name, 1,
+                                             &got)) && got) {
+            append_name(list, sizeof(list), bstr_text(name, text,
+                                                      sizeof(text)));
+        }
+        SysFreeString(name);
+        info->lpVtbl->ReleaseVarDesc(info, vd);
+    }
+    line("TypeInfo variables: %s", list);
+    if (lstrcmpA(list, EXPECT_VAR_NAMES) != 0) {
+        wrong("TypeInfo variables",
+              "not the names of the members in their spelling");
+    }
+    /* The description of a function or a variable that cannot be read is
+       written above; the library must describe at least all members. */
+    if (nfuncs < EXPECT_FUNCS || nvars < EXPECT_VARS) {
+        line("TypeInfo: %u functions and %u variables could be read, "
+             "expected %u and %u", nfuncs, nvars, EXPECT_FUNCS, EXPECT_VARS);
+        s_failed = 1;
+    }
+    info->lpVtbl->ReleaseTypeAttr(info, attr);
+    info->lpVtbl->Release(info);
+}
+
+/*
+ * Reject(300) makes the server answer incoming calls with "retry later"
+ * for 300 ms. The HRESULT of Counter at once is written and is no failure
+ * whatever it is. After a local sleep of 500 ms Counter must work.
+ */
+static void step_reject(IDispatch *disp)
+{
+    VARIANT arg;
+    VARIANT result;
+    HRESULT hr;
+
+    set_i4(&arg, 300);
+    hr = call(disp, L"Reject", DISPATCH_METHOD, &arg, &result);
+    VariantClear(&result);
+    if (FAILED(hr)) {
+        failed("Reject(300)", hr);
+        return;
+    }
+    hr = call(disp, L"Counter", DISPATCH_METHOD, NULL, &result);
+    line("Reject: Counter at once returned 0x%08lX", (unsigned long)hr);
+    VariantClear(&result);
+    Sleep(500);
+    step_counter(disp, DISPATCH_METHOD);
+}
+
+/* Quit: the server of a local object ends with its last object. */
+static void step_quit(IDispatch *disp)
+{
+    VARIANT result;
+    HRESULT hr;
+
+    hr = call(disp, L"Quit", DISPATCH_METHOD, NULL, &result);
+    VariantClear(&result);
+    if (FAILED(hr)) {
+        failed("Quit", hr);
+    } else {
+        line("Quit: done");
+    }
+}
+
+/*
+ * Every step on one object. local is TRUE for the object of the local
+ * server, which has ShowModal (unless nomodal) and Reject.
+ */
+static void run_steps(IDispatch *disp, BOOL local, BOOL nomodal)
+{
+    step_counter(disp, DISPATCH_PROPERTYGET);
+    step_counter(disp, DISPATCH_METHOD);
+    step_echo_string(disp);
+    step_echo_number(disp);
+    step_sleep(disp);
+    if (local && !nomodal) {
+        step_show_modal(disp);
+    } else if (local) {
+        line("ShowModal: skipped (/nomodal)");
+    }
+    step_counter(disp, DISPATCH_METHOD);
+
+    step_value(disp);
+    step_tag(disp);
+    step_raise(disp, FALSE, local);
+    if (local && s_nodeferred) {
+        line("Raise deferred: skipped (/nodeferred)");
+    } else {
+        step_raise(disp, TRUE, local);
+    }
+    step_raise_no_excep(disp);
+    step_child(disp);
+    step_opt(disp);
+    step_make_array(disp);
+    step_make_objects(disp);
+    step_ids(disp, local);
+    step_typeinfo(disp);
+    if (local) {
+        step_reject(disp);
+    }
+    step_quit(disp);
+}
+
+/*
+ * Writes the CLSID as a line and compares it with the CLSID of
+ * modalsrv.h.
+ */
+static BOOL check_clsid(const CLSID *clsid, const CLSID *expected,
+                        const char *server)
 {
     OLECHAR wide[40];
     char text[40];
@@ -287,9 +1187,9 @@ static BOOL check_clsid(const CLSID *clsid)
         WideCharToMultiByte(CP_ACP, 0, wide, -1, text, sizeof(text),
                             NULL, NULL);
     }
-    if (!IsEqualCLSID(clsid, &CLSID_ModalSrv)) {
-        line("CLSIDFromProgID: %s is not the CLSID of this MODALSRV version",
-             text);
+    if (!IsEqualCLSID(clsid, expected)) {
+        line("CLSIDFromProgID: %s is not the CLSID of this %s version",
+             text, server);
         s_failed = 1;
         return FALSE;
     }
@@ -297,17 +1197,73 @@ static BOOL check_clsid(const CLSID *clsid)
     return TRUE;
 }
 
+/*
+ * Creates the object of a class: CLSIDFromProgID, a check of the CLSID,
+ * CoCreateInstance. Returns NULL after it has written the failure.
+ */
+static IDispatch *create_object(const OLECHAR *progid, const CLSID *expected,
+                                const char *server, DWORD context)
+{
+    IDispatch *disp = NULL;
+    CLSID clsid;
+    HRESULT hr;
+
+    hr = CLSIDFromProgID(progid, &clsid);
+    if (FAILED(hr)) {
+        failed("CLSIDFromProgID", hr);
+    } else if (check_clsid(&clsid, expected, server)) {
+        hr = CoCreateInstance(&clsid, NULL, context, &IID_IDispatch,
+                              (void **)&disp);
+        if (FAILED(hr)) {
+            failed("CoCreateInstance", hr);
+            disp = NULL;
+        } else {
+            line("CoCreateInstance: done");
+        }
+    }
+    return disp;
+}
+
+/*
+ * The /active run: the object that MODALSRV.EXE /active registered is
+ * taken from the running object table; Counter, then Quit.
+ */
+static void run_active(void)
+{
+    IUnknown *unk = NULL;
+    IDispatch *disp = NULL;
+    HRESULT hr;
+
+    hr = GetActiveObject(&CLSID_ModalSrv, NULL, &unk);
+    if (FAILED(hr)) {
+        failed("GetActiveObject", hr);
+        return;
+    }
+    line("GetActiveObject: done");
+    hr = unk->lpVtbl->QueryInterface(unk, &IID_IDispatch, (void **)&disp);
+    unk->lpVtbl->Release(unk);
+    if (FAILED(hr)) {
+        failed("QueryInterface IDispatch", hr);
+        return;
+    }
+    step_counter(disp, DISPATCH_METHOD);
+    step_quit(disp);
+    disp->lpVtbl->Release(disp);
+    line("Release: done");
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
     char path[MAX_PATH];
-    IDispatch *disp = NULL;
-    CLSID clsid;
+    IDispatch *disp;
+    BOOL nomodal;
+    BOOL active;
     HRESULT hr;
 
     (void)inst;
     (void)prev;
     (void)show;
-    if (!output_path(cmd, path, sizeof(path))) {
+    if (!parse_command(cmd, path, sizeof(path), &nomodal, &active)) {
         return 2;
     }
     /* FILE_SHARE_READ: a reader can open the file while the message box
@@ -326,30 +1282,26 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     }
     line("CoInitialize: done");
 
-    hr = CLSIDFromProgID(MODALSRV_PROGID_W, &clsid);
-    if (FAILED(hr)) {
-        failed("CLSIDFromProgID", hr);
-    } else if (check_clsid(&clsid)) {
-        hr = CoCreateInstance(&clsid, NULL, CLSCTX_LOCAL_SERVER,
-                              &IID_IDispatch, (void **)&disp);
-        if (FAILED(hr)) {
-            failed("CoCreateInstance", hr);
-            disp = NULL;
-        } else {
-            line("CoCreateInstance: done");
+    if (active) {
+        run_active();
+    } else {
+        disp = create_object(MODALSRV_PROGID_W, &CLSID_ModalSrv, "MODALSRV",
+                             CLSCTX_LOCAL_SERVER);
+        if (disp) {
+            run_steps(disp, TRUE, nomodal);
+            disp->lpVtbl->Release(disp);
+            line("Release: done");
         }
-    }
 
-    if (disp) {
-        step_counter(disp, DISPATCH_PROPERTYGET);
-        step_counter(disp, DISPATCH_METHOD);
-        step_echo_string(disp);
-        step_echo_number(disp);
-        step_sleep(disp);
-        step_show_modal(disp);
-        step_counter(disp, DISPATCH_METHOD);
-        disp->lpVtbl->Release(disp);
-        line("Release: done");
+        s_prefix = "InProc ";
+        disp = create_object(TESTSRV_PROGID_W, &CLSID_TestSrv, "TESTSRV",
+                             CLSCTX_INPROC_SERVER);
+        if (disp) {
+            run_steps(disp, FALSE, nomodal);
+            disp->lpVtbl->Release(disp);
+            line("Release: done");
+        }
+        s_prefix = "";
     }
 
     CoUninitialize();
