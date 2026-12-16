@@ -8,9 +8,10 @@ The tool runs where the guest is reachable; for the test VMs that is
 under `vmnet.sh exec` of 86box-vm-tools. It talks to the daemon of the
 guest, starts the fixtures there (COMPROBE.EXE, MODALSRV.EXE,
 MODALCLI.EXE, HANG16.EXE), and copies every file that a fixture wrote to
-build/comprobe/<label>/ on the host. What it prints is the record of the
-run: the steps it took, what it observed from outside (processes,
-windows, health of the daemon) and the text of each file.
+records/comprobe/<label>/ on the host, a directory that `make clean`
+leaves alone. What it prints is the record of the run: the steps it
+took, what it observed from outside (processes, windows, health of the
+daemon) and the text of each file.
 
 Steps, run in the order given:
 
@@ -131,7 +132,7 @@ class Run:
     def __init__(self, client: GuestClient, args: argparse.Namespace) -> None:
         self.client = client
         self.dir: str = args.dir
-        self.out = ROOT / "build" / "comprobe" / args.label
+        self.out = ROOT / "records" / "comprobe" / args.label
         self.out.mkdir(parents=True, exist_ok=True)
 
     def path(self, name: str) -> str:
@@ -718,7 +719,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("steps", nargs="+", choices=sorted(STEPS), metavar="STEP")
     parser.add_argument("--guest", required=True, metavar="HOST", help="address of the daemon")
-    parser.add_argument("--label", required=True, help="directory name under build/comprobe")
+    parser.add_argument("--label", required=True, help="directory name under records/comprobe")
     parser.add_argument("--port", type=int, default=proto.TCP_PORT)
     parser.add_argument("--secret", default="test-secret", help="shared secret of the daemon")
     parser.add_argument("--dir", default="C:\\MCP9X", help="directory of the fixtures on the guest")

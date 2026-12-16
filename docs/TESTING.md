@@ -1167,14 +1167,15 @@ creation, `Invoke` and `Release` of a test object is made inside
 (`PROC_EXEC`, `PROC_LIST`, `PROC_KILL`, `UI_WINDOW_TREE`, `UI_MESSAGES`,
 `SYS_HEALTH`, the `FS` commands; for `m2` and `m9` also `REG_SET`,
 `REG_GET`, `REG_DELETE_VALUE` and `SYS_RESET`), and copies the files
-that the probe wrote to `build/comprobe/LABEL/`. One command per guest;
+that the probe wrote to `records/comprobe/LABEL/`. One command per guest;
 the daemon must answer, `make fixtures` and `make apichk` must have run:
 
 ```
+mkdir -p records/comprobe
 ~/sw/86box/tools/vmnet.sh exec uv run --quiet --project bridge python \
     tools/comprobe_run.py --guest 10.0.9.98 --label win98se \
     setup modalcli m1 m3 m4 m5 m5b m6 m7 m8 m9 m10 m11 m6long m2 cleanup \
-    > build/comprobe/win98se.log 2>&1
+    > records/comprobe/win98se.log 2>&1
 ```
 
 For a Windows 95 guest add `--keys VM` (a Shift key press every 150 s;
@@ -1194,8 +1195,9 @@ five systems ran the command above as one run each, four of them at the
 same time, in 1010 to 1043 s per guest. After that, `setup m6watch
 cleanup` ran on Windows 95 retail, Windows 98, Windows 98 SE, Windows Me
 and the Polish Windows 95 OSR2, each started for it
-(`build/comprobe/LABEL-m6watch.log`). The files of all runs are in
-`build/comprobe/`, which is not part of the repository.
+(`records/comprobe/LABEL-m6watch.log`). The files of all runs are in
+`records/comprobe/`. The directory is not part of the repository, and
+`make clean` does not remove it.
 
 ### Results
 

@@ -1,5 +1,6 @@
 .cache/
 build/
+records/
 obj/
 *.err
 *.swp
