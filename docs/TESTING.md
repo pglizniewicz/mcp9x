@@ -132,8 +132,15 @@ needed beyond those of Windows 95 retail and Windows 98 SE:
   and NetBEUI kept, name WIN95EN, workgroup WORKGROUP. The logon box asks
   for a user name once (`test`, empty password, Enter on the password
   confirmation). A ping of its DHCP address was answered on `v0`. Backup
-  `with-tcpip`. No `mcp9x` copy, no daemon and no `tests/live` run yet; the
-  card is pinned to 10.0.9.94 in `vmnet.hosts`.
+  `with-tcpip`. The card is pinned to 10.0.9.94 in `vmnet.hosts`.
+  The copy `win95en-osr2-mcp9x` was made the same day with the steps of
+  "Building a VM copy", on `v0` (shared with the Windows 95 RTM VM; the two
+  do not run together). After `PROBEON.REG` and `NODST.REG` the Primary
+  Network Logon was set to Windows Logon, which removed the network password
+  box. The daemon was installed with `UPDATE.BAT` from the kit disc (`E:`).
+  `tests/live` against the DHCP lease 10.0.9.72 (the pin applies after the
+  next `vmnet.sh up`): 87 passed, 1 skipped, in 73 s. Backup `with-tcpip` of
+  the copy.
 
 The UI tests ran first with English texts and failed on the Polish
 Windows 95 OSR2 (7 tests) and on Windows Me (3 tests). The causes were in
