@@ -1365,3 +1365,50 @@ table, and so do the two of Windows 98 SE.
   call that never returns.
 * What the type information of a stock class says; M9 read the registry
   only.
+
+## Phase 3 checks (2026-12-16)
+
+This section records the checks made during the work on the `COM`
+commands. Both guests of the minimal test set ran the debug build with
+`tests/guest/MCP9X.INI`.
+
+### A new connection closed before its `SYS_HELLO` was read
+
+Found in the first run of `tests/live` with the tests of the `COM`
+commands on Windows 95 retail: 125 passed, 1 skipped, and the fixture of
+one test (`test_wrong_version_closes_without_an_answer`) ended in an
+error, because the daemon closed its new connection without an answer
+to `SYS_HELLO`. The run of the same build on Windows 98 SE had no error
+(126 passed, 1 skipped).
+
+The cause is the handshake limit in `src/daemon/net.c`. The `COM`
+commands did not change that code: the commit of 2026-12-11 has the
+same comparison. The net thread reads the tick count once in a pass,
+before it accepts connections, and `conn_accept()` reads it again for
+the time of the accept. `check_deadlines()` of the same pass compared
+the difference of the two with `HANDSHAKE_MS` (10 s) as an unsigned
+value. When the tick count had changed between the two reads, the
+difference was below zero, which as an unsigned value is above the
+limit, and the connection was dropped. In the build of the last row of
+the table the comparison is signed.
+
+A script on the host, not part of the repository, opened connections
+one after another, sent one `SYS_HELLO` on each and counted the
+connections that the daemon closed without an answer:
+
+| Run | Closed without an answer |
+| :--- | :--- |
+| Windows 95 retail, unsigned comparison, 4000 connections in 8 s | 2 |
+| Wine, unsigned comparison, 3000 connections | 0 |
+| Windows 95 retail, signed comparison, 20000 connections in 39 s | 0 |
+
+`test_every_connection_of_a_long_series_is_answered` in
+`tests/live/test_sys.py` opens 3000 connections in the same way. At the
+rate of the single measurement, 2 of 4000, about one run of 3000 in
+five has no closed connection with the unsigned comparison. One passing
+run of the test on Windows 95 retail is therefore weaker evidence than
+the 20000 connections of the table. Under Wine the one run of 3000
+connections with the unsigned comparison had no closed connection;
+whether the fault occurs there at all was not measured. With the signed
+comparison the test passed in its two runs on each guest. The rate on
+the other systems was not measured.

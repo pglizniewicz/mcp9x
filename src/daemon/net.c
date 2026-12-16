@@ -772,8 +772,12 @@ static void check_deadlines(DWORD now)
         }
     }
     for (i = 0; i < TP_MAX_LINKS; i++) {
+        /* Signed: `now` is the tick count that this pass read before
+           its accepts, and conn_accept() reads the count again. For a
+           connection accepted in this pass the difference can be below
+           zero, which as an unsigned value is above the limit. */
         if ((s_conn[i].state == ST_HELLO || s_conn[i].state == ST_AUTH) &&
-            now - s_conn[i].accepted > HANDSHAKE_MS) {
+            (LONG)(now - s_conn[i].accepted) > (LONG)HANDSHAKE_MS) {
             conn_drop(i);
         }
         if (s_conn[i].state && s_conn[i].close_armed &&

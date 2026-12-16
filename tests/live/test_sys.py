@@ -247,6 +247,27 @@ def test_connection_without_auth_is_closed_at_the_handshake_limit(
     assert session.call(proto.SYS_PING, b"still open").payload == b"still open"
 
 
+def test_every_connection_of_a_long_series_is_answered(open_link: OpenLink) -> None:
+    """Each of 3000 connections gets its answer to SYS_HELLO.
+
+    The net thread reads the tick count once in a pass, before its
+    accepts, and again at each accept. When the count changes between the
+    two, the age of the connection is below zero in that pass. A daemon
+    that compares this age with the handshake limit as an unsigned value
+    closes the connection before it reads the SYS_HELLO: 2 of 4000
+    connections on Windows 95 retail (docs/TESTING.md).
+    """
+    closed = []
+    for number in range(3000):
+        link = open_link()
+        try:
+            assert link.say_hello().status == proto.OK
+        except OSError:
+            closed.append(number)
+        link.close()
+    assert closed == []
+
+
 # -- frames that close the connection ----------------------------------
 
 
