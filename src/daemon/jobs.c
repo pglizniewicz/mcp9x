@@ -49,7 +49,14 @@ HANDLE jobs_event(int worker)
 
 u32 pulse_age(void)
 {
-    return (u32)(GetTickCount() - (DWORD)s_pulse_stamp);
+    /* The stamp is read before the tick count. Read after it, a stamp
+       that the pulse thread wrote between the two reads could be the
+       later of the two values, and the age would be below zero: a very
+       large unsigned number, which the net thread would take for a
+       stall. */
+    DWORD stamp = (DWORD)s_pulse_stamp;
+
+    return (u32)(GetTickCount() - stamp);
 }
 
 int jobs_init(void)

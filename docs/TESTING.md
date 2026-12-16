@@ -1412,3 +1412,22 @@ connections with the unsigned comparison had no closed connection;
 whether the fault occurs there at all was not measured. With the signed
 comparison the test passed in its two runs on each guest. The rate on
 the other systems was not measured.
+
+### The age of the pulse stamp
+
+Found by reading the code after the fault of the handshake limit; no
+run showed it. `pulse_age()` in `src/daemon/jobs.c` returned
+`GetTickCount() - s_pulse_stamp`, and both builds read the stamp after
+the call (`call GetTickCount`, then `sub eax, s_pulse_stamp`). A stamp
+that the pulse thread wrote between the call and the subtraction can be
+later than the tick count of the call. The age is then below zero,
+which as an unsigned value is above `UI_STALL_MS`. With such an age the
+net thread logs a stall, sends `EVT_UI_STALL` to a session that asked
+for the event, and answers `E_UI_STALLED` to the requests of that pass
+that would wait for `Win16Mutex` (those of every worker but `io`, and
+`FS_DRIVES`) and to the jobs of those workers whose deadline passes in
+it. `SYS_HEALTH` calls the function on its own and would report
+`HEALTH_UI_STALLED` with that age. The function now reads the stamp
+into a variable before the call; both builds have
+`mov ebx, s_pulse_stamp` before `call GetTickCount` and `sub eax, ebx`
+after it.
