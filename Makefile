@@ -48,7 +48,9 @@ LD      = wlink
 # -wx -we  all warnings, warnings are errors
 # -zp8     MSVC default structure alignment (Win32 headers)
 # -bm      multi-threaded C runtime
-CFLAGS  = -q -bt=nt -4r -s -os -fpi87 -wx -we -d0 -zp8 -bm
+# -ei      an enumeration is an int, as the Win32 headers assume (without
+#          it the type-description structures of OLE have another layout)
+CFLAGS  = -q -bt=nt -4r -s -os -fpi87 -wx -we -d0 -zp8 -bm -ei
 DEFS    = -DWIN32_LEAN_AND_MEAN -DSTRICT -DWINVER=0x0400 -D_WIN32_WINNT=0x0400
 INCS    = -i=include -i=src/daemon -i=$(WATCOM)/h -i=$(WATCOM)/h/nt
 

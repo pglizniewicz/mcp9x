@@ -1115,9 +1115,17 @@ the active object of its class (`RegisterActiveObject`) until `Quit`.
 Two findings from building them:
 
 * Open Watcom gives an enumeration the smallest type that holds its
-  values. `FUNCDESC` and `VARDESC` then have another layout than OLE
-  expects (`AddFuncDesc` answered `TYPE_E_BADMODULEKIND`). Every source
-  that passes these structures has `#pragma enum int`.
+  values (`TYPEKIND` is 1 byte); the Win32 headers assume 4 bytes.
+  `FUNCDESC` is then 44 bytes in place of 52 and `VARDESC` 32 in place
+  of 36 (`AddFuncDesc` answered `TYPE_E_BADMODULEKIND`). `TYPEATTR`
+  keeps its 76 bytes, but `cFuncs`, `cVars` and `wTypeFlags` lie 2 bytes
+  early. `VARIANT`, `EXCEPINFO`, `DISPPARAMS`, `SAFEARRAY` and `ELEMDESC`
+  have the same size either way. Every source of the fixtures that
+  includes the OLE headers has `#pragma enum int`. The compiler switch
+  `-ei` gives the same layout and, for the fixtures, the same code. With
+  `-ei` every module of the daemon (29 sources, release and debug build)
+  compiles to the same object file as without it, byte for byte, so
+  `CFLAGS` of the `Makefile` has the switch for all 32-bit code.
 * A type library keeps one spelling of a name for all its uses, without
   regard to case. With a parameter `value` of `Echo` in front of it, the
   property `Value` came back as `value` from `GetNames` on Windows 95
