@@ -27,6 +27,7 @@ Steps, run in the order given:
     m5b       HANG16 starts during a call, and before a call
     m6        the client process ends with an object held, and in a call
     m6long    as m6 with an object held; watches the server for 8 minutes
+    m6watch   as m6long, for 30 minutes, with the tick count of the guest
     m7        Release and a call while the server is busy
     m8        Crash in the in-process server and in the local server
     m9        type information; which stock classes have a type library
@@ -515,6 +516,45 @@ async def step_m6long(run: Run) -> None:
     await run.no_server_left("die held")
 
 
+async def step_m6watch(run: Run) -> None:
+    """The time is that of the guest: its clock runs slower than the host's."""
+    say("=== COMPROBE die held; the server is watched for 30 minutes")
+    await run.probe_start("M6W.TXT", "die held")
+    await run.wait_gone("COMPROBE.EXE", 30)
+    first = int(str((await run.client.health())["tick"]))
+    started = time.monotonic()
+    say(f"  COMPROBE.EXE ended; tick {first}; MODALSRV: {await run.pids('MODALSRV.EXE')}")
+    last = first
+    report = 0.0
+    while True:
+        try:
+            pids = await run.pids("MODALSRV.EXE")
+            tick = int(str((await run.client.health())["tick"]))
+        except GuestError as exc:
+            say(f"  request failed: {exc}")
+            pids, tick = [0], last
+        host = time.monotonic() - started
+        if not pids:
+            say(
+                f"  MODALSRV.EXE ended between {(last - first) / 1000:.1f} s and "
+                f"{(tick - first) / 1000:.1f} s of the guest after its client "
+                f"({host:.0f} s of the host)"
+            )
+            break
+        last = tick
+        if host >= report:
+            say(f"  {host:6.0f} s of the host, {(tick - first) / 1000:7.1f} s of the guest: it runs")
+            report += 60
+        if host >= 1800:
+            say(
+                f"  MODALSRV.EXE still runs {(tick - first) / 1000:.1f} s of the guest "
+                f"after its client ({host:.0f} s of the host)"
+            )
+            break
+        await asyncio.sleep(2)
+    await run.no_server_left("die held")
+
+
 async def step_m8(run: Run) -> None:
     await run.probe("M8I.TXT", "crash inproc")
     say("=== COMPROBE crash local")
@@ -619,6 +659,7 @@ STEPS = {
     "m5b": step_m5b,
     "m6": step_m6,
     "m6long": step_m6long,
+    "m6watch": step_m6watch,
     "m7": step_m7,
     "m8": step_m8,
     "m9": step_m9,
@@ -650,7 +691,15 @@ async def main_async(args: argparse.Namespace) -> None:
         backoff_max=1.0,
     )
     try:
-        session = await client.connect()
+        started = time.monotonic()
+        while True:
+            try:
+                session = await client.connect(force=True)
+                break
+            except BridgeError as exc:
+                if time.monotonic() - started >= args.wait:
+                    raise SystemExit(f"the daemon of {args.guest} does not answer: {exc}") from exc
+                await asyncio.sleep(2)
         say(
             f"guest {args.guest} ({args.label}): Windows {session.os_major}."
             f"{session.os_minor} build {session.os_build}, ANSI code page {session.ansi_cp}"
@@ -673,6 +722,10 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=proto.TCP_PORT)
     parser.add_argument("--secret", default="test-secret", help="shared secret of the daemon")
     parser.add_argument("--dir", default="C:\\MCP9X", help="directory of the fixtures on the guest")
+    parser.add_argument(
+        "--wait", type=float, default=0, metavar="SECONDS",
+        help="keep trying this long until the daemon answers (after a start of the guest)",
+    )
     parser.add_argument(
         "--keys", metavar="VM",
         help="press Shift on this VM of start-auto.sh every 150 s (for Windows 95 guests)",

@@ -8,8 +8,9 @@
  * of the daemon is planned to do, and writes one line per step to outfile:
  * the main thread starts one other thread, the "com" thread, before
  * anything else; that thread calls CoInitialize, registers an
- * IMessageFilter that writes a line for each of its calls, and runs the
- * test. Every call into an object is made inside _try/_except. The main
+ * IMessageFilter that writes a line for its calls, and runs the test.
+ * Every creation, Invoke and Release of a test object is made inside
+ * _try/_except. The main
  * thread plays the part of the other threads of the daemon: it sends a
  * message to a dialog, ends a process, or waits.
  *

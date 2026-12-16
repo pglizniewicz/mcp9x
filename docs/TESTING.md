@@ -1066,10 +1066,11 @@ table of "Level 1 on Windows 98 SE only" has the run with that check.
 
 ## Phase 3: OLE measurements before the protocol text (2026-12-16)
 
-What the `com` thread of the daemon is to do was first done by a probe
-program on the guests, and the `COM` section of `docs/PROTOCOL.md` is
-written from these results. Both guests of the minimal set gave the same
-result for every row of the table below unless the row names a system.
+The daemon had no `COM` command when these measurements were made. A
+probe program did on the guests what the `com` thread of the daemon is
+to do, so that the `COM` section of `docs/PROTOCOL.md` can state what
+OLE was seen to do. The seven systems of the bench gave the same result
+for every row of the table below unless the row names a system.
 
 ### The fixtures
 
@@ -1077,7 +1078,7 @@ result for every row of the table below unless the row names a system.
 | :--- | :--- |
 | `MODALSRV.EXE` | local server, ProgID `MCP9X.ModalSrv` |
 | `TESTSRV.DLL` | in-process server, ProgID `MCP9X.TestSrv` |
-| `MODALCLI.EXE` | client that calls every member on both servers; exit code 0 and the last line `End: every step succeeded` when every step gave the expected result |
+| `MODALCLI.EXE` | client that calls the members of the object on both servers (`Crash` on neither, `ShowModal` and `Reject` on the local server only); exit code 0 and the last line `End: every step succeeded` when every step gave the expected result |
 | `COMPROBE.EXE` | the probe of the measurements below |
 
 Both servers are built from `src/fixtures/testobj.c` and give out the
@@ -1097,12 +1098,13 @@ same object (`IDispatch` only):
 | `Opt(a, [b])` | returns a mask: bit 0 when `a` was passed as missing, bit 1 when `b` was absent or missing |
 | `MakeArray(rows, cols)` | `cols` 0: an array of one dimension, lower bound 0, element `i` is the number `i`; otherwise two dimensions, lower bounds 1, element `r * 100 + c` |
 | `MakeObjects(n)` | an array of `n` new objects |
-| `Reject(ms, [mode])` | local server only: for `ms` the message filter of the server answers incoming calls with `SERVERCALL_RETRYLATER` (mode 0) or `SERVERCALL_REJECTED` (mode 1) |
+| `Reject(ms, [mode])` | local server only: for `ms` the message filter of the server answers incoming top-level calls with `SERVERCALL_RETRYLATER` (mode 0) or `SERVERCALL_REJECTED` (mode 1) |
 | `Crash()` | writes through a null pointer |
 | `Quit()` | local server: ends the registration of `/active` |
 | `ProcessId`, `ThreadId` | where the code of the object runs |
 
-`MODALSRV.EXE /regserver` registers both classes. It also writes the
+`MODALSRV.EXE /regserver` registers both classes (that of `TESTSRV.DLL`
+when the DLL lies next to it). It also writes the
 type library `MODALSRV.TLB` next to itself with `CreateTypeLib` and
 `ICreateTypeInfo` (one dispinterface; `Tag` and `LastPut` as variables,
 the other members as functions) and registers it; the objects answer
@@ -1118,18 +1120,18 @@ Two findings from building them:
   that passes these structures has `#pragma enum int`.
 * A type library keeps one spelling of a name for all its uses, without
   regard to case. With a parameter `value` of `Echo` in front of it, the
-  property `Value` came back as `value` from `GetNames` on both guests
-  (Wine returned `Value`). No parameter of the fixture has the name of a
-  member now, and `MODALCLI` compares the spelling.
+  property `Value` came back as `value` from `GetNames` on Windows 95
+  retail and Windows 98 SE (Wine returned `Value`). No parameter of the
+  fixture has the name of a member now, and `MODALCLI` compares the
+  spelling.
 
 `MODALCLI.EXE C:\MCP9X\MODALCLI.TXT` and `MODALCLI.EXE ... /active` ran
-on both guests through `tools/comprobe_run.py` (steps `setup` and
+on every guest through `tools/comprobe_run.py` (steps `setup` and
 `modalcli`), which closes the message box of `ShowModal` with a posted
-`WM_COMMAND`: every step succeeded on Windows 95 retail and on Windows
-98 SE. On both, the deferred `Raise` across processes returned a filled
-`EXCEPINFO` with `pfnDeferredFillIn` not set (OLE called the function in
-the server), and a call during `Reject(300)` returned
-`RPC_E_CALL_REJECTED` (0x80010001).
+`WM_COMMAND`: every step succeeded on all seven systems. On each, the
+deferred `Raise` across processes returned a filled `EXCEPINFO` with
+`pfnDeferredFillIn` not set (OLE called the function in the server), and
+a call during `Reject(300)` returned `RPC_E_CALL_REJECTED` (0x80010001).
 
 Under Wine 11.23 (`make fixsmoke`, `tools/wine-fixtures.sh`) the run
 passes with two switches of `MODALCLI`: `/nomodal` (no `ShowModal`) and
@@ -1138,23 +1140,27 @@ server fails: Wine hands the client an `EXCEPINFO` whose
 `pfnDeferredFillIn` is the address that the function has in the server
 process. Wine also does not consult the message filter of the server
 (the call during `Reject` succeeds), and `GetTypeAttr` reports 24
-functions where Windows reports 17; `GetFuncDesc` fails from index 17 on.
+functions where Windows reports 17, and `GetFuncDesc(17)` fails there
+(`MODALCLI` stops at the first failure).
 
 ### The probe and its procedure
 
 `COMPROBE.EXE outfile test [words]` has no window. Its main thread
 starts a second thread before any OLE call; that thread calls
-`CoInitialize`, registers an `IMessageFilter` that writes a line per
-call, runs one test and writes a line per step, each with the time since
-the start of the program and the thread id. Every call into an object is
-made inside `_try`/`_except`. The tests are listed at the top of
+`CoInitialize`, registers an `IMessageFilter` that counts its calls and
+writes a line for each (for `MessagePending`: for the first 20 and then
+for every 100th), runs one test and writes a line per step, each with
+the time since the start of the program and the thread id. Every
+creation, `Invoke` and `Release` of a test object is made inside
+`_try`/`_except`. The tests are listed at the top of
 `src/fixtures/comprobe.c`.
 
 `tools/comprobe_run.py` runs the tests on a guest through the daemon
 (`PROC_EXEC`, `PROC_LIST`, `PROC_KILL`, `UI_WINDOW_TREE`, `UI_MESSAGES`,
-`SYS_HEALTH`, the `FS` commands), and copies the files that the probe
-wrote to `build/comprobe/LABEL/`. One command per guest; the daemon must
-answer, `make fixtures` and `make apichk` must have run:
+`SYS_HEALTH`, the `FS` commands; for `m2` and `m9` also `REG_SET`,
+`REG_GET`, `REG_DELETE_VALUE` and `SYS_RESET`), and copies the files
+that the probe wrote to `build/comprobe/LABEL/`. One command per guest;
+the daemon must answer, `make fixtures` and `make apichk` must have run:
 
 ```
 ~/sw/86box/tools/vmnet.sh exec uv run --quiet --project bridge python \
@@ -1164,27 +1170,42 @@ answer, `make fixtures` and `make apichk` must have run:
 ```
 
 For a Windows 95 guest add `--keys VM` (a Shift key press every 150 s;
-without it the guest suspends during the run). `m6long` takes 8 minutes;
-`m2` restarts Windows and then waits for the daemon. No bridge and no
-test run may use the guest meanwhile.
+without it the guest suspends during the run), and after a start of the
+guest `--wait SECONDS` (the tool then keeps trying until the daemon
+answers). `m6long` takes 8 minutes; `m2` restarts Windows and then waits
+for the daemon. No bridge and no test run may use the guest meanwhile.
+
+The step `m6watch` is not in that command. It does what `m6long` does
+for up to 30 minutes and gives the time by the tick count of the guest
+(`SYS_HEALTH`) next to that of the host.
+
+On Windows 95 retail and Windows 98 SE the steps were run one or a few
+at a time while the probe and the tool were written; `m5b`, `m6long` and
+the second kill of `m11` were added after the first results. The other
+five systems ran the command above as one run each, four of them at the
+same time, in 1010 to 1043 s per guest. After that, `setup m6watch
+cleanup` ran on Windows 95 retail, Windows 98, Windows 98 SE, Windows Me
+and the Polish Windows 95 OSR2, each started for it
+(`build/comprobe/LABEL-m6watch.log`). The files of all runs are in
+`build/comprobe/`, which is not part of the repository.
 
 ### Results
 
-| # | Measurement | Result on Windows 95 retail and Windows 98 SE |
+| # | Measurement | Result |
 | :--- | :--- | :--- |
 | M1 | `CoInitialize` on a thread that is not the main thread, as the first OLE call of the process | `S_OK`; creation and calls work for the local and the in-process server; `GetActiveObject` finds the object of a running `MODALSRV.EXE /active`, and gives `MK_E_UNAVAILABLE` (0x800401E3) without one |
-| M2 | The same from `RunServices`, started while no taskbar window exists | works; `CoInitialize` took 359 ms (95) and 309 ms (98 SE), the local `CoCreateInstance` 673 ms and 2560 ms |
+| M2 | The same from `RunServices`, started while no taskbar window exists | works; `CoInitialize` took 172 to 688 ms, the local `CoCreateInstance` 0.7 to 0.8 s on the three Windows 95 systems and 1.9 to 2.6 s on the others |
 | M3 | `ShowModal` blocks the call | see "A blocked call" |
 | M4 | The server rejects a call | see "A rejected call" |
 | M5 | `HANG16 0 12` during calls to the local server | a call that was running when the hold began, and a call made during the hold, both returned `S_OK` when the hold ended; none failed |
 | M5 | The same with the in-process server | the calls were not delayed |
-| M6 | The client process ends (`TerminateProcess`) with an object held, or inside a call | `MODALSRV.EXE` keeps running (watched for 8 minutes with an object held, for 60 s after a client that was inside a call); the next client gets a working object in that same process |
-| M7 | The server is inside `Sleep(15000)` of another client | `Release` of the last reference, a call, and `CoCreateInstance` each returned only when the `Sleep` ended (11 s, 11 s, 12 s later); the filter was not called |
+| M6 | The client process ends (`TerminateProcess`) with an object held, or inside a call | `MODALSRV.EXE` keeps running, and the next client gets a working object in that same process. With an object held and no next client, Windows 98, 98 SE and Me ended the server about 8 minutes after the client; Windows 95 retail and Windows 95 OSR2 did not. See "A server whose client ended" |
+| M7 | The server is inside `Sleep(15000)` of another client | `Release` of the last reference and a call each returned only when the `Sleep` ended, 11 s later; the filter was not called. `CoCreateInstance` of a second client waited the same way (12 s) on Windows 95 retail and Windows 98 SE, the two systems where a client was started during the `Sleep` |
 | M8 | `Crash()` in the in-process server | exception 0xC0000005 taken by `_except`; the same object and a new one work afterwards |
 | M8 | `Crash()` in the local server | `Invoke` returns `RPC_E_SERVERFAULT` (0x80010105) within 25 ms; the server process keeps running and the same object answers the next call; no window appeared |
 | M9 | Type information from the library that `/regserver` wrote | `GetTypeInfo` works in-process and across processes: `TKIND_DISPATCH`, 17 functions, 2 variables |
-| M10 | `apichk` for 41 functions of OLE32 and OLEAUT32 on Windows 95 retail | 40 present, among them `VariantChangeTypeEx`, `CoRegisterMessageFilter`, `GetActiveObject`, `CreateTypeLib`, `RegisterTypeLib` and `LoadRegTypeLib`; `CoInitializeEx` missing |
-| M11 | The server process is ended (`TerminateProcess`) during `Sleep(30000)` or `ShowModal` | `Invoke` returns 0x800706BE: at once on Windows 95 (11 to 32 ms after the kill), 3 to 4 s after the kill on Windows 98 SE; the next call on that object gives 0x800706BA at once, `Release` returns at once, and a new object starts a new server |
+| M10 | `apichk` for 41 functions of OLE32 and OLEAUT32 | Windows 95 retail and both Windows 95 OSR2 guests: 40 present, among them `VariantChangeTypeEx`, `CoRegisterMessageFilter`, `GetActiveObject`, `CreateTypeLib`, `RegisterTypeLib` and `LoadRegTypeLib`; `CoInitializeEx` missing. Windows 98, the Polish Windows 98 SE and Windows Me: all 41 present. The English Windows 98 SE was not run |
+| M11 | The server process is ended (`TerminateProcess`) during `Sleep(30000)` or `ShowModal` | `Invoke` returns 0x800706BE: 11 to 47 ms after the kill on Windows 95 retail and Windows 95 OSR2 (once, on each OSR2 guest, 1.0 s after it), 3.0 to 4.0 s after the kill on Windows 98, 98 SE and Me. Every return came 3 to 35 ms after a whole second of the call. The next call on that object gives 0x800706BA at once, `Release` returns within 20 ms, and a new object starts a new server |
 
 #### A blocked call
 
@@ -1195,20 +1216,22 @@ While `ShowModal` of the local server waited for its box (M3):
   not called once during a call of 12 s.
 * A message posted to the thread (`PostThreadMessage`) stays in the
   queue when the filter answers `PENDINGMSG_WAITDEFPROCESS`, and the
-  filter is then called about every 110 ms for the same message (68 and
-  69 calls in 7 s). Its arguments were the thread id of the server
-  thread, the time since the start of the call in milliseconds, and
+  filter is then called again and again for the same message, 66 to 71
+  times in 7 s. Its arguments were a task value for the server (the same
+  in every call of a run; it was not compared with the thread id of the
+  server), the time since the start of the call in milliseconds, and
   `PENDINGTYPE_TOPLEVEL`. A filter that removes the message itself is
   called once per message.
 * When the filter answered `PENDINGMSG_CANCELCALL`, `Invoke` returned
   `RPC_E_CALL_CANCELED` (0x80010002) at once. The box stayed open and
   the server stayed in `ShowModal`; the next call of the client on the
-  same object was answered at once, and the server ended after the box
-  was closed. Without a message in the queue the same filter never got
-  the chance to cancel.
-* A second thread of the client process read the caption of the box
-  with `SendMessageTimeout` within 1 ms and closed the box with a
-  posted `WM_COMMAND`, both while the first thread was inside `Invoke`.
+  same object was answered within 84 ms (within 1 ms on Windows 98, 98
+  SE and Me), and the server ended after the box was closed. Without a
+  message in the queue the same filter never got the chance to cancel.
+* A second thread of the client process read the caption of the box with
+  `SendMessageTimeout` within 1 ms (4 ms on Windows Me) and closed the
+  box with a posted `WM_COMMAND`, both while the first thread was inside
+  `Invoke`.
 * With the in-process server the box belongs to the calling thread
   itself, the filter is not called, and the same two actions from the
   second thread, or from another process, work.
@@ -1217,16 +1240,50 @@ While `ShowModal` of the local server waited for its box (M3):
 
 While the server rejected calls for 3 s (M4):
 
-* The filter of the client gets `RetryRejectedCall` with the thread id
-  of the server thread, the time since the start of the call, and the
-  reject type: 2 for `SERVERCALL_RETRYLATER`, 1 for
+* The filter of the client gets `RetryRejectedCall` with the same kind
+  of task value for the server, the time since the start of the call,
+  and the reject type: 2 for `SERVERCALL_RETRYLATER`, 1 for
   `SERVERCALL_REJECTED`.
-* An answer of 100 makes OLE call the server again 110 to 125 ms later.
-  A filter that answered 100 every time got its call through after
-  3.0 s, with the result of the call.
+* An answer of 100 makes OLE call the server again 109 to 137 ms later.
+  A filter that answered 100 every time got its call through after 3.0
+  to 3.1 s, with the result of the call.
 * An answer of -1 ends the call: `Invoke` returns `RPC_E_CALL_REJECTED`
   (0x80010001).
-* Without a filter `Invoke` returns `RPC_E_CALL_REJECTED` at once.
+* Without a filter `Invoke` returns `RPC_E_CALL_REJECTED` at once
+  (within 4 ms).
+
+#### A server whose client ended
+
+The client ended itself with `TerminateProcess` 2.2 to 2.4 s after its
+start, with one object held or inside `Sleep(20000)` (M6).
+`MODALSRV.EXE` ends when its last object is released.
+
+* On every system the server kept running for the time it was watched
+  then (40 s with an object held, 60 s after a client inside a call).
+  The next client, `MODALCLI`, got a working object in that same
+  process, and the server still ran 10 s after that client had released
+  its object.
+* With an object held and no next client (`m6watch`), the server ended
+  by itself on Windows 98, Windows 98 SE and Windows Me: between 475.2
+  and 477.2 s, 473.4 and 475.4 s, and 476.2 and 478.2 s after the
+  client, by the tick count of the guest. On Windows 95 retail and on
+  the Polish Windows 95 OSR2 it still ran after 30 minutes.
+* `m6long`, which takes its 8 minutes from the host clock, found the
+  server at their end on every system but Windows Me, where it ended in
+  the 10 s after them. The tick counts in the files of the steps before
+  and after it put the last check of these runs at about 475 s of the
+  guest after the client on Windows 98, 452 s on the Polish Windows
+  98 SE and 478 s on Windows Me: the guests were behind the host clock
+  then, and the three runs agree with `m6watch`. The run on the English
+  Windows 98 SE, the first of all, left no tick count; whether it agrees
+  is not known.
+
+What ended the server was not measured. It ended on Windows 98, 98 SE
+and Me; M10 found `CoInitializeEx` in the OLE32 of Windows 98, the
+Polish Windows 98 SE and Windows Me, and not in that of the Windows 95
+systems. A server that ends with its last object ends when OLE releases
+the references of a client that is gone. The result fits such a release
+by the newer OLE, and no more is known.
 
 #### `_try` and `_except` of Open Watcom
 
@@ -1240,38 +1297,53 @@ keep. In the first run of M8 the caller of the guarded `Invoke` held a
 pointer in ESI, and the line it wrote after the exception had an empty
 text in place of the label.
 
-The remedy that the probe uses, checked in the listing and by M8 on both
-guests: every function with `_try` calls `seh_regs()`, an inline
-function of one `NOP` that is declared with
-`#pragma aux seh_regs = "nop" modify [ebx ecx edx esi edi]`. The function
-then saves these registers on entry and restores them on return, however
-it is called. The keyword `__saveregs` does not do this: on a 32-bit
-target it adds only a save of GS. Declaring the function itself with
-`#pragma aux NAME modify [...]` works too, but only for callers that see
-the declaration and call the function by name.
+The remedy that the probe uses, checked in the listing and by M8 on
+every guest: every function with `_try` calls `seh_regs()`, an inline
+function of one `NOP` that is declared with `#pragma aux seh_regs =
+"nop" modify [ebx ecx edx esi edi]`. The function then saves these
+registers on entry and restores them on return, however it is called.
+The keyword `__saveregs` does not do this: on a 32-bit target it adds
+only a save of GS. Declaring the function itself with `#pragma aux NAME
+modify [...]` works too, but only for callers that see the declaration
+and call the function by name.
 
 #### Stock classes
 
-Read from the registry, no object created:
+Read from the registry, no object created. "yes" is a registered class
+whose CLSID key has a `TypeLib` value:
 
-| ProgID | Windows 95 retail | Windows 98 SE |
-| :--- | :--- | :--- |
-| `InternetExplorer.Application`, `Shell.Application`, `Scripting.FileSystemObject`, `Scripting.Dictionary`, `WScript.Shell` | not registered | registered, each with a `TypeLib` key |
-| `htmlfile` | not registered | registered, no `TypeLib` key |
-| `Wordpad.Document.1`, `Paint.Picture`, `SoundRec` | local servers, no `TypeLib` key | the same |
-| `Word.Basic`, `Word.Application`, `Excel.Application`, `MSGraph.Application` | not registered | not registered |
+| ProgID | 95 retail | 95 OSR2 | 98 | 98 SE | Me |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `InternetExplorer.Application` | no | yes, `iexplore.exe` | yes, `Explorer.exe` | yes, `iexplore.exe` | yes, `iexplore.exe` |
+| `Shell.Application` | no | no | yes, `SHDOCVW.DLL` | yes, `SHDOC401.DLL` | yes, `SHELL32.DLL` |
+| `Scripting.FileSystemObject`, `Scripting.Dictionary`, `WScript.Shell` | no | no | yes | yes | yes |
+| `htmlfile` | no | registered, no `TypeLib` value | the same | the same | the same |
+
+`Wordpad.Document.1` and `Paint.Picture` are local servers without a
+`TypeLib` value on every system, and so is `SoundRec` except on the
+English Windows 95 OSR2, where it is not registered. `Word.Basic`,
+`Word.Application`, `Excel.Application` and `MSGraph.Application` are
+registered nowhere. The two guests of Windows 95 OSR2 agree in the
+table, and so do the two of Windows 98 SE.
 
 #### Not measured
 
-* A guest that waits at a logon box: both guests log on without one, and
-  M2 shows only that the calls work before the shell runs.
+* A guest that waits at a logon box. Windows 95 retail and Windows 98 SE
+  log on without one, the other guests were not checked for one, and M2
+  shows only that the calls work before the shell runs.
   `GetActiveObject` of a registered object was not run from
   `RunServices`.
 * M4: whether a dialog of OLE appears during the retries. The window
   list was read once, 6 s after the start of each run, which is after
-  the call had ended; it had no dialog.
-* M6 inside a call: the call was `Sleep(20000)`, and the next client came
-  after it had ended.
+  the call had ended; it had no dialog but, on the Polish Windows 95,
+  the Welcome box of Windows.
+* M6 inside a call: the call was `Sleep(20000)`, the next client came
+  after it had ended, and the server was watched for 60 s only.
+* M6: `m6watch` on the English Windows 95 OSR2 and the Polish Windows 98
+  SE; a client that had lived longer than these 2.4 s when it ended; a
+  server that does not end with its last object.
+* M11: a kill at a moment that is not close to a whole second of the
+  call. The kills came 2 s and 4 s into the call.
 * M11: what the box of `ShowModal` does on the screen after its process
   was ended; the window tree had no such box 1 s later.
 * A local server that never returns and is not ended, and an in-process
