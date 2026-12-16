@@ -41,9 +41,9 @@
 #define MCP9X_E_BAD_ARGS           4             /* payload failed validation */
 #define MCP9X_E_TOO_LARGE          5             /* data exceeds the per-response ceiling */
 #define MCP9X_E_DENIED             6             /* write class disabled on the daemon */
-#define MCP9X_E_TIMEOUT            7             /* deadline expired */
+#define MCP9X_E_TIMEOUT            7             /* deadline expired; a COM request with this status has started */
 #define MCP9X_E_UI_STALLED         8             /* ui worker blocked, typically on Win16Mutex */
-#define MCP9X_E_BUSY               9             /* worker still occupied by an abandoned request */
+#define MCP9X_E_BUSY               9             /* worker or resource occupied; the request was not run */
 #define MCP9X_E_CANCELLED          10            /* cancelled by SYS_CANCEL */
 #define MCP9X_E_WIN32              11            /* payload starts with the GetLastError value */
 #define MCP9X_E_HRESULT            12            /* payload starts with the HRESULT */
@@ -74,6 +74,8 @@
 #define MCP9X_HEALTH_UI_BUSY       0x0002        /* an abandoned ui job is still running */
 #define MCP9X_HEALTH_IO_BUSY       0x0004        /* an abandoned io job is still running */
 #define MCP9X_HEALTH_EXEC_FULL     0x0008        /* every exec thread is occupied */
+#define MCP9X_HEALTH_COM_BUSY      0x0010        /* the call of a COM request answered E_TIMEOUT still runs, or objects of an ended session are being released */
+#define MCP9X_HEALTH_COM_RESULT    0x0020        /* a late result that no COM_RESULT has returned yet */
 
 #define MCP9X_UI_TREE_VISIBLE_ONLY 0x0001        /* skip windows that are not visible */
 #define MCP9X_UI_TREE_NO_TEXT      0x0002        /* do not read window text */
@@ -114,6 +116,43 @@
 #define MCP9X_EXEC_MINIMIZE        0x0008        /* SW_SHOWMINNOACTIVE */
 #define MCP9X_FS_WRITE_CREATE      0x0001        /* create the file, or cut an existing one to length 0, first */
 #define MCP9X_FS_WRITE_NEW         0x0002        /* fail when the file exists */
+#define MCP9X_COM_MAX_HANDLES      1024          /* objects that one session holds */
+#define MCP9X_COM_MAX_ARGS         32            /* arguments of one COM_INVOKE */
+#define MCP9X_COM_MAX_DEPTH        4             /* arrays inside arrays */
+#define MCP9X_COM_RESULT_OVERHEAD  16            /* a COM response is this much below max_response */
+#define MCP9X_COM_CTX_INPROC       0x01          /* in the process of the daemon */
+#define MCP9X_COM_CTX_LOCAL        0x04          /* in a process of its own */
+#define MCP9X_COM_METHOD           0x01
+#define MCP9X_COM_GET              0x02
+#define MCP9X_COM_PUT              0x04
+#define MCP9X_COM_PUTREF           0x08
+#define MCP9X_COM_V_EMPTY          0
+#define MCP9X_COM_V_NULL           1
+#define MCP9X_COM_V_I2             2
+#define MCP9X_COM_V_I4             3
+#define MCP9X_COM_V_R4             4
+#define MCP9X_COM_V_R8             5
+#define MCP9X_COM_V_CY             6
+#define MCP9X_COM_V_DATE           7
+#define MCP9X_COM_V_BSTR           8
+#define MCP9X_COM_V_DISPATCH       9
+#define MCP9X_COM_V_ERROR          10
+#define MCP9X_COM_V_BOOL           11
+#define MCP9X_COM_V_UI1            17
+#define MCP9X_COM_V_MISSING        0x80          /* request only: an optional argument that is left out */
+#define MCP9X_COM_V_COERCED        0x81          /* response only: another type, as text */
+#define MCP9X_COM_V_UNSUPPORTED    0x82          /* response only: a value that cannot be sent */
+#define MCP9X_COM_V_ARRAY          0x83          /* one or two dimensions */
+#define MCP9X_COM_STEP_CLASS       1             /* the class name was looked up */
+#define MCP9X_COM_STEP_CREATE      2             /* CoCreateInstance, GetActiveObject */
+#define MCP9X_COM_STEP_QUERY       3             /* QueryInterface for IDispatch */
+#define MCP9X_COM_STEP_NAME        4             /* GetIDsOfNames */
+#define MCP9X_COM_STEP_INVOKE      5
+#define MCP9X_COM_STEP_TYPEINFO    6             /* the calls of COM_MEMBERS */
+#define MCP9X_COM_STEP_RELEASE     7
+#define MCP9X_COM_RES_NONE         0             /* the session has no late result */
+#define MCP9X_COM_RES_THIS         1             /* the late result follows */
+#define MCP9X_COM_RES_OTHER        2             /* the late result belongs to another request */
 
 #define MCP9X_EVMASK_UI_STALL      0x0001
 
@@ -155,6 +194,12 @@
 #define MCP9X_FS_RMDIR             0x0246
 #define MCP9X_FS_MOVE              0x0247
 #define MCP9X_FS_DRIVES            0x0248        /* drive letters with type, label and space */
+#define MCP9X_COM_CREATE           0x0301        /* CoCreateInstance; gives a handle */
+#define MCP9X_COM_GET_ACTIVE       0x0302        /* GetActiveObject; gives a handle */
+#define MCP9X_COM_RELEASE          0x0303        /* releases the object of a handle */
+#define MCP9X_COM_INVOKE           0x0304        /* IDispatch::Invoke by name or by DISPID */
+#define MCP9X_COM_MEMBERS          0x0305        /* functions and variables from the type information */
+#define MCP9X_COM_RESULT           0x0306        /* the result of a request that was answered E_TIMEOUT */
 #define MCP9X_HW_PORT_READ         0x0401        /* in, 8/16/32 bits (net thread) */
 #define MCP9X_HW_PORT_WRITE        0x0402        /* out (write class W_PORT, net thread) */
 #define MCP9X_HW_SECTOR_READ       0x0410        /* sectors of a logical volume (io worker) */

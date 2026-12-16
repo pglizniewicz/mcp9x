@@ -1261,6 +1261,11 @@ While the server rejected calls for 3 s (M4):
   (0x80010001).
 * Without a filter `Invoke` returns `RPC_E_CALL_REJECTED` at once
   (within 4 ms).
+* A call that ended with `RPC_E_CALL_REJECTED` did not reach the object:
+  `Counter`, which grows by 1 per call, gave 1 before it and 2 after the
+  time of `Reject`, on every system and in each of the five runs that
+  ended so. In the run with unlimited retries the repeated call got
+  through when the time of `Reject` was over, and gave 2.
 
 #### A server whose client ended
 

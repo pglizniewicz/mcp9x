@@ -17,7 +17,8 @@ UTF-16LE; PLAN.md 5.2).
   request and `timeout_ms = 0`.
 * A response with a status other than `OK` has an empty payload, except
   `E_WIN32` (payload begins with the `u32` `GetLastError` value) and
-  `E_HRESULT` (payload begins with the `u32` `HRESULT`).
+  `E_HRESULT` (payload begins with the `u32` `HRESULT`; section COM,
+  "Errors", has the rest).
 * An event has `kind = EVENT` and `req_id = 0`.
 * The daemon sets `FLAG_UI_STALLED` on every response and event it sends
   during a ui stall (see below).
@@ -30,12 +31,16 @@ waits while a 16-bit task holds `Win16Mutex` (`docs/STALL.md`). A stamp
 older than one second is a ui stall. During a stall:
 
 * every response and event has `FLAG_UI_STALLED`;
-* a command that runs on the `ui` worker or on an `exec` thread, and
-  `FS_DRIVES`, is answered with `E_UI_STALLED` at once and is not run;
+* a command that runs on the `ui` worker, on the `com` worker or on an
+  `exec` thread, and `FS_DRIVES`, is answered with `E_UI_STALLED` at
+  once and is not run;
 * a request of these commands that a thread already holds is answered
   with `E_UI_STALLED` when its deadline passes. A `ui` request that had
   not started is then never run. A process launch that had started
-  completes when the stall ends;
+  completes when the stall ends. A COM request that had started is
+  answered with `E_TIMEOUT`, not with `E_UI_STALLED`, and its call
+  completes when the stall ends (section COM, "Deadlines and the late
+  result");
 * the other commands of the `io` worker (registry, files, process list,
   process memory, sectors, volume locks) and the port commands are run
   and answered as at any other time (`docs/TESTING.md`).
@@ -71,6 +76,8 @@ above `max_response` is not sent: the request is answered with
    replaces the open session: the daemon closes the old connection and
    abandons its requests. (A bridge that lost its connection without a
    TCP reset can so return without waiting for the old one to time out.)
+   The COM objects and the volume locks of the old session are released
+   (sections COM and HW).
 6. A frame with a wrong magic or version, a `kind` other than `REQUEST`,
    a `req_id` of 0, or a `payload_len` above the cap closes the connection
    without an answer. The cap is 64 bytes until `SYS_AUTH` has succeeded
@@ -178,7 +185,10 @@ Request: empty. Response: values read once when the worker started.
 ### `SYS_CANCEL` (0x0006)
 
 Request: `u32 req_id`. Response: `u32 found` (1 when a pending request had
-that id). The cancelled request is answered with `E_CANCELLED`.
+that id). The cancelled request is answered with `E_CANCELLED`. A call
+that a worker has started goes on. A COM request that has started is
+answered with `E_TIMEOUT` in place of `E_CANCELLED`, and the result of
+its call is kept (section COM, "Deadlines and the late result").
 
 ### `SYS_SUBSCRIBE` (0x0007)
 
@@ -216,7 +226,12 @@ window tree and can be answered with the `UI` commands.
   where the data can exceed the 65535 bytes of a `str`.
 * Text is ANSI in the code page of the guest unless a field says OEM.
 * A command that changes the registry, a file or a process needs the write
-  class `W_GENERAL` on the daemon, and answers `E_DENIED` without it.
+  class `W_GENERAL` on the daemon, and answers `E_DENIED` without it. So
+  do the COM commands that create an object, attach to one or call a
+  member (`COM_CREATE`, `COM_GET_ACTIVE`, `COM_INVOKE`), whatever the
+  member does: the daemon cannot tell a call that only reads from one
+  that changes something. The other COM commands check no class; without
+  `W_GENERAL` no handle exists that they could take.
   Commands with a class of their own say so. The daemon checks no write
   class for the `UI` commands, also not for those that change a window
   or play input (`UI_SET_TEXT`, `UI_MESSAGES`, `UI_INVOKE_MENU`,
@@ -572,6 +587,341 @@ Request: empty. Response: `u32 count`, then per drive `u8 letter` (ASCII),
 `u32 total_kb`, `u32 free_kb`, `str label`, `str file_system`. Drives A:
 and B: are listed with `ready` 0 and are not touched. `E_UI_STALLED`
 during a ui stall: the command waits for `Win16Mutex`.
+
+## COM
+
+The COM commands exist when `SYS_HELLO` reports `CAP_COM`: the `com`
+worker called `CoInitialize` when the daemon started. Without the
+capability they answer `E_UNSUPPORTED`. All of them run on the `com`
+worker, the only thread of the daemon that calls OLE, and they reach an
+object through `IDispatch` only. Text of this namespace is UTF-16LE:
+`str` for names, `blob` for the text of a value.
+
+Where this section cites M1 to M11, it states what OLE did in the
+measurement of that number on the systems of the test bench
+(`docs/TESTING.md`, "Phase 3: OLE measurements before the protocol
+text"); a measurement that did not run on all seven systems is cited
+with the systems it ran on. Everything else in the section is what the
+daemon does.
+
+### Handles
+
+An object that the session holds has a handle: a `u32` that is never 0.
+The client passes it back as it was received.
+
+* A handle belongs to the session that received it. A value that is no
+  handle of the session gives `E_BAD_ARGS`; so does a handle that
+  `COM_RELEASE` has taken, and a handle inside a late result that no
+  `COM_RESULT` has returned yet (below).
+* A handle of an earlier worker process is no handle of the session
+  either. Each worker process starts the counters inside its handles at
+  random values, so an old value is unlikely to be in use again; it is
+  not impossible. A client keeps the handles of its session and sends no
+  other.
+* Every object in a response gets a handle of its own. The daemon does
+  not recognize an object that it holds already: a member that returns
+  the same object twice gives two handles, and each needs its
+  `COM_RELEASE`.
+* A session holds at most `COM_MAX_HANDLES` (1024) objects. A response
+  that needs more is replaced by `E_TOO_LARGE`, and the objects of that
+  response are released. The call itself was made.
+* When the session ends, the `com` worker releases its objects. While it
+  does, the worker is occupied (see "Deadlines and the late result").
+* The daemon ends no server process; `PROC_LIST` and `PROC_KILL` find
+  and end one. What is known of a server whose client is gone comes
+  from M6, where a test client ended itself with `TerminateProcess`
+  about 2 s after its start, with an object held: the local server of
+  the fixture kept running, and the next client of its class got an
+  object in that same process. With no next client that server, which
+  ends with its last object, ended by itself after about 8 minutes on
+  Windows 98, 98 SE and Me, and still ran after 30 minutes on Windows 95
+  retail and the Polish Windows 95 OSR2. The same with the worker
+  process of the daemon as the client was not measured.
+
+### Values
+
+A value is a `u8` tag and its content. The tag of a type that OLE has is
+its `VARTYPE`. `i16`, `i32` and `i64` are signed integers.
+
+| Tag | Name | Content |
+| :--- | :--- | :--- |
+| 0 | `EMPTY` | none |
+| 1 | `NULL` | none |
+| 2 | `I2` | `i16` |
+| 3 | `I4` | `i32` |
+| 4 | `R4` | 4 bytes, IEEE 754, little-endian |
+| 5 | `R8` | 8 bytes, IEEE 754, little-endian |
+| 6 | `CY` | `i64`: the amount times 10000 |
+| 7 | `DATE` | 8 bytes as `R8`: the `DATE` of OLE (days since 1899-12-30, the time of day in the fraction) |
+| 8 | `BSTR` | `blob` UTF-16LE; the text may contain the character 0 |
+| 9 | `DISPATCH` | `u32` handle; 0 is no object |
+| 10 | `ERROR` | `u32`, the `SCODE` |
+| 11 | `BOOL` | `u8`, 0 or 1 |
+| 17 | `UI1` | `u8` |
+| 0x80 | `MISSING` | none; request only |
+| 0x81 | `COERCED` | `u16 vt`, `blob text`; response only |
+| 0x82 | `UNSUPPORTED` | `u16 vt`; response only |
+| 0x83 | `ARRAY` | see below |
+
+* `MISSING` is an optional argument that is left out. The daemon passes
+  `VT_ERROR` with `DISP_E_PARAMNOTFOUND` for it. It is valid as an
+  argument only, not inside an array.
+* `DISPATCH` in a request is a handle of the session, which stays valid,
+  or 0. In a response it is a new handle. A value of the type
+  `VT_UNKNOWN` is sent as `DISPATCH` when its object has `IDispatch`.
+* `COERCED` is a value of a type that the table does not have. `vt` is
+  its `VARTYPE`, and `text` is what `VariantChangeTypeEx` gives for
+  `VT_BSTR` with the locale 0x0409.
+* `UNSUPPORTED` is a value for which that conversion failed, an array
+  that `ARRAY` does not cover, an object without `IDispatch`, or a value
+  passed by reference (`VT_BYREF`). `vt` is its `VARTYPE`.
+* A request with a tag that is not valid there, a `BOOL` other than 0 or
+  1, or a `BSTR` of an odd length gives `E_BAD_ARGS`.
+
+`ARRAY`: `u8 dims` (1 or 2), then for each dimension `i32 lower` (the
+lower bound) and `u32 count`, then the elements, each a value with its
+tag. The elements of two dimensions come row by row: the second index
+changes fastest. A `SAFEARRAY` keeps them the other way round, and the
+daemon reorders.
+
+* In a request the daemon makes a `SAFEARRAY` of `VARIANT`. A `count`
+  that the bytes left in the payload cannot hold gives `E_BAD_ARGS`
+  before anything is allocated.
+* In a response an `ARRAY` stands for a `SAFEARRAY` of `VARIANT`, or of
+  one type of the table; every element then has the tag of that type.
+* An array may contain arrays, to `COM_MAX_DEPTH` (4) levels in all. A
+  deeper one gives `E_BAD_ARGS` in a request; in a response the array at
+  the fifth level is `UNSUPPORTED`.
+* An array of more than two dimensions, or of another element type, is
+  `UNSUPPORTED` in a response.
+
+### Deadlines and the late result
+
+A call into an object returns when the object returns, and the daemon
+does not end it. (The message filter of OLE can cancel a waiting call
+only while a window message waits in the queue of the calling thread,
+M3.) The deadline of a COM request therefore decides when the client
+gets an answer, not when the call ends, and a client has to know whether
+a request was run. The rules, which differ from those of the other
+workers:
+
+* **Not started.** A request that the daemon did not start is answered
+  with `E_BUSY` or, during a ui stall, with `E_UI_STALLED`. It is never
+  run afterwards: no call was made, and the handle of a `COM_RELEASE` is
+  still valid. A request gets this answer at once while the `com` worker
+  is occupied or a ui stall lasts, and at its deadline when it waited
+  until then behind another request of the session. A request that
+  `SYS_CANCEL` names before it has started is answered with
+  `E_CANCELLED` and is not run either.
+* **Started.** A request that has started when its deadline passes is
+  answered with `E_TIMEOUT`, during a ui stall too. `SYS_CANCEL` of a
+  request that has started ends the wait in the same way: the answer is
+  `E_TIMEOUT`, not `E_CANCELLED`, because the call goes on. `E_TIMEOUT`
+  is the only status of a COM request that leaves a call running.
+* **Occupied.** The `com` worker is occupied until that call returns,
+  and while it releases the objects of an ended session. For that time
+  every COM command is answered with `E_BUSY` (`E_UI_STALLED` during a
+  ui stall), and `SYS_HEALTH` has `HEALTH_COM_BUSY`.
+* **Late result.** When the call of a request that was answered with
+  `E_TIMEOUT` returns, the daemon keeps the response that it would have
+  sent, status and payload, as the late result of the session.
+  `COM_RESULT` returns it.
+
+The late result:
+
+* A session has one. Every command of this section but `COM_RESULT`
+  leaves one after `E_TIMEOUT`, `COM_RELEASE` and `COM_MEMBERS` too.
+* It stays until the next late result replaces it or the session ends.
+  `COM_RESULT` does not remove it, so a client can ask again.
+* `SYS_HEALTH` has `HEALTH_COM_RESULT` from the moment a late result is
+  kept until a `COM_RESULT` returns it, or until it is gone.
+* The objects in a late result get their handles when the call returns,
+  but these are handles of the session only from the first `COM_RESULT`
+  that returns the result. When the result is replaced before that, or
+  the session ends, the daemon releases them. Example: a call of a
+  member that returns an object gets `E_TIMEOUT`; before a `COM_RESULT`,
+  a `COM_RELEASE` of another handle gets `E_TIMEOUT` as well. Its result
+  replaces the first, and the returned object is released unseen. A
+  client asks for a late result before it sends its next COM command.
+* A late result of a session that has ended meanwhile is not kept, and
+  its objects are released.
+
+The payload of a COM response is at most `max_response` minus
+`COM_RESULT_OVERHEAD` (16) bytes, so that `COM_RESULT` can return every
+late result; a larger one gives `E_TOO_LARGE`, and its objects are
+released.
+
+### Errors
+
+A call of OLE or of the object that fails gives `E_HRESULT` with this
+payload:
+
+| Field | Type | Meaning |
+| :--- | :--- | :--- |
+| `hresult` | `u32` | the `HRESULT` |
+| `step` | `u8` | `COM_STEP_*`: the call that failed |
+| `fault` | `u32` | 0, or the code of an exception that the daemon caught in the call (0xC0000005 for an access violation) |
+| `arg` | `u32` | the argument that `Invoke` named as wrong, counted from 0 in the order of the request; 0xFFFFFFFF for none |
+| `has_info` | `u8` | 1 when the fields of the `EXCEPINFO` follow |
+| `code` | `u16` | `wCode` |
+| `scode` | `u32` | `scode` |
+| `source` | `blob` | `bstrSource` |
+| `description` | `blob` | `bstrDescription` |
+| `help_file` | `blob` | `bstrHelpFile` |
+| `help_context` | `u32` | `dwHelpContext` |
+
+| `step` | Call |
+| :--- | :--- |
+| `COM_STEP_CLASS` (1) | `CLSIDFromProgID`, `CLSIDFromString` |
+| `COM_STEP_CREATE` (2) | `CoCreateInstance`, `GetActiveObject` |
+| `COM_STEP_QUERY` (3) | `QueryInterface` for `IDispatch` |
+| `COM_STEP_NAME` (4) | `GetIDsOfNames` |
+| `COM_STEP_INVOKE` (5) | `Invoke` |
+| `COM_STEP_TYPEINFO` (6) | the calls of `COM_MEMBERS` |
+| `COM_STEP_RELEASE` (7) | `Release` |
+
+* `Invoke` that returns `DISP_E_EXCEPTION` (0x80020009) has
+  `has_info` 1. An `EXCEPINFO` with a deferred fill-in function is
+  filled by the daemon before it is sent.
+* An exception inside a call reaches the daemon only from code that
+  runs in its own process, an in-process server. The daemon catches it
+  and answers with `hresult` `RPC_E_SERVERFAULT` (0x80010105) and the
+  exception code in `fault`. With the test fixture the object answered
+  the next call (M8); what state another server is in after its fault,
+  the daemon cannot tell.
+* A fault inside a local server gives the same `hresult` from OLE with
+  `fault` 0, and the server process kept running (M8).
+
+### What a call can wait for
+
+* **A dialog of the server.** The `UI` commands are served while the
+  `com` worker waits, and can read and close the dialog (M3). The call
+  then returns, and `COM_RESULT` has its result.
+* **A server that is occupied by another call.** A call, the release of
+  the last reference (`COM_RELEASE`), and on Windows 95 retail and
+  Windows 98 SE, where it was measured, `CoCreateInstance` wait until
+  the server is free (M7).
+* **A server that rejects the call** (`SERVERCALL_RETRYLATER`). The
+  daemon has OLE make the call again 0.1 s after each rejection (M4:
+  109 to 137 ms lay between two calls), and stops when the next call
+  would come after the deadline of the request. The call then ends with
+  `RPC_E_CALL_REJECTED` (0x80010001). That is the answer to the request
+  when it comes before the deadline, and the late result after an
+  `E_TIMEOUT` when it does not. A call that ended so did not reach the
+  object: the counter of the fixture did not move (M4). For
+  `SERVERCALL_REJECTED` the daemon asks for no second call, and the
+  request ends with `RPC_E_CALL_REJECTED` at once.
+* **A ui stall.** A call to a local server that runs or is made during a
+  stall returns when the stall ends (M5). A new COM request is refused
+  during a stall like the commands of the `ui` worker.
+* **A server process that is ended** (`PROC_KILL`). The waiting call
+  returns 0x800706BE, within about 1 s on Windows 95 and 3 to 4 s after
+  the end of the process on Windows 98, 98 SE and Me (M11). The next
+  call through that handle gives 0x800706BA; the handle still needs its
+  `COM_RELEASE`, which does not wait.
+* **An in-process server that does not return.** The `com` worker
+  stays occupied until the worker process of the daemon ends. A release
+  build has no command for that but `SYS_RESET`, the restart of Windows.
+  This case was not measured.
+
+### `COM_CREATE` (0x0301)
+
+Request: `str class`, `u32 context`. Write class `W_GENERAL`.
+
+`class` is a ProgID, or a CLSID in braces. `context` says where the
+server may run: `COM_CTX_INPROC`, `COM_CTX_LOCAL`, or both; 0 stands for
+both, and with both OLE chooses. Another bit gives `E_BAD_ARGS`. An
+in-process server runs in the worker process of the daemon.
+
+Response: `u32 handle`. The daemon asks the new object for `IDispatch`;
+a class without it gives `E_HRESULT` with `COM_STEP_QUERY`.
+
+### `COM_GET_ACTIVE` (0x0302)
+
+Request: `str class`. Write class `W_GENERAL`. Response: `u32 handle` of
+the object that a running program registered for the class
+(`GetActiveObject`). Without such an object: `E_HRESULT` with
+`COM_STEP_CREATE` and `MK_E_UNAVAILABLE` (0x800401E3, M1).
+
+### `COM_RELEASE` (0x0303)
+
+Request: `u32 handle`. Response: empty.
+
+The daemon takes the handle when the command starts and then calls
+`Release`. From the start on the handle is no handle of the session,
+whatever the answer is: after `E_TIMEOUT` the release is on its way,
+and its late result is an empty `OK`, or `E_HRESULT` with
+`COM_STEP_RELEASE` when `Release` raised an exception. After `E_BUSY`,
+`E_UI_STALLED` or `E_CANCELLED` the command did not start and the
+handle is as before.
+
+### `COM_INVOKE` (0x0304)
+
+Request: `u32 handle`, `u16 flags`, `u32 lcid`, `i32 dispid`, `str name`,
+`u16 nargs`, then `nargs` values. Write class `W_GENERAL`.
+
+* `flags`: `COM_METHOD`, `COM_GET`, `COM_PUT`, `COM_PUTREF`, or several
+  of them; `Invoke` gets them as they are. 0 or another bit gives
+  `E_BAD_ARGS`.
+* The member: with a `name` that is not empty the daemon asks the object
+  for the id (`GetIDsOfNames`) and does not read `dispid`. With an empty
+  `name` it calls the member `dispid`.
+* `lcid` is the locale for the name and for the call; 0 stands for
+  `LOCALE_USER_DEFAULT`.
+* The arguments are in the order of the call; `nargs` is at most
+  `COM_MAX_ARGS` (32). With `COM_PUT` or `COM_PUTREF` the last argument
+  is the new value of the property, which the daemon passes as the named
+  argument `DISPID_PROPERTYPUT`; `nargs` is then at least 1. Other named
+  arguments do not exist in this protocol.
+
+Response: `i32 dispid` (the id that was called), then one value: the
+result of the member, `EMPTY` when it gives none.
+
+### `COM_MEMBERS` (0x0305)
+
+Request: `u32 handle`, `u32 max_items` (0 = 1000).
+
+Response: `u8 truncated`, `u16 type_kind` (the `TYPEKIND`, 4 for a
+dispatch interface), `str type_name`, `u32 count`, then `count` members:
+
+| Field | Type | Meaning |
+| :--- | :--- | :--- |
+| `id` | `i32` | the `DISPID` |
+| `kinds` | `u16` | how the member is called: `COM_METHOD`, `COM_GET`, `COM_PUT` or `COM_PUTREF` for a function; `COM_GET` and `COM_PUT` for a variable, `COM_GET` alone for a read-only one |
+| `vt` | `u16` | `VARTYPE` of the result of the function, or of the variable |
+| `nparams` | `u16` | parameters of the function; 0 for a variable |
+| `nopt` | `i16` | `cParamsOpt` of the function: optional parameters at the end, -1 when the last parameter takes all further arguments as an array |
+| `nnames` | `u16` | names that follow |
+| names | `nnames` x `str` | the name of the member, then the names of its parameters as far as the type information has them |
+
+The members are the functions of the type information of the object
+(`IDispatch::GetTypeInfo`), then its variables. A property with a get
+and a put function has two entries with the same `id`. Functions and
+variables with the restricted flag are left out. `truncated` is 1 when
+the object has more than `max_items` members.
+
+An object without type information gives `E_HRESULT` with
+`COM_STEP_TYPEINFO`: the `HRESULT` of `GetTypeInfo`, or `E_NOTIMPL`
+(0x80004001) when `GetTypeInfoCount` reports none. `GetTypeInfo` is a
+call to the object and can wait like one.
+
+### `COM_RESULT` (0x0306)
+
+Request: `u32 req_id` (0 = the late result of whichever request).
+
+Response: `u8 state`, then:
+
+| `state` | Meaning | Rest of the payload |
+| :--- | :--- | :--- |
+| `COM_RES_NONE` (0) | the session has no late result | none |
+| `COM_RES_THIS` (1) | the late result of the request | `u32 req_id`, `u16 cmd`, `u16 status`, then the payload of that response |
+| `COM_RES_OTHER` (2) | the session has the late result of another request than `req_id` | `u32 req_id`, `u16 cmd` of that request |
+
+`E_BUSY` when the `com` worker is occupied: the call of a request that
+was answered with `E_TIMEOUT` has not returned yet, which can be the one
+asked for, or the objects of an ended session are being released.
+`E_UI_STALLED` during a ui stall; the late result is kept. The command
+calls no object, needs no write class and leaves no late result itself.
 
 ## HW (without the driver)
 

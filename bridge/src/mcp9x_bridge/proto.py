@@ -33,9 +33,9 @@ E_UNSUPPORTED = 3  # unknown opcode, or feature missing here
 E_BAD_ARGS = 4  # payload failed validation
 E_TOO_LARGE = 5  # data exceeds the per-response ceiling
 E_DENIED = 6  # write class disabled on the daemon
-E_TIMEOUT = 7  # deadline expired
+E_TIMEOUT = 7  # deadline expired; a COM request with this status has started
 E_UI_STALLED = 8  # ui worker blocked, typically on Win16Mutex
-E_BUSY = 9  # worker still occupied by an abandoned request
+E_BUSY = 9  # worker or resource occupied; the request was not run
 E_CANCELLED = 10  # cancelled by SYS_CANCEL
 E_WIN32 = 11  # payload starts with the GetLastError value
 E_HRESULT = 12  # payload starts with the HRESULT
@@ -66,6 +66,8 @@ HEALTH_UI_STALLED = 0x0001
 HEALTH_UI_BUSY = 0x0002  # an abandoned ui job is still running
 HEALTH_IO_BUSY = 0x0004  # an abandoned io job is still running
 HEALTH_EXEC_FULL = 0x0008  # every exec thread is occupied
+HEALTH_COM_BUSY = 0x0010  # the call of a COM request answered E_TIMEOUT still runs, or objects of an ended session are being released
+HEALTH_COM_RESULT = 0x0020  # a late result that no COM_RESULT has returned yet
 
 UI_TREE_VISIBLE_ONLY = 0x0001  # skip windows that are not visible
 UI_TREE_NO_TEXT = 0x0002  # do not read window text
@@ -106,6 +108,43 @@ EXEC_HIDE = 0x0004  # SW_HIDE
 EXEC_MINIMIZE = 0x0008  # SW_SHOWMINNOACTIVE
 FS_WRITE_CREATE = 0x0001  # create the file, or cut an existing one to length 0, first
 FS_WRITE_NEW = 0x0002  # fail when the file exists
+COM_MAX_HANDLES = 1024  # objects that one session holds
+COM_MAX_ARGS = 32  # arguments of one COM_INVOKE
+COM_MAX_DEPTH = 4  # arrays inside arrays
+COM_RESULT_OVERHEAD = 16  # a COM response is this much below max_response
+COM_CTX_INPROC = 0x01  # in the process of the daemon
+COM_CTX_LOCAL = 0x04  # in a process of its own
+COM_METHOD = 0x01
+COM_GET = 0x02
+COM_PUT = 0x04
+COM_PUTREF = 0x08
+COM_V_EMPTY = 0
+COM_V_NULL = 1
+COM_V_I2 = 2
+COM_V_I4 = 3
+COM_V_R4 = 4
+COM_V_R8 = 5
+COM_V_CY = 6
+COM_V_DATE = 7
+COM_V_BSTR = 8
+COM_V_DISPATCH = 9
+COM_V_ERROR = 10
+COM_V_BOOL = 11
+COM_V_UI1 = 17
+COM_V_MISSING = 0x80  # request only: an optional argument that is left out
+COM_V_COERCED = 0x81  # response only: another type, as text
+COM_V_UNSUPPORTED = 0x82  # response only: a value that cannot be sent
+COM_V_ARRAY = 0x83  # one or two dimensions
+COM_STEP_CLASS = 1  # the class name was looked up
+COM_STEP_CREATE = 2  # CoCreateInstance, GetActiveObject
+COM_STEP_QUERY = 3  # QueryInterface for IDispatch
+COM_STEP_NAME = 4  # GetIDsOfNames
+COM_STEP_INVOKE = 5
+COM_STEP_TYPEINFO = 6  # the calls of COM_MEMBERS
+COM_STEP_RELEASE = 7
+COM_RES_NONE = 0  # the session has no late result
+COM_RES_THIS = 1  # the late result follows
+COM_RES_OTHER = 2  # the late result belongs to another request
 
 EVMASK_UI_STALL = 0x0001
 
@@ -147,6 +186,12 @@ FS_MKDIR = 0x0245
 FS_RMDIR = 0x0246
 FS_MOVE = 0x0247
 FS_DRIVES = 0x0248  # drive letters with type, label and space
+COM_CREATE = 0x0301  # CoCreateInstance; gives a handle
+COM_GET_ACTIVE = 0x0302  # GetActiveObject; gives a handle
+COM_RELEASE = 0x0303  # releases the object of a handle
+COM_INVOKE = 0x0304  # IDispatch::Invoke by name or by DISPID
+COM_MEMBERS = 0x0305  # functions and variables from the type information
+COM_RESULT = 0x0306  # the result of a request that was answered E_TIMEOUT
 HW_PORT_READ = 0x0401  # in, 8/16/32 bits (net thread)
 HW_PORT_WRITE = 0x0402  # out (write class W_PORT, net thread)
 HW_SECTOR_READ = 0x0410  # sectors of a logical volume (io worker)
@@ -219,6 +264,12 @@ CMD_NAMES = {
     0x0246: "FS_RMDIR",
     0x0247: "FS_MOVE",
     0x0248: "FS_DRIVES",
+    0x0301: "COM_CREATE",
+    0x0302: "COM_GET_ACTIVE",
+    0x0303: "COM_RELEASE",
+    0x0304: "COM_INVOKE",
+    0x0305: "COM_MEMBERS",
+    0x0306: "COM_RESULT",
     0x0401: "HW_PORT_READ",
     0x0402: "HW_PORT_WRITE",
     0x0410: "HW_SECTOR_READ",
