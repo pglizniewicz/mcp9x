@@ -98,10 +98,42 @@ needed beyond those of Windows 95 retail and Windows 98 SE:
   "Zamknij" had been chosen once, the dialog preselected it, and the
   command ended on the `safe` screen. The BIOS has Primary Slave = Auto for
   the scratch disk, as on the Windows 98 SE VM.
-  The backups `pre-mcp9x` of this VM and the base VM `win98sepl-p55t2p4-net`
-  were made before TCP/IP was added: a guest restored or copied from them
-  has the card and no protocol, so nothing answers on 10.0.9.100. The backup
-  `with-tcpip` was made after the setup, with the daemon installed.
+  The backup `pre-mcp9x` of this VM was made before TCP/IP was added: a
+  guest restored from it has the card and no protocol, so nothing answers on
+  10.0.9.100. The backup `with-tcpip` was made after the setup, with the
+  daemon installed. TCP/IP was added to the base VM `win98sepl-p55t2p4-net`
+  on 2026-12-16 (Client for Microsoft Networks came with it, logon Windows
+  Logon, name WIN98SEPL, workgroup WORKGROUP); a ping of 10.0.9.100 was
+  answered with the base on `v1`. Its backups are `pre-tcpip` and
+  `with-tcpip`. A copy made from the base now has the protocol.
+* **Windows 95 OSR2 English:** the base VM `win95en-osr2-net` was installed
+  on 2026-12-16 from `WIN95/OSR2/SETUP` of `CD03.iso` (collection
+  "Windows 95, Windows 95 OEM SR2, Add-ons for Windows 95"). It has the
+  hardware of the Polish OSR2 VM (`p54tp4xe`, 32 MB, S3 Trio64, NE2000 ISA
+  `00:00:D8:95:0E:01`, I/O 300, IRQ 9) and a 523 MB disk with one FAT16
+  partition. The test number of the disc (`SETUP.TXT`) went into the
+  Certificate of Authenticity box. Steps: the boot floppy of the other base
+  VMs, menu item 2 (CD-ROM support), `FDISK` (no question about large disk
+  support below 512 MB), a restart, `FORMAT C:`, then `D:\WIN95\OSR2\SETUP\SETUP`.
+  The BIOS boot sequence had to be set to A,CDROM,C (Del at POST; after
+  `FDISK` the empty-disk fallback to the floppy no longer applies), and the
+  floppy had to be ejected before Setup restarted
+  (`fdd eject 0` on the socket; `fdd_01_fn` is deleted from `86box.cfg`).
+  After the first restart Windows asked for the disc for `lpt.vxd` and the
+  drive list held only A: and C:: the real-mode CD-ROM driver of the floppy
+  is not loaded from the hard disk (there is no `CONFIG.SYS`) and the
+  protected-mode driver had not found the CD-ROM yet. The files of
+  `WIN95/OSR2/SETUP` were copied into the stopped image as `C:\WIN95`
+  (`MTOOLS_SKIP_CHECK=1 mcopy -i win95.img@@32256`, because the file system
+  of a guest stopped inside Setup fails the FAT check of mtools), and the
+  path `C:\WIN95` was typed into the box. Network: NE2000 Compatible
+  (Novell/Anthem), resources typed as 9/2 and 300 - 31F (Windows offered
+  IRQ 3 and 200 - 21F), TCP/IP added, Client for NetWare removed, IPX/SPX
+  and NetBEUI kept, name WIN95EN, workgroup WORKGROUP. The logon box asks
+  for a user name once (`test`, empty password, Enter on the password
+  confirmation). A ping of its DHCP address was answered on `v0`. Backup
+  `with-tcpip`. No `mcp9x` copy, no daemon and no `tests/live` run yet; the
+  card is pinned to 10.0.9.94 in `vmnet.hosts`.
 
 The UI tests ran first with English texts and failed on the Polish
 Windows 95 OSR2 (7 tests) and on Windows Me (3 tests). The causes were in
