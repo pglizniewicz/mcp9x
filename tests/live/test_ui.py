@@ -29,7 +29,7 @@ NO_WINDOW = 0xFFFFFFF1
 # Command ids of the menu of Notepad and of the system menu. The ids are the
 # same on Windows 95 retail, 95 OSR2 (Polish), 98, 98 SE and Me, in English
 # and in Polish; the texts of the menus differ by language (measured on those
-# five systems, docs/TESTING.md).
+# five systems of 2026-12-15, docs/TESTING.md).
 NOTEPAD_SELECT_ALL = 7
 NOTEPAD_TIME_DATE = 12
 NOTEPAD_EXIT = 28

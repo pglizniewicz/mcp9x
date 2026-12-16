@@ -27,7 +27,7 @@ NOTE_PATH = "C:\\MCP9X\\SCENARIO.TXT"
 NOTE_TEXT = "Written through the bridge.\r\nSecond line: \u00e9\u00f3\u00fc 123\r\n"
 # File types that the Explorer of Windows 9x hides by default.
 HIDDEN_TYPES = (".sys", ".dll", ".vxd", ".386", ".drv")
-# Command ids of the menu of Notepad: the same on the five systems measured,
+# Command ids of the menu of Notepad: the same on the five systems measured on 2026-12-15,
 # in English and in Polish (docs/TESTING.md).
 NOTEPAD_SAVE_AS = 2
 NOTEPAD_EXIT = 28

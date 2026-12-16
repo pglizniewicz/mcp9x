@@ -42,19 +42,22 @@ only under `vmnet.sh exec`.
 
 ### The other systems of the full set
 
-The three VMs were made on 2026-12-15 with the steps of "Building a VM
-copy". The base VMs `win98-p55t2p4-net` and `winme-cubx-net` are reflink
-copies of `win98-p55t2p4-es1371` and `winme-cubx-sbpci128` with an RTL8029AS
-PCI card on SLiRP. `win95pl-net` is the base of the Polish Windows 95 VM.
+The first three VMs were made on 2026-12-15 with the steps of "Building a
+VM copy". The fourth VM, `win98sepl-p55t2p4-mcp9x`, was made on 2026-12-16
+with the same steps from `win98sepl-p55t2p4-net`, which was installed from
+the Windows 98 SE Polish disc (steps in the list below the table). The
+base VMs `win98-p55t2p4-net` and `winme-cubx-net` are reflink copies of
+`win98-p55t2p4-es1371` and `winme-cubx-sbpci128` with an RTL8029AS PCI card
+on SLiRP. `win95pl-net` is the base of the Polish Windows 95 VM.
 
-| Item | Windows 98 | Windows Me | Windows 95 OSR2 Polish |
-| :--- | :--- | :--- | :--- |
-| VM | `win98-p55t2p4-mcp9x` | `winme-cubx-mcp9x` | `win95pl-mcp9x` |
-| Build | 4.10.1998 | 4.90.3000 | 4.00.1111, CSD "B", code pages 1250 and 852 |
-| Card | RTL8029AS PCI, `00:E0:4C:98:11:01` | RTL8029AS PCI, `00:E0:4C:4D:45:01` | NE2000 ISA, `00:00:D8:95:52:01` |
-| veth end | `v3` | `v2` | `v2` (Windows Me and this VM do not run together) |
-| Address | 10.0.9.97 | 10.0.9.99 | 10.0.9.96 |
-| `tests/live` | 87 passed, 1 skipped | 86 passed, 2 skipped (see below) | 87 passed, 1 skipped |
+| Item | Windows 98 | Windows Me | Windows 95 OSR2 Polish | Windows 98 SE Polish |
+| :--- | :--- | :--- | :--- | :--- |
+| VM | `win98-p55t2p4-mcp9x` | `winme-cubx-mcp9x` | `win95pl-mcp9x` | `win98sepl-p55t2p4-mcp9x` |
+| Build | 4.10.1998 | 4.90.3000 | 4.00.1111, CSD "B", code pages 1250 and 852 | 4.10.2222 |
+| Card | RTL8029AS PCI, `00:E0:4C:98:11:01` | RTL8029AS PCI, `00:E0:4C:4D:45:01` | NE2000 ISA, `00:00:D8:95:52:01` | RTL8029AS PCI, `00:E0:4C:98:5E:01` |
+| veth end | `v3` | `v2` | `v2` (Windows Me and this VM do not run together) | `v1` (the Windows 98 SE VM and this VM do not run together) |
+| Address | 10.0.9.97 | 10.0.9.99 | 10.0.9.96 | 10.0.9.100 |
+| `tests/live` | 87 passed, 1 skipped | 86 passed, 2 skipped (see below) | 87 passed, 1 skipped | 87 passed, 1 skipped (first run) |
 
 The addresses are in `vmnet.hosts` of 86box-vm-tools. Steps that these VMs
 needed beyond those of Windows 95 retail and Windows 98 SE:
@@ -71,35 +74,65 @@ needed beyond those of Windows 95 retail and Windows 98 SE:
   of its `C:` after such an end found no error.
 * **Windows 95 OSR2 Polish:** shows the same network password box as the
   retail system and a welcome window at its first starts.
+* **Windows 98 SE Polish:** installed on 2026-12-16 from `POLISH/WIN98SE`
+  of `CD0099.0.iso` (collection "Windows 98 Versions", Polish) onto an
+  empty 1 GB disk. Setup filled in the key from `MSBATCH.INF` of the disc.
+  The disc does not boot, so the installation started from a floppy. The
+  BIOS boot sequence was set to A,CDROM,C. The boot floppy `bootdisk.ima`
+  was inserted with the automation command `fdd load 0 PATH`. The
+  entry `fdd_01_image_path` that was tried first in `86box.cfg` is not a key
+  86Box reads (the floppy image key is `fdd_01_fn`). Then `FDISK`
+  was run with large-disk support, the VM restarted, `FORMAT C:` run (the
+  format with `/Q` does not work on a new disk) and
+  `D:\POLISH\WIN98SE\SETUP` started from the CD-ROM support of the floppy
+  (the disc is `D:` there). The finished installation had the dial-up
+  adapter and the card in Network Settings, and no protocol and no client.
+  The daemon logged Winsock error 10047 until TCP/IP was added (the
+  Network Settings list then showed Client for Microsoft Networks too) and
+  the primary logon was set to Windows Logon. The Windows disc must be in
+  the drive while Network Settings copies files; the CD-ROM drive is `E:`
+  in the installed system. The shutdown dialog offers "Przełącz w stan
+  oczekiwania" (standby) first. Two runs of `vmctl.py VM shutdown` pressed
+  Enter on it, which chose standby. After the first the emulator ended
+  without the `safe` screen. After the second the desktop remained. After
+  "Zamknij" had been chosen once, the dialog preselected it, and the
+  command ended on the `safe` screen. The BIOS has Primary Slave = Auto for
+  the scratch disk, as on the Windows 98 SE VM.
+  The backups `pre-mcp9x` of this VM and the base VM `win98sepl-p55t2p4-net`
+  were made before TCP/IP was added: a guest restored or copied from them
+  has the card and no protocol, so nothing answers on 10.0.9.100. The backup
+  `with-tcpip` was made after the setup, with the daemon installed.
 
 The UI tests ran first with English texts and failed on the Polish
-system (7 tests) and on Windows Me (3 tests). The causes were in the
-tests: menu and tree texts, the box for the file name of the Save As
+Windows 95 OSR2 (7 tests) and on Windows Me (3 tests). The causes were in
+the tests: menu and tree texts, the box for the file name of the Save As
 dialog (id 1152 on 95 and 98 SE, 1148 inside a `ComboBoxEx32` on Me), and
 the root of `C:`, which the Explorer of Me shows as a page and not as a
 list. The tests use command ids and the ids of dialog controls.
-The command ids of the menus of Notepad and the Registry Editor and of
-the system menu are the same on all five systems and in English and Polish
-(measured; Notepad: Save As 2, Exit 28, Select All 7, Time/Date 12,
-About 11; system menu Close 61536). The Explorer opens
+The command ids of the menus of Notepad and the Registry Editor and of the
+system menu are the same on the five systems measured on 2026-12-15 and in
+English and Polish (measured; Notepad: Save As 2, Exit 28, Select All 7,
+Time/Date 12, About 11; system menu Close 61536). The Explorer opens
 `C:\MCP9X`. Results after the change: 87 passed and 1 skipped on 95
 retail, 95 OSR2 Polish, 98 and 98 SE; 86 passed and 2 skipped on Me.
 The first full run on Windows Me had 1 failure, in the Explorer test. After
 that test was changed to skip on Windows Me, a full run there ended with
 86 passed and 2 skipped. The four runs of 87 passed and 1 skipped were made
-before that change, which only affects Windows Me.
+before that change, which only affects Windows Me; the run on Windows 98 SE
+Polish was made after it.
 
 Two tests are skipped on Windows Me: the test that needs a daemon without
-the write class `procmem` (as on every system), and `test_explorer_makes_a_folder`. The
-Explorer of Windows Me has a menu bar that is a toolbar, and `UI_GET_MENU`
-returns nothing for it. The id of Windows 95 (29281) posted to its window
-creates no folder. The ids 0x7050 to 0x7055 and 0x7261 to 0x7262, posted to
-the window or to its folder view, create none either. PLAN.md section 10, item 14 has the open
+the write class `procmem` (as on every system), and
+`test_explorer_makes_a_folder`. The Explorer of Windows Me has a menu bar
+that is a toolbar, and `UI_GET_MENU` returns nothing for it. The id of
+Windows 95 (29281) posted to its window creates no folder. The ids 0x7050
+to 0x7055 and 0x7261 to 0x7262, posted to the window or to its folder
+view, create none either. PLAN.md section 10, item 14 has the open
 question.
 
-Only those tests check the Polish system. Input of non-ASCII characters
-through `ui_send_input` and the AltGr keys (PLAN.md section 8) have no
-test.
+Only those tests check the Polish systems (the Polish Windows 98 SE ran
+them once, with 87 passed). Input of non-ASCII characters through
+`ui_send_input` and the AltGr keys (PLAN.md section 8) have no test.
 
 ### Building a VM copy
 
@@ -609,7 +642,7 @@ protocol client and then through the MCP tools of the bridge
 | Notepad: start, `UI_SET_TEXT`, File > Save As by command id (2), file name into the edit control of the dialog, click Save, `FS_READ` equals the text, File > Exit | yes | yes |
 | Registry Editor: expand My Computer > HKEY_CURRENT_USER > Software > the test key in the tree view, select it, value list equal to `REG_ENUM`, select the row, focus on the list, Edit > Modify (the first command of the second menu, by its id), new text into the dialog, click OK, `REG_GET` has the new text | yes | yes |
 | Explorer on `C:\MCP9X` (before 2026-12-15 on `C:\`): names in the list view against `FS_LIST` | equal for the entries Explorer shows | the same |
-| Explorer: File > New > Folder, `FS_LIST` has one new entry ("New Folder", "Nowy folder" on the Polish system), the list view shows it, removed with `FS_RMDIR` | yes, by command id 29281 | yes, but not by menu path: `WM_COMMAND` 29281 posted to the window |
+| Explorer: File > New > Folder, `FS_LIST` has one new entry ("New Folder", "Nowy folder" on the Polish Windows 95 OSR2), the list view shows it, removed with `FS_RMDIR` | yes, by command id 29281 | yes, but not by menu path: `WM_COMMAND` 29281 posted to the window |
 | `HANG32`: see below | yes | yes |
 
 Explorer shows display names: the extension of a registered file type is
