@@ -4,13 +4,15 @@
  *
  * Any thread appends a line to a ring in memory; the io thread writes the
  * ring to the file, which stays open. WriteFile through an open handle
- * was measured to return while Win16Mutex is held (docs/STALL.md).
+ * was measured to return while Win16Mutex is held (docs/STALL.md). A
+ * thread that ends the process writes the ring itself first.
  */
 #include "mcp9x.h"
 
 #define RING_SIZE 16384
 
 static CRITICAL_SECTION s_lock;
+static CRITICAL_SECTION s_flush_lock;   /* one log_flush() at a time */
 static char             s_ring[RING_SIZE];
 static u32              s_used;
 static HANDLE           s_file = INVALID_HANDLE_VALUE;
@@ -21,6 +23,7 @@ void log_init(void)
     char path[MAX_PATH + 16];
 
     InitializeCriticalSection(&s_lock);
+    InitializeCriticalSection(&s_flush_lock);
     s_ready = 1;
     if (!g_cfg.log) {
         return;
@@ -67,6 +70,24 @@ void log_text_u(const char *text, u32 v)
     log_text(line);
 }
 
+void log_text_x(const char *text, u32 v)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    char line[160];
+    u32 n = str_len(text);
+    int shift;
+
+    if (n > sizeof(line) - 12) {
+        n = sizeof(line) - 12;
+    }
+    mem_copy(line, text, n);
+    for (shift = 28; shift >= 0; shift -= 4) {
+        line[n++] = digits[(v >> shift) & 15];
+    }
+    line[n] = '\0';
+    log_text(line);
+}
+
 void log_flush(void)
 {
     static char copy[RING_SIZE];
@@ -76,6 +97,7 @@ void log_flush(void)
     if (s_file == INVALID_HANDLE_VALUE) {
         return;
     }
+    EnterCriticalSection(&s_flush_lock);
     EnterCriticalSection(&s_lock);
     n = s_used;
     mem_copy(copy, s_ring, n);
@@ -84,4 +106,5 @@ void log_flush(void)
     if (n) {
         WriteFile(s_file, copy, n, &put, NULL);
     }
+    LeaveCriticalSection(&s_flush_lock);
 }

@@ -107,7 +107,9 @@ void nonce_make(u8 out[MCP9X_NONCE_SIZE], const u8 *mix, u32 mix_len);
 void log_init(void);                        /* startup */
 void log_text(const char *text);            /* any thread */
 void log_text_u(const char *text, u32 v);   /* text, then v in decimal */
-void log_flush(void);                       /* io thread */
+void log_text_x(const char *text, u32 v);   /* text, then v as 8 hex digits */
+void log_flush(void);                       /* io thread; a thread that ends
+                                               the process */
 
 /* ---- jobs.c ------------------------------------------------------- */
 

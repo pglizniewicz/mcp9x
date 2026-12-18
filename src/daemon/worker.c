@@ -5,11 +5,34 @@
  */
 #include "mcp9x.h"
 
-/* An unhandled exception ends the process without the fault dialog, so
-   that the supervisor can start a new worker. */
+/*
+ * An unhandled exception ends the process without the fault dialog, so
+ * that the supervisor can start a new worker. The log gets the code of
+ * the exception, its address and the file of the module at that address:
+ * the code of an in-process COM server runs in this process, and an
+ * exception of such a server at its unload reaches this filter.
+ * A stack overflow ends the process without these lines: the thread can
+ * have too little stack left to write them.
+ */
 static LONG WINAPI on_fault(EXCEPTION_POINTERS *info)
 {
-    (void)info;
+    const EXCEPTION_RECORD *rec = info->ExceptionRecord;
+    MEMORY_BASIC_INFORMATION mem;
+    char line[32 + MAX_PATH];
+    char *name;
+
+    if (rec->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
+        TerminateProcess(GetCurrentProcess(), EXIT_FAULT);
+    }
+    name = str_put(line, "worker: the module there is ");
+    log_text_x("worker: unhandled exception 0x", (u32)rec->ExceptionCode);
+    log_text_x("worker: at the address 0x", (u32)rec->ExceptionAddress);
+    if (VirtualQuery(rec->ExceptionAddress, &mem, sizeof(mem)) == sizeof(mem) &&
+        mem.AllocationBase &&
+        GetModuleFileNameA((HMODULE)mem.AllocationBase, name, MAX_PATH)) {
+        log_text(line);
+    }
+    log_flush();
     TerminateProcess(GetCurrentProcess(), EXIT_FAULT);
     return EXCEPTION_EXECUTE_HANDLER;
 }

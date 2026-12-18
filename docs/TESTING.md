@@ -1543,3 +1543,26 @@ Checked under Wine with `MaxRestarts=2`; `DBG_EXIT` ended each worker:
 
 No test of the suite covers the limit: it is read when the supervisor
 starts, and the suite runs against a daemon that is started before it.
+
+### The log lines of an unhandled exception
+
+The worker writes an unhandled exception to the log before it ends
+(`on_fault()` in `src/daemon/worker.c`): the code, the address and the
+file of the module at that address. M13 showed that an exception of an
+in-process server can reach that filter. Without the lines the log had
+nothing about the exception, and only `last_exit` 81 of `SYS_HEALTH`
+showed it. The lines after `DBG_CRASH` on Windows 95 retail, with the
+start of the next worker:
+
+```
+3122842 worker: unhandled exception 0xC0000005
+3122842 worker: at the address 0x00403B71
+3122842 worker: the module there is C:\MCP9X\MCP9XD.EXE
+3123878 worker: start
+```
+
+The restart test of `tests/live/test_sys.py` looks for the lines with
+the path of the daemon after `DBG_CRASH`. The filter runs on the thread
+of the exception, so `log_flush()` has a lock of its own against a
+flush by the `io` thread at the same time. After a stack overflow the
+worker ends without the lines; no test raises one.

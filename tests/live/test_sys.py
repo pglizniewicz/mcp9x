@@ -15,13 +15,14 @@ import time
 from typing import TYPE_CHECKING
 
 import pytest
-from mcp9x_bridge import auth, health, proto
+from mcp9x_bridge import auth, fsmsg, health, proto
 from mcp9x_bridge.client import (
     ConnectionLost,
     GuestClient,
     GuestUnavailable,
     RequestTimeout,
 )
+from mcp9x_bridge.errors import GuestError
 from mcp9x_bridge.frame import Frame, Reassembler, decode_frame, request
 from mcp9x_bridge.text import Cursor, codec_for_codepage
 
@@ -779,6 +780,17 @@ async def health_of_the_next_worker(
             await asyncio.sleep(0.25)
 
 
+async def file_from(client: GuestClient, path: str, offset: int, codec: str) -> str:
+    """The text of a file of the guest from `offset` to its end."""
+    data = b""
+    while True:
+        payload = fsmsg.pack_fs_read(path, offset + len(data), 16384, codec)
+        size, part = fsmsg.parse_fs_read(await client.request(proto.FS_READ, payload))
+        data += part
+        if not part or offset + len(data) >= size:
+            return data.decode(codec, "replace")
+
+
 @pytest.mark.parametrize(
     ("cmd_id", "payload", "last_exit"),
     [
@@ -811,6 +823,18 @@ def test_worker_restarts_and_the_bridge_client_reconnects(
             if not info.caps & proto.CAP_DEBUG:
                 return False
             before = await client.health()
+            codec = info.ansi_codec
+            exe = str((await client.sysinfo())["exe_path"])
+            log = exe.rpartition("\\")[0] + "\\MCP9X.LOG"
+            # A daemon that writes no log (Log=0, and the fake daemon of
+            # the bridge tests) has no file there.
+            log_start = None
+            try:
+                stat = await client.request(proto.FS_STAT, fsmsg.pack_path(log, codec))
+            except GuestError as error:
+                assert error.status == proto.E_WIN32, error
+            else:
+                log_start = int(str(fsmsg.parse_fs_stat(stat)["size"]))
             sent = time.monotonic()
             if cmd_id == proto.DBG_EXIT:
                 assert await client.request(cmd_id, payload) == b""
@@ -834,6 +858,13 @@ def test_worker_restarts_and_the_bridge_client_reconnects(
             assert number(after, "sessions") >= 1
             assert client.reconnects >= 1
             assert await client.ping(b"back") == b"back"
+            if cmd_id == proto.DBG_CRASH and log_start is not None:
+                # The worker wrote the exception and its module to the
+                # log before it ended; DBG_CRASH raises its exception in
+                # code of the daemon.
+                text = await file_from(client, log, log_start, codec)
+                assert "worker: unhandled exception 0xC0000005" in text
+                assert f"the module there is {exe}".upper() in text.upper()
         finally:
             await client.close()
         return True

@@ -27,7 +27,7 @@ kernel32!GetCommandLineA               ?  # CRT startup
 kernel32!GetCommandLineW               ?  # CRT startup; exported by the KERNEL32.DLL of Windows 95 RTM (a stub on 9x)
 kernel32!GetCurrentThreadId            ?  # CRT thread data
 kernel32!GetFileType                   ?  # CRT handle init
-kernel32!GetModuleFileNameA            ?  # CRT startup (argv[0]); path of MCP9X.EXE (config.c)
+kernel32!GetModuleFileNameA            ?  # CRT startup (argv[0]); path of MCP9X.EXE (config.c); module of an unhandled exception (worker.c)
 kernel32!GetModuleFileNameW            ?  # CRT startup; exported by the KERNEL32.DLL of Windows 95 RTM (a stub on 9x)
 kernel32!GetModuleHandleA              ?  # CRT startup; RegisterServiceProcess lookup (worker.c)
 kernel32!GetOEMCP                      ?  # CRT multibyte init; code page reported by SYS_HELLO
@@ -51,7 +51,7 @@ kernel32!TlsSetValue                   ?  # CRT per-thread data
 kernel32!UnhandledExceptionFilter      ?  # CRT exception handling
 kernel32!VirtualAlloc                  ?  # CRT near heap
 kernel32!VirtualFree                   ?  # CRT near heap
-kernel32!VirtualQuery                  ?  # CRT stack size
+kernel32!VirtualQuery                  ?  # CRT stack size; module of an unhandled exception (worker.c)
 kernel32!WriteFile                     ?  # CRT; MCP9X.LOG (log.c)
 user32!CharUpperA                      ?  # CRT multibyte upper case
 
