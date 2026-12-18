@@ -8,12 +8,25 @@
  * 16-bit task holds Win16Mutex, CreateProcess and TerminateProcess wait
  * (docs/STALL.md): a worker that ends during a stall is replaced when the
  * stall is over.
+ *
+ * MaxRestarts bounds the workers that end one after another, so that a
+ * worker that cannot run is not started again and again. A worker whose
+ * net thread has run for HEALTHY_MS starts the count again: its end is
+ * the first of a new series. A worker that a request ends from time to
+ * time (an in-process COM server with a fault, for example) therefore
+ * does not use the restarts up. The restarts field of struct Shared
+ * counts every restart and is not this count (docs/PROTOCOL.md,
+ * SYS_HEALTH).
  */
 #include "mcp9x.h"
 
 /* A worker may take this long from its start to the first pass of its net
    thread: it waits up to 30 s for the port (tp_open). */
 #define STARTUP_MS 60000UL
+
+/* A worker whose net thread has run for this long was able to run: it
+   does not continue a series of workers that ended. */
+#define HEALTHY_MS 60000UL
 
 static const char s_run_key[] = "Software\\Microsoft\\Windows\\CurrentVersion\\RunServices";
 static const char s_run_value[] = "MCP9X";
@@ -47,6 +60,7 @@ int super_main(void)
     HANDLE running, stop, map, worker;
     Shared *shared;
     DWORD started = 0;
+    DWORD series = 0;           /* workers that ended one after another */
 
     running = CreateMutexA(NULL, TRUE, NAME_RUNNING);
     if (!running || GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -74,8 +88,10 @@ int super_main(void)
         HANDLE both[2];
         LONG seen;
         DWORD seen_tick, code = 0;
+        DWORD serve_tick = 0;   /* when the net thread first ran */
         int stopping = 0;
         int serving = 0;        /* the net thread of this worker has run */
+        int healthy = 0;        /* ... and still ran HEALTHY_MS later */
 
         worker = start_process("/worker");
         if (!worker) {
@@ -110,7 +126,12 @@ int super_main(void)
             if (shared->net_counter != seen) {
                 seen = shared->net_counter;
                 seen_tick = GetTickCount();
-                serving = 1;
+                if (!serving) {
+                    serving = 1;
+                    serve_tick = seen_tick;
+                } else if (seen_tick - serve_tick >= HEALTHY_MS) {
+                    healthy = 1;
+                }
             } else if (GetTickCount() - seen_tick >
                        (serving ? g_cfg.hang_seconds * 1000UL : STARTUP_MS)) {
                 /* The net thread is stuck, or the worker did not get as far
@@ -127,7 +148,8 @@ int super_main(void)
         if (stopping || code == EXIT_CONFIG || code == EXIT_STOPPED) {
             break;
         }
-        if (shared->restarts >= g_cfg.max_restarts) {
+        series = healthy ? 1 : series + 1;
+        if (series > g_cfg.max_restarts) {
             break;
         }
         /* A short pause, so that a worker that fails at once does not spin. */

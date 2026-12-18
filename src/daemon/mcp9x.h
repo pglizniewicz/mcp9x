@@ -50,7 +50,7 @@ typedef struct {
     u32  write_classes;         /* MCP9X_W_* */
     u32  log;
     u32  hang_seconds;          /* supervisor: net counter stale for this long */
-    u32  max_restarts;          /* supervisor: restarts per run */
+    u32  max_restarts;          /* supervisor: restarts one after another */
 } Config;
 
 extern Config g_cfg;

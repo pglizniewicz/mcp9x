@@ -1513,3 +1513,33 @@ it. `SYS_HEALTH` calls the function on its own and would report
 into a variable before the call; both builds have
 `mov ebx, s_pulse_stamp` before `call GetTickCount` and `sub eax, ebx`
 after it.
+
+### The restart limit of the supervisor
+
+Found by reading `src/daemon/super.c` when the measurement M13 showed
+that an in-process server can end the worker. The supervisor compared
+`restarts`, the count of all restarts since its start, with
+`MaxRestarts` (20 unless `MCP9X.INI` sets it): after the 20th restart it
+started no worker, however long each worker had served. A guest whose
+worker ended 21 times, days apart, would accept no connection until
+Windows was restarted or the daemon was started by hand. No test showed
+it: the daemon of the test guests and of the Wine run has
+`MaxRestarts=1000`.
+
+With the change the supervisor counts the workers that end one after
+another. A worker whose `net` thread has run for 60 s starts the count
+again, and its own end is the first of the count. The supervisor stops
+when the count is above `MaxRestarts`. `restarts` of `SYS_HEALTH`
+counts every restart as before; `docs/PROTOCOL.md`, `SYS_RESET`, uses
+it to tell the daemon of the next run of Windows from the one that was
+asked to restart.
+
+Checked under Wine with `MaxRestarts=2`; `DBG_EXIT` ended each worker:
+
+| Run | Result |
+| :--- | :--- |
+| three ends, one right after the other | a login succeeded after the first two (`restarts` 1 and 2); none succeeded in the 15 s after the third |
+| two ends, 66 s of `SYS_HEALTH` requests, three ends | a login succeeded after the ends 1 to 4 (`restarts` 1 to 4); none succeeded in the 15 s after the fifth |
+
+No test of the suite covers the limit: it is read when the supervisor
+starts, and the suite runs against a daemon that is started before it.

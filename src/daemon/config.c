@@ -10,7 +10,9 @@
  *   Log=0               1 = write MCP9X.LOG
  *   HangSeconds=15      supervisor: restart a worker whose net thread
  *                       has not moved for this long
- *   MaxRestarts=20      supervisor: restarts before it gives up
+ *   MaxRestarts=20      supervisor: restarts one after another before
+ *                       it gives up; a worker that has served for 60 s
+ *                       starts the count again
  *
  *   [write]             write classes, all off by default (PLAN.md 6)
  *   Port=0  PhysMem=0  Sector=0  ProcMem=0
