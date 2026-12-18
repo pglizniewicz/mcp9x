@@ -2675,22 +2675,123 @@ order of the daemon before the change; it has the new order, and two
 tests use it (`test_a_tool_waits_while_the_daemon_releases_the_objects_of_an_ended_session`,
 `test_a_tool_whose_deadline_passes_during_that_release_was_not_run`).
 
-**Not covered.**
+**Not covered.** The next section adds tests and has a list of its own.
 
-* The bridge after a real loss of its connection to a guest: the two
-  tests of the bridge run against the model.
+* The two calls of the `com` thread before a job: none of the tests
+  above fails without them ("The order of the release and of the
+  request").
 * A `Release` during the release for an ended session that waits for a
   local server which another client occupies (M7): the tests use the
   in-process object that sleeps in its `Release`.
-* The call of `unload_unused()` before a job has no test of its own.
 * A request for the `ui`, `io` or `exec` worker that arrives in one read
   with the `SYS_AUTH` that replaces a session. While a job of the
   replaced session has not finished on that worker, such a request is
   now refused at once, like one sent after the login; before, it was
   queued.
-* A request that `SYS_CANCEL` names while it waits for the release.
-* The first request of a session while a 16-bit program holds
-  `Win16Mutex` and no stall is reported yet. The row of the table above
-  (`E_BUSY` 0.5 s into the hold) is from the daemon before the change.
 * What delayed the `com` thread in the two failed tests of the section
   above is still not known.
+
+### The order of the release and of the request
+
+Measured and checked on 2026-12-18 with the daemon of the section above
+(commit `5897f8f`); the daemon was not changed.
+
+**What had no test.** The `com` thread calls `com_idle()` and
+`unload_unused()` when it has taken a job and before it starts the job.
+A control build without those two calls passed, under Wine, the eight
+tests of the release that the section above names and the three that do
+not need Windows 9x of the four below. Where a request waits for the
+release in those tests, the thread begins the release when the session
+ends, which is before the request arrives, and the request waits in the
+queue; the two calls before the job find nothing to release. With the
+control build and the login and a `COM_CREATE` in one write, the release
+had ended when the request was answered in every round: 12 of 12 after a
+session with 64 objects of the local server on Windows 98 SE and under
+Wine, and 4 of 4 after a session with 1024 in-process objects on
+Windows 98 SE.
+
+**During a hold of `Win16Mutex`** the thread finds the request first.
+`HANG16.EXE 1 4` waits 1 s and holds the mutex for 4 s. A login ended a
+session within the first 0.6 s of the hold, and the next session sent a
+`COM_CREATE` of the in-process server with a deadline of 20 s. Times in
+ms of the guest after the answer to the `PROC_EXEC` of `HANG16.EXE`,
+from `SYS_HEALTH` reports 100 ms apart:
+
+| | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| From the arrival of the request | `HEALTH_COM_BUSY`, 1 job pending, `jobs_abandoned` 0 | the same |
+| First report with the stall | 1804 to 2101 | 1911 to 2064 |
+| First report without the stall (the hold has ended) | 5018 to 5045 | 5013 to 5149 |
+| The ended session held no object: answer | `OK` at 5045 | `OK` at 5064 |
+| It held an object that sleeps 1 s in its `Release`: answer | `OK` at 6039 and 6058 | `OK` at 6030 to 6095, 4 rounds |
+| `SYS_HEALTH` after that answer | no `HEALTH_COM_BUSY` | no `HEALTH_COM_BUSY` |
+| The same with the control build: answer | `OK` at 5074 (the test below) | `OK` at 5024 to 5114, 4 rounds |
+| `SYS_HEALTH` after that answer | `HEALTH_COM_BUSY` | `HEALTH_COM_BUSY`, for 1 s more |
+
+The release of the object began when the hold ended, 3.3 s or more
+after the end of the session had set the event of the thread. Between
+its wake-up and the release the loop of the thread calls `PeekMessageA`;
+which call waited was not examined. With the control build the request
+ran before the object of the ended session was released. In two more
+rounds on Windows 95 the request arrived after the stall was reported
+and was refused at once with `E_UI_STALLED`, as every COM request is
+during a stall.
+
+This replaces the row of "The first COM request of a session" for a
+hold (`E_BUSY` 0.5 s into it): the request now waits, and is answered
+when the hold has ended and the release is made.
+
+A `COM_CREATE` of the local server with a deadline of 1500 ms, sent the
+same way 0.3 s into the hold, was answered at its deadline, inside the
+stall, with `E_UI_STALLED` and `FLAG_UI_STALLED`, in 3 of 3 rounds on
+each guest: the script had the answer 3018 to 3176 ms after `HANG16.EXE`
+started on Windows 95 retail and 2949 to 3336 ms on Windows 98 SE.
+`jobs_abandoned` was 0, and after the hold the session had no late
+result and no `MODALSRV.EXE` ran.
+
+**The tests**, four more in `tests/live/test_com.py` (236 in
+`tests/live`):
+
+| Test | What it shows |
+| :--- | :--- |
+| `test_a_request_cancelled_during_such_a_release_is_not_run` | While the release of an object that sleeps 2 s lasts, a `SYS_CANCEL` names the `COM_CREATE` of the local server that waits: `E_CANCELLED`, and the cancel reports 1 request. `SYS_HEALTH` has `HEALTH_COM_BUSY` and `jobs_abandoned` 0 while the release lasts and neither after it; no late result, no `MODALSRV.EXE`. A call that then outlasts its deadline gives `jobs_abandoned` 1, and 0 when it has returned |
+| `test_a_request_that_waits_for_such_a_release_when_its_deadline_passes_in_a_stall` | Debug builds. The release takes 3 s, `DBG_PULSE_HOLD` starts a stall 1 s later, and the deadline of the `COM_CREATE` that waits passes after 2 s: `E_UI_STALLED` with `FLAG_UI_STALLED`, `jobs_abandoned` 0, later no late result and no `MODALSRV.EXE` |
+| `test_a_request_queued_during_a_hold_of_win16mutex_runs_after_the_release` | Windows 9x. The measurement above as a test: the hello before the hold, `SYS_AUTH` and `COM_CREATE` in one write 0.3 s into it. After the answer `SYS_HEALTH` has no `HEALTH_COM_BUSY`, and the answer comes 5900 ms or more after `HANG16.EXE` started, which is after the hold and after the release of 1 s. A round in which the write arrived outside the hold or after the report of the stall does not count; the test makes up to three |
+| `test_a_tool_of_the_bridge_waits_for_such_a_release_after_its_session_was_replaced` | The bridge and the daemon, neither as a model. The bridge holds an object that sleeps 2 s in its `Release`; the login of a second connection ends the session of the bridge. The next `com_create` makes the bridge open a session, and its request waits: `SYS_HEALTH` has one job pending, `HEALTH_COM_BUSY` and `jobs_abandoned` 0 while the tool has no answer. The tool returns a handle 1950 ms of the guest or more after the tick count read before the session ended, after one reconnect |
+
+**The four tests against other builds.**
+
+| | Result |
+| :--- | :--- |
+| The first, second and fourth against the daemon from before commit `5897f8f`, under Wine | failed: the cancelled request got `E_BUSY` at once; the second failed at the first request of its fixture session, which that daemon refused during the release that the test before it had left; `com_create` of the bridge ended with the error for `E_BUSY` |
+| The third against the control build, Windows 95 retail | failed: answered 5074 ms after `HANG16.EXE` started, with `HEALTH_COM_BUSY` after the answer |
+| The third against the control build, Windows 98 SE | failed: the same at 5019 ms |
+| The third against the daemon of `5897f8f`, alone, 4 runs on each guest | passed in the first round of every run; answers at 6025 to 6108 ms on Windows 95 retail and at 6039 to 6055 ms on Windows 98 SE |
+
+**The results**, with the daemon of `5897f8f` and the four tests:
+
+| Check | Result |
+| :--- | :--- |
+| `make lint` | passed |
+| `tests/live` on Windows 95 retail, debug build | 234 passed, 2 skipped; the test of the hold answered at 6062 ms in its first round |
+| `tests/live` on Windows 98 SE, debug build | 234 passed, 2 skipped; the test of the hold answered at 6027 ms in its first round |
+| `tests/live` under Wine, debug build | 211 passed, 25 skipped, no heap message |
+| `tests/live` under Wine, release build | 184 passed, 52 skipped, no heap message |
+
+One run of each. The docstring at the top of `test_com.py` was reworded
+after the runs.
+
+**Not covered.**
+
+* The two calls before a job on a system without `Win16Mutex`: no test
+  reaches them under Wine.
+* A `SYS_CANCEL` or a deadline for a request that the thread has taken
+  from the queue and not yet started. In the tests above the request is
+  still in the queue. The `net` thread treats both the same way (the job
+  has not started).
+* The call of `unload_unused()` before a job has no test of its own.
+* The bridge when its connection ends without a login of another client,
+  and the daemon learns of it only from the next login of the bridge.
+* The test of the hold on the other five systems of the bench.
+* The deadline inside a hold of `Win16Mutex` was measured and is no
+  test; the test with `DBG_PULSE_HOLD` covers the status.

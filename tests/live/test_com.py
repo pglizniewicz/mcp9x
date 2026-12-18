@@ -1,5 +1,6 @@
 """Live tests of the COM commands (docs/PROTOCOL.md, COM) at the level of
-the protocol: frames over a Link, no tools of the bridge.
+the protocol: frames over a Link. One test calls tools of the bridge:
+test_a_tool_of_the_bridge_waits_for_such_a_release_after_its_session_was_replaced.
 
 They need the two test servers that the fixture `com_servers` registers:
 MCP9X.ModalSrv (MODALSRV.EXE, a local server that ends with its last
@@ -14,6 +15,7 @@ src/fixtures/testobj.c.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import struct
 import time
@@ -34,7 +36,7 @@ from test_jobs import (
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from conftest import ComServers, Link, NextWorker, OpenLink
+    from conftest import ComServers, Guest, GuestRun, Link, NextWorker, OpenLink
     from mcp9x_bridge.commsg import Value
     from mcp9x_bridge.frame import Frame
 
@@ -2012,6 +2014,198 @@ def test_a_request_whose_deadline_passes_during_such_a_release_is_not_run(
     assert com_bits(second) == 0
     assert not server_pids(second)
     released(second, create(second, INPROC))
+
+
+def test_a_request_cancelled_during_such_a_release_is_not_run(
+    com: Link, open_link: OpenLink, secret: bytes
+) -> None:
+    second = session_after_a_lingering_object(com, open_link, secret, 2000)
+    # A creation that ran would start the local server.
+    target = second.send_request(proto.COM_CREATE, create_request(LOCAL), ANSWER_MS)
+    cancel = second.send_request(proto.SYS_CANCEL, U32.pack(target))
+    answer, found = responses(second, 2)
+    assert (answer.req_id, answer.cmd_id) == (target, proto.COM_CREATE)
+    assert (answer.status, answer.payload) == (proto.E_CANCELLED, b"")
+    assert (found.req_id, found.status) == (cancel, proto.OK)
+    assert found.payload == U32.pack(1)
+    # The release lasts, and the cancelled request is no call that
+    # occupies the worker.
+    assert health_counts(second) == (proto.HEALTH_COM_BUSY, 0)
+    end = time.monotonic() + ANSWER_S
+    while com_bits(second) & proto.HEALTH_COM_BUSY:
+        assert time.monotonic() < end, "the com worker is occupied"
+        time.sleep(0.05)
+    # The com thread has taken the cancelled request from its queue by
+    # the time it answers the next one.
+    assert late_result(second) == NO_RESULT
+    assert health_counts(second) == (0, 0)
+    assert not server_pids(second)
+    # The count of the calls that occupy the worker is as before: a call
+    # that outlasts its deadline is counted once, and no more when it has
+    # returned.
+    handle = create(second, INPROC)
+    running = start(second, handle, "Sleep", commsg.i4(1000), timeout_ms=SHORT_MS)
+    expect_timeout(second, running)
+    assert health_counts(second) == (proto.HEALTH_COM_BUSY, 1)
+    assert result_value(collect(second, running)) == commsg.empty()
+    assert health_counts(second) == (0, 0)
+    released(second, handle)
+
+
+def test_a_request_that_waits_for_such_a_release_when_its_deadline_passes_in_a_stall(
+    com: Link, open_link: OpenLink, secret: bytes
+) -> None:
+    """Times in ms after DBG_PULSE_HOLD: the stall begins at about 1000 and
+    ends at about 4000; the deadline is at 2000; the release, which began
+    some milliseconds before the hold, ends at about 3000.
+    """
+    need_debug(com)
+    second = session_after_a_lingering_object(com, open_link, secret, 3000)
+    assert second.call(proto.DBG_PULSE_HOLD, U32.pack(4000)).status == proto.OK
+    # Sent before the stall is reported, so the request is queued. A
+    # creation that ran would start the local server.
+    target = second.send_request(proto.COM_CREATE, create_request(LOCAL), 2000)
+    answer = second.recv_response(target)
+    # The status of a request that was not started, not E_TIMEOUT.
+    assert answer.status == proto.E_UI_STALLED, answer.describe()
+    assert answer.payload == b""
+    assert answer.ui_stalled
+    assert health_counts(second) == (proto.HEALTH_COM_BUSY, 0)
+    assert second.wait_until_idle(15.0), "the stall or the release did not end"
+    assert late_result(second) == NO_RESULT
+    assert health_counts(second) == (0, 0)
+    assert not server_pids(second)
+    released(second, create(second, INPROC))
+
+
+def test_a_request_queued_during_a_hold_of_win16mutex_runs_after_the_release(
+    com: Link, com_servers: ComServers, open_link: OpenLink, secret: bytes
+) -> None:
+    """HANG16.EXE 1 4 waits 1 s and then holds Win16Mutex for 4 s.
+
+    The login that ends a session and the COM_CREATE of the next session
+    arrive in one write, about 0.3 s into the hold. The com thread, which
+    the end of the session wakes, goes on only when the hold ends
+    (docs/TESTING.md, "The order of the release and of the request"), and
+    finds the end of the session and the request together. It releases
+    the object of the ended session, which takes 1 s, and then starts the
+    request.
+
+    A round shows that order only when the write arrived inside the hold
+    and before the stall was reported, which is 0.75 to 1 s into the
+    hold. The test makes up to three rounds.
+    """
+    need_windows_9x(com, "Win16Mutex exists on Windows 9x only")
+    delay_ms, hold_ms, linger_ms = 1000, 4000, 1000
+    link = com
+    seen = []
+    for _ in range(3):
+        handle = create(link, INPROC)
+        assert call(link, handle, "Linger", commsg.i4(linger_ms)) == commsg.empty()
+        # The hello before the hold: one write is left for the hold.
+        second = open_link()
+        second.timeout = ANSWER_S
+        assert second.say_hello().status == proto.OK
+        assert second.hello is not None
+        proof = auth.client_proof(secret, second.client_nonce, second.hello.nonce)
+        payload = procmsg.pack_proc_exec(
+            0,
+            0,
+            0,
+            f"{com_servers.path('HANG16.EXE')} 1 4",
+            com_servers.directory,
+            com_servers.codec,
+        )
+        started = link.call(proto.PROC_EXEC, payload, ANSWER_MS)
+        assert started.status == proto.OK, started.describe()
+        zero = guest_tick(link)
+        while (guest_tick(link) - zero) & 0xFFFFFFFF < delay_ms + 300:
+            time.sleep(0.01)
+        login, target = send_together(
+            second,
+            [
+                (proto.SYS_AUTH, proof, 0),
+                (proto.COM_CREATE, create_request(INPROC), ANSWER_MS),
+            ],
+        )
+        first, answer = responses(second, 2)
+        took = (guest_tick(second) - zero) & 0xFFFFFFFF
+        assert (first.req_id, first.status) == (login, proto.OK), first.describe()
+        assert answer.req_id == target, answer.describe()
+        link.read_until_closed(10.0)
+        if answer.status == proto.E_UI_STALLED:
+            seen.append(f"refused for the stall {took} ms after HANG16.EXE started")
+        else:
+            assert answer.status == proto.OK, answer.describe()
+            # In either order of the arrival: when the request has run,
+            # the object of the session before is released.
+            assert health_counts(second) == (0, 0), f"answered after {took} ms"
+            released(second, U32.unpack(answer.payload)[0])
+            if took >= delay_ms + hold_ms + linger_ms - 100:
+                # The release came after the hold and before the answer.
+                # Shown with `pytest -rP`.
+                print(f"answered {took} ms after HANG16.EXE started; before: {seen}")
+                return
+            seen.append(f"answered {took} ms after HANG16.EXE started")
+        assert second.wait_until_idle(30.0), "the stall of HANG16.EXE did not end"
+        link = second
+    pytest.fail("no round had the request queued inside the hold: " + "; ".join(seen))
+
+
+def health_number(health: dict[str, object], name: str) -> int:
+    value = health[name]
+    assert isinstance(value, int)
+    return value
+
+
+def test_a_tool_of_the_bridge_waits_for_such_a_release_after_its_session_was_replaced(
+    guest_run: GuestRun, com_servers: ComServers, open_link: OpenLink, secret: bytes
+) -> None:
+    """The bridge and the daemon, without a model of either: the session
+    of the bridge ends while it holds an object that sleeps 2 s in its
+    Release, and the next tool makes the bridge open a session and send
+    the request of the tool while that release lasts.
+    """
+    linger_ms = 2000
+
+    async def scenario(guest: Guest) -> None:
+        held = await guest.call("com_create", class_name=INPROC)
+        await guest.call(
+            "com_call", handle=held["handle"], member="Linger", args=[linger_ms]
+        )
+        before = health_number(await guest.client.health(), "tick")
+        # The login of another connection ends the session of the bridge.
+        other = open_link()
+        other.timeout = ANSWER_S
+        other.login(secret)
+        end = time.monotonic() + 10.0
+        while guest.client.connected:
+            assert time.monotonic() < end, "the bridge has its ended session"
+            await asyncio.sleep(0.01)
+        tool = asyncio.ensure_future(guest.call("com_create", class_name=INPROC))
+        # The request of the tool waits in the daemon: no call occupies
+        # the worker, and the tool has no answer.
+        while True:
+            health = await guest.client.health()
+            if tool.done() or health_number(health, "jobs_pending"):
+                break
+            assert time.monotonic() < end, "the request of the tool was not sent"
+            await asyncio.sleep(0.01)
+        assert not tool.done(), tool.exception() or tool.result()
+        assert health_number(health, "flags") & COM_BITS == proto.HEALTH_COM_BUSY
+        assert health_number(health, "jobs_abandoned") == 0
+        made = await tool
+        took = (health_number(await guest.client.health(), "tick") - before) & 0xFFFFFFFF
+        # Sleep() can return some milliseconds early by the tick count.
+        assert took >= linger_ms - 50, f"answered {took} ms after the session ended"
+        assert guest.client.reconnects == 1
+        # The handle of the session before is refused by the bridge, and
+        # the new one works.
+        assert "handle" in await guest.error("com_release", handle=held["handle"])
+        await guest.call("com_release", handle=made["handle"])
+        other.close()
+
+    guest_run(scenario)
 
 
 def test_a_release_that_outlasts_its_deadline(com: Link) -> None:
