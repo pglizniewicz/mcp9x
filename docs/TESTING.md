@@ -2965,3 +2965,25 @@ on both guests.
 * What a `COM_INVOKE` of `Release` or `QueryInterface` does to an object
   beyond the two calls above.
 * The tool `com_members` of the bridge against this daemon.
+
+**A `FatalExit` at the shutdown of Windows 98 SE.** After the session of
+this step the shutdown of the Windows 98 SE guest ended at a text screen
+with `FatalExit code = 0x0200` and not at "It's now safe to turn off
+your computer"; Windows 95 retail shut down as usual. In that session
+of about 55 minutes the daemon of the guest was replaced 11 times, 4 of
+them by control builds, and the guest ran the measurements above with
+their `PROC_KILL` of servers, `m9stock` twice, the 20 tests five times
+and `tests/live` once. The same screen had ended a shutdown of Windows
+95 retail on 2026-12-17, where no stock class exists. Four runs on
+Windows 98 SE, each from a start of the guest and ended by a shutdown
+10 s after the last step, all reached the "safe" screen:
+
+| Run | Shutdown |
+| :--- | :--- |
+| the four tests of the stock classes | safe |
+| `tests/live` once (254 passed, 2 skipped) | safe |
+| `m9stock` alone | safe |
+| `COM_INVOKE` of `AddRef` on `WScript.Shell` without a `Release`, then a replacement of the daemon | safe |
+
+The cause is not known. The guest started in 24 to 25 s after the
+`FatalExit`, as after a shutdown that reached the "safe" screen.
