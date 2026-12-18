@@ -30,6 +30,7 @@
 #define DISPID_THREADID     17
 #define DISPID_EXOTIC       18
 #define DISPID_HIDDEN       19
+#define DISPID_LINGER       20
 
 #define TESTOBJ_MAXPARAMS   3
 

@@ -11,6 +11,15 @@
  * Only the com thread uses the table of handles, so the table needs no
  * lock; com_init() fills in the generations before the thread exists.
  *
+ * A request gets its answer from the net thread: the response that this
+ * thread made, or MCP9X_E_TIMEOUT when the deadline of the request passed
+ * while its call ran. jobs_finish() tells which. In the second case the
+ * response is kept as the late result of the session (docs/PROTOCOL.md,
+ * "Deadlines and the late result"), and COM_RESULT returns it.
+ *
+ * The thread has a message filter (IMessageFilter), which OLE asks what
+ * to do when a server rejects a call: filter_retry() has the rule.
+ *
  * The calls that make, query, call and release an object
  * (CoCreateInstance, GetActiveObject, QueryInterface, GetIDsOfNames,
  * Invoke, the deferred fill-in function of an EXCEPINFO, Release, and the
@@ -19,10 +28,10 @@
  * worker (docs/TESTING.md, M8). CLSIDFromProgID, CLSIDFromString and
  * the VariantChangeTypeEx of a result (comvar.c) go through it too,
  * although they call no server. CoFreeUnusedLibraries, PeekMessageA,
- * DispatchMessageA and CoUninitialize are called without it; an
- * exception in code that a server runs there ends the worker, and the
- * supervisor starts the next one (unload_unused() has the reason for
- * CoFreeUnusedLibraries).
+ * DispatchMessageA, CoRegisterMessageFilter and CoUninitialize are
+ * called without it; an exception in code that a server runs there ends
+ * the worker, and the supervisor starts the next one (unload_unused() has
+ * the reason for CoFreeUnusedLibraries).
  *
  * com_guarded() surrounds the call on the com thread. On Windows 98 SE the
  * object of a server with the ThreadingModel "Free" ran on another
@@ -71,6 +80,8 @@ const GUID g_iid_dispatch =
 /* IID_NULL, the `riid` of GetIDsOfNames and Invoke. */
 static const GUID s_iid_null =
     { 0x00000000, 0x0000, 0x0000, { 0, 0, 0, 0, 0, 0, 0, 0 } };
+static const GUID s_iid_filter =
+    { 0x00000016, 0x0000, 0x0000, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 
 #define NO_ARG       0xFFFFFFFFUL
 #define MAX_CLASS    127            /* characters of a ProgID or CLSID string */
@@ -81,9 +92,18 @@ static const GUID s_iid_null =
    (docs/TESTING.md, M12). */
 #define UNLOAD_AGAIN_MS 660000UL
 
+/* After how many milliseconds OLE repeats a call that the server rejected
+   with SERVERCALL_RETRYLATER. An answer of 100 or more to
+   RetryRejectedCall is that time; with 100 the next call came 109 to
+   137 ms after the rejected one (docs/TESTING.md, M4). */
+#define RETRY_MS 100UL
+
+/* Only an entry in the state E_LIVE is found by a command. */
 #define E_FREE 0
 #define E_LIVE 1    /* a handle of its session */
-#define E_NEW  2    /* made by the job that runs; kept when the job succeeds */
+#define E_NEW  2    /* made by the job that runs */
+#define E_LATE 3    /* made by the job of the late result, which no
+                       COM_RESULT has returned yet */
 
 typedef struct {
     IDispatch *obj;
@@ -101,6 +121,12 @@ static int   s_released;        /* an object was released since OLE was last
 static int   s_again;           /* the second call of unload_unused() is due
                                    UNLOAD_AGAIN_MS after s_unload_tick */
 static DWORD s_unload_tick;     /* tick count of the call after a release */
+static Job  *s_job;             /* the job whose handler runs, or NULL */
+static Job  *s_late;            /* the late result: the job whose response it
+                                   is, with a reference of this thread; NULL
+                                   when the session has none */
+static int   s_returned;        /* the handler of the job that runs has put
+                                   the late result into its response */
 
 #define START_WAITING 0
 #define START_READY   1
@@ -211,6 +237,120 @@ static DWORD unload_wait(void)
     return spent >= UNLOAD_AGAIN_MS ? 0 : UNLOAD_AGAIN_MS - spent;
 }
 
+/* ---- the message filter --------------------------------------------- */
+
+static int same_iid(REFIID a, const GUID *b)
+{
+    const u8 *x = (const u8 *)a;
+    const u8 *y = (const u8 *)b;
+    u32 i;
+
+    for (i = 0; i < sizeof(GUID); i++) {
+        if (x[i] != y[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static HRESULT STDMETHODCALLTYPE filter_query(IMessageFilter *self, REFIID riid, void **out)
+{
+    if (same_iid(riid, &s_iid_unknown) || same_iid(riid, &s_iid_filter)) {
+        *out = self;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+/* The filter is a static object: the counts are not used. */
+static ULONG STDMETHODCALLTYPE filter_addref(IMessageFilter *self)
+{
+    (void)self;
+    return 2;
+}
+
+static ULONG STDMETHODCALLTYPE filter_release(IMessageFilter *self)
+{
+    (void)self;
+    return 1;
+}
+
+/* A call that comes in, to the stub of an in-process object that a
+   request passed to another server: taken, as OLE does without a
+   filter. */
+static DWORD STDMETHODCALLTYPE filter_incoming(IMessageFilter *self, DWORD call_type,
+                                               HTASK caller, DWORD tick,
+                                               LPINTERFACEINFO info)
+{
+    (void)self;
+    (void)call_type;
+    (void)caller;
+    (void)tick;
+    (void)info;
+    return SERVERCALL_ISHANDLED;
+}
+
+/*
+ * The server has rejected a call of this thread. For
+ * SERVERCALL_RETRYLATER inside the handler of a job, OLE is to make the
+ * call again RETRY_MS later, as long as that is before the deadline of
+ * the job and nobody has answered the request (a SYS_CANCEL, the end of
+ * its session): a client that no longer waits for the call gets the
+ * worker back, and a call that ends here did not reach the object. After
+ * that, for SERVERCALL_REJECTED, and for a call that this thread makes
+ * outside a handler, the answer is -1: the call ends with
+ * RPC_E_CALL_REJECTED, as it does without a filter (M4).
+ *
+ * Outside a handler the thread calls only Release (com_idle(),
+ * late_drop(), the objects of a response that failed). On Windows 95
+ * retail and Windows 98 SE a server that rejected calls took a Release
+ * all the same, and ended with its last object (docs/TESTING.md, "The
+ * deadlines of COM requests and the late result").
+ */
+static DWORD STDMETHODCALLTYPE filter_retry(IMessageFilter *self, HTASK callee, DWORD tick,
+                                            DWORD reject_type)
+{
+    (void)self;
+    (void)callee;
+    (void)tick;
+    if (reject_type != SERVERCALL_RETRYLATER || !s_job) {
+        return (DWORD)-1;
+    }
+    if ((LONG)(s_job->deadline - (GetTickCount() + RETRY_MS)) <= 0 || jobs_answered(s_job)) {
+        return (DWORD)-1;
+    }
+    return RETRY_MS;
+}
+
+/*
+ * A window message has arrived for this thread while it waits for a call
+ * to return. OLE called this function only while a message was in the
+ * queue of the thread (M3), so the filter cannot end a call that waits
+ * with an empty queue, and the daemon ends no call. The answer is the one
+ * that OLE acts on without a filter.
+ */
+static DWORD STDMETHODCALLTYPE filter_pending(IMessageFilter *self, HTASK callee, DWORD tick,
+                                              DWORD pending_type)
+{
+    (void)self;
+    (void)callee;
+    (void)tick;
+    (void)pending_type;
+    return PENDINGMSG_WAITDEFPROCESS;
+}
+
+static IMessageFilterVtbl s_filter_vtbl = {
+    filter_query,
+    filter_addref,
+    filter_release,
+    filter_incoming,
+    filter_retry,
+    filter_pending
+};
+
+static IMessageFilter s_filter = { &s_filter_vtbl };
+
 /* ---- the E_HRESULT payload ------------------------------------------ */
 
 /* The response of a call that failed in OLE or in the object, without
@@ -318,26 +458,77 @@ u32 com_handle_new(const Job *job, IDispatch *obj)
     return entry_new(job, obj);
 }
 
-/* After a job: its new handles become handles of the session, or the
-   objects are released because the response does not carry them. The
-   handles of a job whose request was answered at its deadline while the
-   job ran become handles of the session too, and no response names
-   them; the session holds these objects until it ends. */
-static void entries_finish(int keep)
+/* Gives every entry in the state `from` the state `to`. */
+static void entries_mark(u8 from, u8 to)
 {
     u32 i;
 
     for (i = 0; i < MCP9X_COM_MAX_HANDLES; i++) {
-        Entry *e = &s_tab[i];
-
-        if (e->state == E_NEW) {
-            if (keep) {
-                e->state = E_LIVE;
-            } else {
-                release(entry_take(e));
-            }
+        if (s_tab[i].state == from) {
+            s_tab[i].state = to;
         }
     }
+}
+
+/* Ends every entry in that state and releases its object: no response
+   names these handles to the client, or will. */
+static void entries_drop(u8 state)
+{
+    u32 i;
+
+    for (i = 0; i < MCP9X_COM_MAX_HANDLES; i++) {
+        if (s_tab[i].state == state) {
+            release(entry_take(&s_tab[i]));
+        }
+    }
+}
+
+/* ---- the late result ------------------------------------------------- */
+
+/*
+ * The late result is the job of a request that the net thread answered
+ * with MCP9X_E_TIMEOUT while the handler ran: its status and its response
+ * payload, which nobody changes after jobs_finish(). The session has one.
+ * The handles that the response names are entries in the state E_LATE
+ * until a COM_RESULT has returned the result; so an object of a result is
+ * a handle that the client knows, or it belongs to the late result, and
+ * a result that is dropped unread takes its objects with it.
+ *
+ * The thread tells jobs.c whether an unread result exists
+ * (HEALTH_COM_RESULT) before it ends the occupation of the worker
+ * (jobs_com_settled()).
+ */
+
+/* Drops the late result and releases the objects that it names and that
+   no COM_RESULT has handed to the client. */
+static void late_drop(void)
+{
+    if (!s_late) {
+        return;
+    }
+    entries_drop(E_LATE);
+    job_release(s_late);
+    s_late = NULL;
+    jobs_com_result(0);
+}
+
+/* Keeps the response of the job as the late result, in place of the one
+   before, and takes over the reference of the caller. The new handles of
+   the job are those of the result. */
+static void late_keep(Job *job)
+{
+    late_drop();
+    entries_mark(E_NEW, E_LATE);
+    s_late = job;
+    jobs_com_result(1);
+}
+
+/* A COM_RESULT has returned the late result to the client: the handles
+   in it are handles of the session from here on. The result stays. */
+static void late_returned(void)
+{
+    entries_mark(E_LATE, E_LIVE);
+    jobs_com_result(0);
 }
 
 /*
@@ -357,6 +548,13 @@ static void com_idle(void)
         if (ended == s_seen_ended) {
             return;
         }
+        /* late_keep() keeps a result only while g_session_id is the
+           session of its job, and conn_drop() clears the id before it
+           counts the end: a result of a session that has ended is seen
+           here. */
+        if (s_late && s_late->conn_id != session) {
+            late_drop();
+        }
         for (i = 0; i < MCP9X_COM_MAX_HANDLES; i++) {
             Entry *e = &s_tab[i];
 
@@ -374,27 +572,68 @@ static void com_idle(void)
 static void run(Job *job)
 {
     /* A job that the net thread answered before it started is not run. */
-    if (jobs_start(job)) {
-        job->fn(job);
+    int ran = jobs_start(job);
+
+    s_returned = 0;
+    if (ran) {
         /* MCP9X_COM_RESULT_OVERHEAD: docs/PROTOCOL.md, "Deadlines and the
-           late result". */
-        if (job->out.failed ||
-            job->out.len + MCP9X_COM_RESULT_OVERHEAD > g_cfg.max_response) {
+           late result". The response of COM_RESULT is the one that the
+           other responses leave the room for. */
+        u32 overhead = job->cmd == MCP9X_COM_RESULT ? 0 : MCP9X_COM_RESULT_OVERHEAD;
+
+        s_job = job;
+        job->fn(job);
+        s_job = NULL;
+        if (job->out.failed || job->out.len + overhead > g_cfg.max_response) {
             job_fail(job, MCP9X_E_TOO_LARGE);
         }
-        entries_finish(job->status == MCP9X_OK);
+        if (job->status != MCP9X_OK) {
+            /* The response does not carry the objects that the job
+               made. */
+            entries_drop(E_NEW);
+        }
         /* Before the job is answered: a client that has the response to
            the release of its last object finds the file of a server that
            OLE unloaded free, and a request whose unload ends the worker
            gets no response. */
         unload_unused();
     }
-    jobs_finish(job);
+    /* The reference with which this thread reads the job after
+       jobs_finish(), and keeps it as the late result. */
+    job_hold(job);
+    if (!jobs_finish(job)) {
+        /* The response of the job answers its request. What the response
+           hands to the client is the client's from here on; the next
+           request of the session is run after this function. */
+        entries_mark(E_NEW, E_LIVE);
+        if (s_returned && job->status == MCP9X_OK) {
+            late_returned();
+        }
+        job_release(job);
+        return;
+    }
+    /* The net thread has answered the request, or its session has ended.
+       A job that ran while its session exists was answered with
+       MCP9X_E_TIMEOUT (abandon_status() in net.c), which promises its
+       response as the late result. COM_RESULT leaves none: its response
+       is the late result that exists, and the client asks again. */
+    if (ran && job->cmd != MCP9X_COM_RESULT && (u32)g_session_id == job->conn_id) {
+        late_keep(job);
+    } else {
+        entries_drop(E_NEW);
+        job_release(job);
+    }
+    if (ran) {
+        /* Only a job that ran was counted as one that occupies the
+           worker (jobs_abandon()). */
+        jobs_com_settled();
+    }
 }
 
 unsigned __stdcall com_thread(void *arg)
 {
     HANDLE event = jobs_event(WORKER_COM);
+    HRESULT filter_hr;
     MSG msg;
     u32 i;
 
@@ -410,6 +649,13 @@ unsigned __stdcall com_thread(void *arg)
         InterlockedExchange((LONG *)&s_start, START_ABSENT);
         CoUninitialize();
         return 0;
+    }
+    filter_hr = CoRegisterMessageFilter(&s_filter, NULL);
+    if (FAILED(filter_hr)) {
+        /* Without the filter a call that a server rejects ends with
+           RPC_E_CALL_REJECTED at once (M4). */
+        log_text_x("com: no message filter, CoRegisterMessageFilter failed with 0x",
+                   (u32)filter_hr);
     }
     SetEvent(s_started);
 
@@ -440,6 +686,10 @@ unsigned __stdcall com_thread(void *arg)
         if (s_tab[i].state != E_FREE) {
             release(entry_take(&s_tab[i]));
         }
+    }
+    late_drop();
+    if (SUCCEEDED(filter_hr)) {
+        CoRegisterMessageFilter(NULL, NULL);
     }
     CoUninitialize();
     SetEvent(s_stopped);
@@ -876,4 +1126,40 @@ void com_invoke(Job *job)
     for (i = 0; i < made; i++) {
         cv_arg_free(&args[nargs - 1 - i]);
     }
+}
+
+/* ---- COM_RESULT ----------------------------------------------------- */
+
+void com_result(Job *job)
+{
+    Reader r;
+    u32 req_id;
+
+    rd_init(&r, job->in, job->in_len);
+    req_id = rd_u32(&r);
+    if (r.failed || r.left != 0) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    /* com_idle() drops the result of a session that has ended; a request
+       of the next session that runs before it must not see that
+       result. */
+    if (!s_late || s_late->conn_id != job->conn_id) {
+        buf_u8(&job->out, MCP9X_COM_RES_NONE);
+        return;
+    }
+    if (req_id != 0 && req_id != s_late->req_id) {
+        buf_u8(&job->out, MCP9X_COM_RES_OTHER);
+        buf_u32(&job->out, s_late->req_id);
+        buf_u16(&job->out, s_late->cmd);
+        return;
+    }
+    buf_u8(&job->out, MCP9X_COM_RES_THIS);
+    buf_u32(&job->out, s_late->req_id);
+    buf_u16(&job->out, s_late->cmd);
+    buf_u16(&job->out, s_late->status);
+    buf_bytes(&job->out, s_late->out.data, s_late->out.len);
+    /* The handles of the result become handles of the session when this
+       response is the answer to its request (run()). */
+    s_returned = 1;
 }

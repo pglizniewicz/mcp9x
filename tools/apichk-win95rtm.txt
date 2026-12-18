@@ -182,6 +182,7 @@ ole32!CLSIDFromString OK
 ole32!CoCreateInstance OK
 ole32!CoFreeUnusedLibraries OK
 ole32!CoInitialize OK
+ole32!CoRegisterMessageFilter OK
 ole32!CoUninitialize OK
 oleaut32!GetActiveObject OK
 oleaut32!SysAllocStringLen OK

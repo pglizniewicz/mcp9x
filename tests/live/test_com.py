@@ -5,8 +5,8 @@ They need the two test servers that the fixture `com_servers` registers:
 MCP9X.ModalSrv (MODALSRV.EXE, a local server that ends with its last
 object) and MCP9X.TestSrv (TESTSRV.DLL, an in-process server).
 
-No test here lets a deadline pass or stalls the ui. The statuses of a COM
-request at its deadline are tested with the late result.
+The tests of the deadlines and of the late result use HANG16.EXE as
+well, a 16-bit program that holds Win16Mutex for a time.
 
 The members of the test object are described at the top of
 src/fixtures/testobj.c.
@@ -21,8 +21,15 @@ from typing import TYPE_CHECKING
 
 import pytest
 from conftest import LinkClosed
-from mcp9x_bridge import commsg, fsmsg, procmsg, proto, regmsg, sysmsg
+from mcp9x_bridge import commsg, fsmsg, procmsg, proto, regmsg, sysmsg, uimsg
 from mcp9x_bridge.text import codec_for_codepage
+from test_jobs import (
+    FRAMES_PER_PASS,
+    PING_GAP_S,
+    frames_within,
+    responses,
+    send_together,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -37,7 +44,11 @@ INPROC_CLSID = "{C62DC525-ECFC-4EBB-86B5-8D6F8E9D09FD}"
 
 MK_E_UNAVAILABLE = 0x800401E3
 E_INVALIDARG = 0x80070057
+RPC_E_CALL_REJECTED = 0x80010001
 RPC_E_SERVERFAULT = 0x80010105
+# The HRESULTs of RPC_S_CALL_FAILED and RPC_S_SERVER_UNAVAILABLE.
+RPC_S_CALL_FAILED = 0x800706BE
+RPC_S_SERVER_UNAVAILABLE = 0x800706BA
 DISP_E_MEMBERNOTFOUND = 0x80020003
 DISP_E_PARAMNOTFOUND = 0x80020004
 DISP_E_TYPEMISMATCH = 0x80020005
@@ -149,12 +160,26 @@ def worker_restarts(link: Link) -> tuple[int, int]:
 def com(com_servers: ComServers, open_link: OpenLink, secret: bytes) -> Iterator[Link]:
     """A session for COM commands, with the test servers registered.
 
+    The session before this one ended a few milliseconds ago, and the com
+    worker is occupied from the end of a session until its thread has
+    looked at the objects of that session: a COM request sent at once can
+    be answered with E_BUSY (docs/TESTING.md, "The deadlines of COM
+    requests and the late result"). The fixture waits until SYS_HEALTH
+    reports the worker as free. No session ends after the login, so the
+    worker stays free until the test occupies it.
+
     After the test no MODALSRV.EXE may run: a server that a test left
     behind would serve the objects of the next test (docs/TESTING.md, M6).
     """
     link = open_link()
     link.timeout = ANSWER_S
     link.login(secret)
+    deadline = time.monotonic() + 15.0
+    while health_flags(link) & proto.HEALTH_COM_BUSY:
+        assert time.monotonic() < deadline, (
+            "the com worker is occupied 15 s after the session before ended"
+        )
+        time.sleep(0.02)
     yield link
     gone = False
     # A session that still holds an object of the server: ending the
@@ -1273,6 +1298,909 @@ def test_a_session_holds_at_most_1024_objects(com: Link) -> None:
     children.append(object_handle(call(com, parent, "Child")))
     assert invoke(com, parent, "Child").status == proto.E_TOO_LARGE
     # The end of the session releases the 1024 objects.
+
+
+# ---- deadlines and the late result ----------------------------------------
+#
+# docs/PROTOCOL.md, COM, "Deadlines and the late result" and "What a call
+# can wait for". A call that is to outlast its deadline takes 1 s or more
+# and has a deadline of 200 ms: the net thread looks at the deadlines at
+# least every 200 ms, so the request is answered while the call runs.
+
+COM_BITS = proto.HEALTH_COM_BUSY | proto.HEALTH_COM_RESULT
+NO_RESULT = commsg.LateResult(proto.COM_RES_NONE)
+SHORT_MS = 200
+
+WM_COMMAND = 0x0111
+IDOK = 1
+IDCANCEL = 2
+# The message box of ShowModal (src/fixtures/testobj.c).
+BOX_CLASS = "#32770"
+BOX_CAPTION = "MODALSRV"
+
+
+def com_bits(link: Link) -> int:
+    """HEALTH_COM_BUSY and HEALTH_COM_RESULT of SYS_HEALTH."""
+    return health_flags(link) & COM_BITS
+
+
+def need_debug(link: Link) -> None:
+    assert link.hello is not None
+    if not link.hello.caps & proto.CAP_DEBUG:
+        pytest.skip("the daemon is not a debug build (no CAP_DEBUG)")
+
+
+def need_windows_9x(link: Link, what: str) -> None:
+    if not on_windows_9x(link):
+        pytest.skip(f"{what} (the daemon does not run on Windows 9x)")
+
+
+def invoke_request(
+    handle: int, member: str | int, *args: Value, flags: int = proto.COM_METHOD
+) -> bytes:
+    return commsg.pack_invoke(handle, flags, member, args)
+
+
+def start(
+    link: Link, handle: int, member: str | int, *args: Value, timeout_ms: int
+) -> int:
+    """Sends a COM_INVOKE and does not wait for its answer; returns the id."""
+    return link.send_request(
+        proto.COM_INVOKE, invoke_request(handle, member, *args), timeout_ms
+    )
+
+
+def expect_timeout(link: Link, req_id: int) -> Frame:
+    """The next response: E_TIMEOUT for the request, whose call goes on."""
+    answer = link.recv_response(req_id)
+    assert answer.status == proto.E_TIMEOUT, answer.describe()
+    assert answer.payload == b""
+    return answer
+
+
+def late_result(link: Link, req_id: int = 0) -> commsg.LateResult:
+    """COM_RESULT while the com worker is free."""
+    answer = link.call(proto.COM_RESULT, commsg.pack_result(req_id), ANSWER_MS)
+    assert answer.status == proto.OK, answer.describe()
+    return commsg.parse_result(answer.payload)
+
+
+def wait_for_return(link: Link, seconds: float = ANSWER_S) -> None:
+    """Waits until the call of a request that got E_TIMEOUT has returned.
+
+    Until then every report of SYS_HEALTH has HEALTH_COM_BUSY, and the
+    first report without it has HEALTH_COM_RESULT: no report says that
+    the worker is free before the late result is there.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        bits = com_bits(link)
+        if not bits & proto.HEALTH_COM_BUSY:
+            assert bits == proto.HEALTH_COM_RESULT, "the call left no late result"
+            return
+        assert time.monotonic() < deadline, f"the call runs after {seconds:g} s"
+        time.sleep(0.05)
+
+
+def collect(
+    link: Link, req_id: int, cmd_id: int = proto.COM_INVOKE
+) -> commsg.LateResult:
+    """The late result of a request that got E_TIMEOUT, read for the first time."""
+    wait_for_return(link)
+    result = late_result(link, req_id)
+    assert (result.state, result.req_id, result.cmd) == (
+        proto.COM_RES_THIS,
+        req_id,
+        cmd_id,
+    ), result
+    # A COM_RESULT has returned the result.
+    assert com_bits(link) == 0
+    return result
+
+
+def result_value(result: commsg.LateResult) -> Value:
+    """The value of the member in the late result of a COM_INVOKE that worked."""
+    assert result.status == proto.OK, result
+    return commsg.parse_invoke(result.payload)[1]
+
+
+def boxes(link: Link) -> list[int]:
+    """The windows of the message boxes of ShowModal that are open."""
+    payload = uimsg.pack_window_tree(
+        0, 0, 0, 500, 200, 300, BOX_CLASS, BOX_CAPTION, codec_of(link)
+    )
+    answer = link.call(proto.UI_WINDOW_TREE, payload, ANSWER_MS)
+    assert answer.status == proto.OK, answer.describe()
+    nodes, _ = uimsg.parse_window_tree(answer.payload, codec_of(link))
+    return [int(str(node["hwnd"])) for node in nodes if node["text"] == BOX_CAPTION]
+
+
+def wait_for_box(link: Link, seconds: float = 15.0) -> int:
+    deadline = time.monotonic() + seconds
+    while True:
+        found = boxes(link)
+        if found:
+            assert len(found) == 1, f"{len(found)} message boxes of ShowModal"
+            return found[0]
+        assert time.monotonic() < deadline, f"no message box after {seconds:g} s"
+        time.sleep(0.2)
+
+
+def press(link: Link, box: int, button: int) -> None:
+    """Posts to the box the WM_COMMAND of one of its buttons."""
+    payload = uimsg.pack_window_tree(box, 0, 0, 100, 100, 300, "", "", codec_of(link))
+    answer = link.call(proto.UI_WINDOW_TREE, payload, ANSWER_MS)
+    assert answer.status == proto.OK, answer.describe()
+    nodes, _ = uimsg.parse_window_tree(answer.payload, codec_of(link))
+    (control,) = [int(str(node["hwnd"])) for node in nodes if node["id"] == button]
+    entry = uimsg.msg_post(box, WM_COMMAND, button, control)
+    answer = link.call(proto.UI_MESSAGES, uimsg.pack_messages([entry], 1000), ANSWER_MS)
+    assert answer.status == proto.OK, answer.describe()
+    assert uimsg.parse_messages(answer.payload)[1] == proto.OK
+
+
+def cancel_boxes(link: Link) -> None:
+    """After a failure: no box may stay open, with a call that waits for it."""
+    with contextlib.suppress(OSError, AssertionError):
+        for box in boxes(link):
+            press(link, box, IDCANCEL)
+
+
+def test_a_session_starts_without_a_late_result(com: Link) -> None:
+    assert late_result(com) == NO_RESULT
+    assert late_result(com, 1) == NO_RESULT
+    assert com_bits(com) == 0
+    # A request that is answered in time leaves none.
+    released(com, create(com, INPROC))
+    assert late_result(com) == NO_RESULT
+    assert com_bits(com) == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"", b"\x00", b"\x00" * 3, b"\x00" * 5],
+    ids=["empty", "1-byte", "3-bytes", "5-bytes"],
+)
+def test_a_result_request_that_is_not_valid(com: Link, payload: bytes) -> None:
+    answer = com.call(proto.COM_RESULT, payload, ANSWER_MS)
+    assert answer.status == proto.E_BAD_ARGS, answer.describe()
+    assert answer.payload == b""
+
+
+@SERVERS
+def test_a_call_that_waits_for_a_dialog_outlasts_its_deadline(
+    com: Link, server: str
+) -> None:
+    handle = create(com, server)
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    target = start(com, handle, "ShowModal", commsg.bstr("close me"), timeout_ms=1500)
+    try:
+        answer = expect_timeout(com, target)
+        assert not answer.ui_stalled
+        # The call goes on, and until it returns no COM command is run,
+        # COM_RESULT included.
+        assert com_bits(com) == proto.HEALTH_COM_BUSY
+        refused = [
+            (proto.COM_INVOKE, invoke_request(handle, "Counter")),
+            (proto.COM_RELEASE, U32.pack(handle)),
+            (proto.COM_CREATE, create_request(INPROC)),
+            (proto.COM_GET_ACTIVE, class_field(LOCAL)),
+            (proto.COM_RESULT, commsg.pack_result(target)),
+            (proto.COM_RESULT, commsg.pack_result(0)),
+        ]
+        for cmd_id, payload in refused:
+            answer = com.call(cmd_id, payload, ANSWER_MS)
+            assert answer.status == proto.E_BUSY, answer.describe()
+            assert answer.payload == b""
+        # The UI commands are served meanwhile: they find the box of the
+        # server and close it.
+        box = wait_for_box(com)
+        assert com_bits(com) == proto.HEALTH_COM_BUSY
+        press(com, box, IDOK)
+    except BaseException:
+        cancel_boxes(com)
+        raise
+    result = collect(com, target)
+    assert result_value(result) == commsg.i4(IDOK)
+    # The refused requests were not run: the counter has not moved, and
+    # the handle is still one.
+    assert call(com, handle, "Counter") == commsg.i4(2)
+    # COM_RESULT does not remove the result, and a request that is
+    # answered in time does not either.
+    assert late_result(com, target) == result
+    assert late_result(com) == result
+    assert late_result(com, target + 1000) == commsg.LateResult(
+        proto.COM_RES_OTHER, target, proto.COM_INVOKE
+    )
+    released(com, handle)
+    assert late_result(com) == result
+    assert com_bits(com) == 0
+
+
+EDGE_MS = 300
+# Added to the time of the call; the deadline stays EDGE_MS.
+EDGE_OFFSETS_MS = (0, 0, -20, 0, 20, 0, -50, 50)
+EDGE_ROUNDS = 2
+
+
+@SERVERS
+def test_a_call_that_ends_at_its_deadline_gives_its_object_once(
+    com: Link, server: str
+) -> None:
+    """Child(ms) with a deadline of about ms, as in test_jobs.py.
+
+    Each request is answered once: with the object, or with E_TIMEOUT,
+    and then the late result has the object. Either way the session gets
+    one handle, and that handle is the new object.
+    """
+    parent = create(com, server)
+    tally: dict[int, list[int]] = {offset: [0, 0] for offset in EDGE_OFFSETS_MS}
+    number = 0
+    for _ in range(EDGE_ROUNDS):
+        for offset in EDGE_OFFSETS_MS:
+            number += 1
+            target = start(
+                com, parent, "Child", commsg.i4(EDGE_MS + offset), timeout_ms=EDGE_MS
+            )
+            sent = [target]
+            frames: list[Frame] = []
+            end = time.monotonic() + ANSWER_S
+            while not any(frame.req_id == target for frame in frames):
+                assert time.monotonic() < end, f"request {number} got no answer"
+                sent.append(com.send_request(proto.SYS_PING))
+                frames += frames_within(com, PING_GAP_S)
+            # A second answer to the request would come before the answer
+            # to this ping.
+            last = com.send_request(proto.SYS_PING)
+            sent.append(last)
+            while not any(frame.req_id == last for frame in frames):
+                frames.append(com.recv_frame())
+            assert sorted(frame.req_id for frame in frames) == sorted(sent), (
+                f"request {number}: not one answer for each request"
+            )
+            (answer,) = [frame for frame in frames if frame.req_id == target]
+            assert answer.cmd_id == proto.COM_INVOKE, answer.describe()
+            if answer.status == proto.OK:
+                value = commsg.parse_invoke(answer.payload)[1]
+                tally[offset][0] += 1
+                # The response was the answer: the request has no late
+                # result, and the worker is free.
+                assert com_bits(com) == 0, f"request {number}"
+                assert late_result(com, target).state != proto.COM_RES_THIS
+            else:
+                assert answer.status == proto.E_TIMEOUT, answer.describe()
+                assert answer.payload == b""
+                tally[offset][1] += 1
+                value = result_value(collect(com, target))
+            child = object_handle(value)
+            assert call(com, child, "Counter") == commsg.i4(1), f"request {number}"
+            released(com, child)
+    released(com, parent)
+    assert frames_within(com, 0.3) == []
+    # Shown with `pytest -rP`: how many requests ended each way.
+    for offset in sorted(tally):
+        done, timed_out = tally[offset]
+        print(f"call of {EDGE_MS + offset} ms: OK {done}, E_TIMEOUT {timed_out}")
+
+
+def test_a_call_that_returned_before_the_deadline_check_leaves_no_late_result(
+    com: Link,
+) -> None:
+    """The two passes of the net loop are those of
+    test_a_worker_that_returned_before_the_deadline_check_answers_the_request
+    in test_jobs.py: the deadline of the request passes at 300 ms, its
+    call returns at 700 ms, and the net thread looks at the deadline at
+    1000 ms. The response of the call is the answer, with its object.
+    """
+    need_debug(com)
+    parent = create(com, INPROC)
+    hold = U32.pack(500)
+    for _ in range(3):
+        batch = [
+            (proto.SYS_HEALTH, b"", 0),
+            (proto.COM_INVOKE, invoke_request(parent, "Child", commsg.i4(700)), 300),
+            (proto.DBG_NET_HOLD, hold, 0),
+        ]
+        batch += [(proto.SYS_PING, b"", 0)] * (FRAMES_PER_PASS - len(batch))
+        batch += [(proto.DBG_NET_HOLD, hold, 0), (proto.SYS_HEALTH, b"", 0)]
+        ids = send_together(com, batch)
+        frames = responses(com, len(ids))
+        answers = {frame.req_id: frame for frame in frames}
+        assert len(answers) == len(ids), "one request answered twice"
+        target = ids[1]
+        (first_pass,) = U32.unpack(answers[ids[2]].payload)
+        (second_pass,) = U32.unpack(answers[ids[-2]].payload)
+        if (second_pass - first_pass) & 0xFFFFFFFF == 1:
+            break
+        # The frames did not arrive together. Whichever answer the request
+        # got, its object is released before the next attempt.
+        if answers[target].status == proto.E_TIMEOUT:
+            value = result_value(collect(com, target))
+        else:
+            assert answers[target].status == proto.OK, answers[target].describe()
+            value = commsg.parse_invoke(answers[target].payload)[1]
+        released(com, object_handle(value))
+    else:
+        pytest.fail(
+            "the two holds did not run in two passes that follow each other "
+            f"(passes {first_pass} and {second_pass} at the last attempt)"
+        )
+
+    assert frames[-1].req_id == target, "the request was answered before the hold ended"
+    answer = answers[target]
+    assert answer.status == proto.OK, answer.describe()
+    child = object_handle(commsg.parse_invoke(answer.payload)[1])
+    assert com_bits(com) == 0
+    assert late_result(com, target).state != proto.COM_RES_THIS
+    assert call(com, child, "Counter") == commsg.i4(1)
+    released(com, child)
+    released(com, parent)
+
+
+@SERVERS
+def test_a_cancel_tells_a_call_in_progress_from_a_request_that_waits(
+    com: Link, server: str
+) -> None:
+    handle = create(com, server)
+    running = start(com, handle, "Sleep", commsg.i4(3000), timeout_ms=ANSWER_MS)
+    waiting = start(com, handle, "Counter", timeout_ms=ANSWER_MS)
+    # The com thread has taken the first request by then.
+    time.sleep(0.5)
+
+    # The request that waits is not run: E_CANCELLED.
+    cancel = com.send_request(proto.SYS_CANCEL, U32.pack(waiting))
+    answer, found = responses(com, 2)
+    assert (answer.req_id, answer.cmd_id) == (waiting, proto.COM_INVOKE)
+    assert (answer.status, answer.payload) == (proto.E_CANCELLED, b"")
+    assert (found.req_id, found.status) == (cancel, proto.OK)
+    assert found.payload == U32.pack(1)
+
+    # The call in progress goes on: E_TIMEOUT, and its result is kept.
+    cancel = com.send_request(proto.SYS_CANCEL, U32.pack(running))
+    answer, found = responses(com, 2)
+    assert (answer.req_id, answer.cmd_id) == (running, proto.COM_INVOKE)
+    assert (answer.status, answer.payload) == (proto.E_TIMEOUT, b"")
+    assert (found.req_id, found.status) == (cancel, proto.OK)
+    assert found.payload == U32.pack(1)
+    assert com_bits(com) == proto.HEALTH_COM_BUSY
+    assert result_value(collect(com, running)) == commsg.empty()
+
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+@SERVERS
+def test_a_request_that_waits_until_its_deadline_is_not_run(
+    com: Link, server: str
+) -> None:
+    handle = create(com, server)
+    first = start(com, handle, "Sleep", commsg.i4(1500), timeout_ms=ANSWER_MS)
+    second = start(com, handle, "Counter", timeout_ms=300)
+    answer = com.recv_response(second)
+    assert answer.status == proto.E_BUSY, answer.describe()
+    assert answer.payload == b""
+    # No call was left running: the worker is not reported as occupied,
+    # and the next request waits for its turn like the second one did.
+    assert com_bits(com) == 0
+    third = start(com, handle, "Counter", timeout_ms=ANSWER_MS)
+    done, counted = responses(com, 2)
+    assert (done.req_id, done.status) == (first, proto.OK), done.describe()
+    assert commsg.parse_invoke(done.payload)[1] == commsg.empty()
+    assert (counted.req_id, counted.status) == (third, proto.OK), counted.describe()
+    # The second request was never run.
+    assert commsg.parse_invoke(counted.payload)[1] == commsg.i4(1)
+    assert late_result(com) == NO_RESULT
+    assert com_bits(com) == 0
+    released(com, handle)
+
+
+def test_the_statuses_of_com_requests_during_a_ui_stall(com: Link) -> None:
+    """Times in ms after DBG_PULSE_HOLD: the stall begins at about 1000 and
+    ends at about 5000; the deadlines are at 2000 and 2300; the call of the
+    first request returns at 3000.
+    """
+    need_debug(com)
+    handle = create(com, INPROC)
+    assert com.call(proto.DBG_PULSE_HOLD, U32.pack(5000)).status == proto.OK
+    running = start(com, handle, "Sleep", commsg.i4(3000), timeout_ms=2000)
+    waiting = start(com, handle, "Counter", timeout_ms=2300)
+
+    # A call in progress: E_TIMEOUT in a stall too.
+    answer = expect_timeout(com, running)
+    assert answer.ui_stalled
+    # A request that had not started: E_UI_STALLED, and it is never run.
+    answer = com.recv_response(waiting)
+    assert answer.status == proto.E_UI_STALLED, answer.describe()
+    assert answer.payload == b""
+    assert answer.ui_stalled
+    # A new COM command, while the call runs.
+    for cmd_id, payload in (
+        (proto.COM_INVOKE, invoke_request(handle, "Counter")),
+        (proto.COM_RESULT, commsg.pack_result(running)),
+    ):
+        answer = com.call(cmd_id, payload, ANSWER_MS)
+        assert answer.status == proto.E_UI_STALLED, answer.describe()
+        assert answer.payload == b""
+    # The call returns inside the stall. Its result is kept, and
+    # COM_RESULT is refused as long as the stall lasts.
+    deadline = time.monotonic() + ANSWER_S
+    while com_bits(com) != proto.HEALTH_COM_RESULT:
+        assert time.monotonic() < deadline, "the call did not return"
+        time.sleep(0.05)
+    answer = com.call(proto.COM_RESULT, commsg.pack_result(running), ANSWER_MS)
+    assert answer.status == proto.E_UI_STALLED, answer.describe()
+    assert answer.ui_stalled
+    assert com_bits(com) == proto.HEALTH_COM_RESULT
+
+    assert com.wait_until_idle(15.0), "the stall of DBG_PULSE_HOLD did not end"
+    assert result_value(collect(com, running)) == commsg.empty()
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+@SERVERS
+def test_the_object_of_a_late_result(com: Link, server: str) -> None:
+    parent = create(com, server)
+    target = start(com, parent, "Child", commsg.i4(1000), timeout_ms=SHORT_MS)
+    expect_timeout(com, target)
+    result = collect(com, target)
+    child = object_handle(result_value(result))
+    assert call(com, child, "Counter") == commsg.i4(1)
+    # A second COM_RESULT returns the same handle and makes no object.
+    assert late_result(com, target) == result
+    released(com, parent)
+    if server == LOCAL:
+        # The child is the last object of the server.
+        assert len(server_pids(com)) == 1
+    assert call(com, child, "Counter") == commsg.i4(2)
+    released(com, child)
+    if server == LOCAL:
+        assert wait_for_no_server(com), "the server has an object left"
+    # The result stays as it was; its handle is none any more.
+    assert late_result(com, target) == result
+    assert release(com, child).status == proto.E_BAD_ARGS
+
+
+# The layout of a handle (src/daemon/com.c): the entry of the table in
+# the low 10 bits, and above it the generation of the entry, which the
+# end of an object raises by 1, from the highest value to 1.
+HANDLE_INDEX_BITS = 10
+HANDLE_GENERATIONS = (1 << (32 - HANDLE_INDEX_BITS)) - 1
+
+
+def test_the_object_of_a_late_result_is_no_handle_before_com_result(
+    com: Link,
+) -> None:
+    """With one free entry in the table the test knows the handle that
+    the next object gets, and sends it before a COM_RESULT has returned
+    it."""
+    parent = create(com, INPROC)
+    children = [
+        object_handle(call(com, parent, "Child"))
+        for _ in range(proto.COM_MAX_HANDLES - 1)
+    ]
+    freed = children.pop()
+    released(com, freed)
+    index = freed & ((1 << HANDLE_INDEX_BITS) - 1)
+    generation = freed >> HANDLE_INDEX_BITS
+    generation = 1 if generation == HANDLE_GENERATIONS else generation + 1
+    expected = (generation << HANDLE_INDEX_BITS) | index
+
+    target = start(com, parent, "Child", commsg.i4(1000), timeout_ms=SHORT_MS)
+    expect_timeout(com, target)
+    wait_for_return(com)
+    # The object exists and has its entry, and the session cannot name it.
+    assert invoke(com, expected, "Counter").status == proto.E_BAD_ARGS
+    assert release(com, expected).status == proto.E_BAD_ARGS
+    assert invoke(com, parent, "Child").status == proto.E_TOO_LARGE
+    assert com_bits(com) == proto.HEALTH_COM_RESULT
+
+    child = object_handle(result_value(collect(com, target)))
+    assert child == expected
+    # The refused requests did not reach the object.
+    assert call(com, child, "Counter") == commsg.i4(1)
+    released(com, child)
+    assert release(com, child).status == proto.E_BAD_ARGS
+    # The end of the session releases the other 1023 objects.
+
+
+def test_a_late_result_that_is_replaced_unread_releases_its_object(
+    com: Link,
+) -> None:
+    parent = create(com, LOCAL)
+    first = start(com, parent, "Child", commsg.i4(1000), timeout_ms=SHORT_MS)
+    expect_timeout(com, first)
+    wait_for_return(com)
+    # No COM_RESULT asks for the object, and the next request times out
+    # too. While its call runs, the first result is still there.
+    second = start(com, parent, "Sleep", commsg.i4(1000), timeout_ms=SHORT_MS)
+    expect_timeout(com, second)
+    assert com_bits(com) == COM_BITS
+    assert result_value(collect(com, second)) == commsg.empty()
+    assert late_result(com, first) == commsg.LateResult(
+        proto.COM_RES_OTHER, second, proto.COM_INVOKE
+    )
+    # The object of the first result was released with the result: the
+    # parent is the last object of the server.
+    released(com, parent)
+    assert wait_for_no_server(com), "the object of the replaced result is held"
+
+
+def test_a_late_result_ends_with_its_session(
+    com: Link, open_link: OpenLink, secret: bytes
+) -> None:
+    parent = create(com, LOCAL)
+    target = start(com, parent, "Child", commsg.i4(1000), timeout_ms=SHORT_MS)
+    expect_timeout(com, target)
+    wait_for_return(com)
+
+    # The login of a second connection ends the session.
+    second = open_link()
+    second.timeout = ANSWER_S
+    second.login(secret)
+    com.read_until_closed(10.0)
+    answer = not_busy(second, proto.COM_RESULT, commsg.pack_result(target))
+    assert answer.status == proto.OK, answer.describe()
+    assert commsg.parse_result(answer.payload) == NO_RESULT
+    assert late_result(second) == NO_RESULT
+    assert com_bits(second) == 0
+    # The parent and the object that nobody had seen are released.
+    assert wait_for_no_server(second), "an object of the ended session is held"
+
+
+def test_a_session_that_ends_during_a_call_leaves_no_late_result(
+    com: Link, open_link: OpenLink, secret: bytes
+) -> None:
+    handle = create(com, LOCAL)
+    start(com, handle, "Child", commsg.i4(3000), timeout_ms=ANSWER_MS)
+    # The com thread has taken the request by then.
+    time.sleep(0.5)
+    second = open_link()
+    second.timeout = ANSWER_S
+    second.login(secret)
+    com.read_until_closed(10.0)
+
+    # The call goes on, and the worker is occupied until it has returned
+    # and the objects of the ended session are released.
+    assert com_bits(second) == proto.HEALTH_COM_BUSY
+    answer = second.call(proto.COM_RESULT, commsg.pack_result(0), ANSWER_MS)
+    assert answer.status == proto.E_BUSY, answer.describe()
+    answer = not_busy(second, proto.COM_RESULT, commsg.pack_result(0))
+    assert answer.status == proto.OK, answer.describe()
+    assert commsg.parse_result(answer.payload) == NO_RESULT
+    assert com_bits(second) == 0
+    # The object that the call returned was released as well.
+    assert wait_for_no_server(second), "an object of the ended session is held"
+    released(second, create(second, INPROC))
+
+
+def test_a_release_that_outlasts_its_deadline(com: Link) -> None:
+    parent = create(com, INPROC)
+    child = object_handle(call(com, parent, "Child"))
+    # The object sleeps in its last Release.
+    assert call(com, child, "Linger", commsg.i4(1000)) == commsg.empty()
+    target = com.send_request(proto.COM_RELEASE, U32.pack(child), SHORT_MS)
+    expect_timeout(com, target)
+    result = collect(com, target, proto.COM_RELEASE)
+    assert (result.status, result.payload) == (proto.OK, b"")
+    # The command took the handle when it started.
+    assert release(com, child).status == proto.E_BAD_ARGS
+    released(com, parent)
+
+
+def test_a_creation_that_outlasts_its_deadline(com: Link) -> None:
+    # The first object of the local server needs the start of a process.
+    # Without other frames the net thread looks at the deadlines every
+    # 200 ms, and with a deadline of 100 ms the server had started by
+    # then on both guests of the minimal test set. The pings make the
+    # thread look every few milliseconds, as in test_jobs.py.
+    for _ in range(5):
+        target = com.send_request(proto.COM_CREATE, create_request(LOCAL), 50)
+        pings = []
+        frames: list[Frame] = []
+        end = time.monotonic() + ANSWER_S
+        while not any(frame.req_id == target for frame in frames):
+            assert time.monotonic() < end, "the request got no answer"
+            pings.append(com.send_request(proto.SYS_PING))
+            frames += frames_within(com, PING_GAP_S)
+        last = com.send_request(proto.SYS_PING)
+        while not any(frame.req_id == last for frame in frames):
+            frames.append(com.recv_frame())
+        assert sorted(frame.req_id for frame in frames) == sorted(
+            [target, *pings, last]
+        )
+        (answer,) = [frame for frame in frames if frame.req_id == target]
+        assert answer.cmd_id == proto.COM_CREATE, answer.describe()
+        if answer.status != proto.E_BUSY:
+            break
+        # The com thread had not taken the request within 50 ms. Such a
+        # request is never run, and the client sends it again.
+        print("not started within the deadline: sent again")
+        assert answer.payload == b""
+        assert not server_pids(com)
+    # Which of the two it was is shown with `pytest -rP`.
+    if answer.status == proto.E_TIMEOUT:
+        print("answered at the deadline: the handle is in the late result")
+        assert answer.payload == b""
+        result = collect(com, target, proto.COM_CREATE)
+        assert result.status == proto.OK, result
+        payload = result.payload
+    else:
+        print("the server started within the deadline: no late result")
+        assert answer.status == proto.OK, answer.describe()
+        payload = answer.payload
+    (handle,) = U32.unpack(payload)
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+    assert wait_for_no_server(com), "the server has an object left"
+
+
+# ---- what a call can wait for ---------------------------------------------
+
+NO_FILTER = "Wine does not ask the message filter of the server"
+
+
+def test_a_rejected_call_is_made_again_until_the_server_takes_it(com: Link) -> None:
+    need_windows_9x(com, NO_FILTER)
+    handle = create(com, LOCAL)
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    before = guest_tick(com)
+    assert call(com, handle, "Reject", commsg.i4(1500)) == commsg.empty()
+    # The deadline of this request is far: the daemon has OLE repeat the
+    # call until the server takes it.
+    assert call(com, handle, "Counter") == commsg.i4(2)
+    assert (guest_tick(com) - before) & 0xFFFFFFFF >= 1400
+    assert late_result(com) == NO_RESULT
+    released(com, handle)
+
+
+def test_a_call_that_is_rejected_until_its_deadline_ends_as_rejected(
+    com: Link,
+) -> None:
+    need_windows_9x(com, NO_FILTER)
+    handle = create(com, LOCAL)
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    assert call(com, handle, "Reject", commsg.i4(4000)) == commsg.empty()
+    before = guest_tick(com)
+    target = start(com, handle, "Counter", timeout_ms=1500)
+    answer = com.recv_response(target)
+    took = (guest_tick(com) - before) & 0xFFFFFFFF
+    # The last call that the daemon asks for comes at most 0.1 s before
+    # the deadline, and its rejection up to 0.14 s later (M4): the
+    # response of the worker comes shortly before the deadline or after
+    # it, and after it it is the late result.
+    if answer.status == proto.E_TIMEOUT:
+        assert answer.payload == b""
+        result = collect(com, target)
+        status, payload = result.status, result.payload
+        print("the rejection came after the deadline: late result")
+    else:
+        status, payload = answer.status, answer.payload
+        print("the rejection came before the deadline")
+    assert 1200 <= took < 2500, f"answered after {took} ms"
+    assert status == proto.E_HRESULT
+    failure = commsg.parse_failure(payload)
+    # The first call of the request asks the object for the id of the name.
+    assert (failure.hresult, failure.step) == (RPC_E_CALL_REJECTED, proto.COM_STEP_NAME)
+    # No call of the request reached the object. This call is repeated
+    # until the server takes calls again.
+    assert call(com, handle, "Counter") == commsg.i4(2)
+    released(com, handle)
+
+
+def test_a_cancel_ends_the_repeating_of_a_rejected_call(com: Link) -> None:
+    need_windows_9x(com, NO_FILTER)
+    handle = create(com, LOCAL)
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    assert call(com, handle, "Reject", commsg.i4(6000)) == commsg.empty()
+    before = guest_tick(com)
+    target = start(com, handle, "Counter", timeout_ms=ANSWER_MS)
+    # The daemon has OLE repeat the call by then.
+    time.sleep(0.7)
+    cancel = com.send_request(proto.SYS_CANCEL, U32.pack(target))
+    answer, found = responses(com, 2)
+    assert (answer.req_id, answer.cmd_id) == (target, proto.COM_INVOKE)
+    assert (answer.status, answer.payload) == (proto.E_TIMEOUT, b"")
+    assert (found.req_id, found.status) == (cancel, proto.OK)
+    assert found.payload == U32.pack(1)
+    # Nobody waits for the call any more. The daemon asks for no further
+    # call, and the worker is free long before the server takes calls
+    # again and before the deadline of the request.
+    result = collect(com, target)
+    took = (guest_tick(com) - before) & 0xFFFFFFFF
+    assert took < 3000, f"the worker was free after {took} ms"
+    assert result.status == proto.E_HRESULT, result
+    failure = commsg.parse_failure(result.payload)
+    assert (failure.hresult, failure.step) == (RPC_E_CALL_REJECTED, proto.COM_STEP_NAME)
+    # No call of the request reached the object.
+    assert call(com, handle, "Counter") == commsg.i4(2)
+    released(com, handle)
+
+
+def test_the_end_of_a_session_ends_the_repeating_of_a_rejected_call(
+    com: Link, open_link: OpenLink, secret: bytes
+) -> None:
+    need_windows_9x(com, NO_FILTER)
+    handle = create(com, LOCAL)
+    assert call(com, handle, "Reject", commsg.i4(8000)) == commsg.empty()
+    before = guest_tick(com)
+    start(com, handle, "Counter", timeout_ms=ANSWER_MS)
+    # The daemon has OLE repeat the call by then.
+    time.sleep(0.7)
+    # The login of a second connection ends the session.
+    second = open_link()
+    second.timeout = ANSWER_S
+    second.login(secret)
+    com.read_until_closed(10.0)
+    # The call ends, and the worker releases the object of the ended
+    # session, long before the server takes calls again and before the
+    # deadline of the request.
+    end = time.monotonic() + ANSWER_S
+    while com_bits(second) & proto.HEALTH_COM_BUSY:
+        assert time.monotonic() < end, "the com worker is occupied"
+        time.sleep(0.05)
+    took = (guest_tick(second) - before) & 0xFFFFFFFF
+    assert took < 4000, f"the worker was free after {took} ms"
+    assert late_result(second) == NO_RESULT
+    assert wait_for_no_server(second), "the object of the ended session is held"
+    assert (guest_tick(second) - before) & 0xFFFFFFFF < 6000
+
+
+def test_a_call_that_the_server_refuses_for_good_is_not_made_again(
+    com: Link,
+) -> None:
+    need_windows_9x(com, NO_FILTER)
+    handle = create(com, LOCAL)
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    # Mode 1: the server answers SERVERCALL_REJECTED.
+    rejecting = call(com, handle, "Reject", commsg.i4(2500), commsg.i4(1))
+    assert rejecting == commsg.empty()
+    before = guest_tick(com)
+    failure = invoke_failure(invoke(com, handle, "Counter"))
+    assert (failure.hresult, failure.step) == (RPC_E_CALL_REJECTED, proto.COM_STEP_NAME)
+    assert (guest_tick(com) - before) & 0xFFFFFFFF < 1000
+    assert late_result(com) == NO_RESULT
+    while (guest_tick(com) - before) & 0xFFFFFFFF < 2700:
+        time.sleep(0.2)
+    assert call(com, handle, "Counter") == commsg.i4(2)
+    released(com, handle)
+
+
+def test_a_release_reaches_a_server_that_rejects_calls(com: Link) -> None:
+    need_windows_9x(com, NO_FILTER)
+    parent = create(com, LOCAL)
+    child = object_handle(call(com, parent, "Child"))
+    assert call(com, parent, "Reject", commsg.i4(8000)) == commsg.empty()
+    before = guest_tick(com)
+    # Neither release waits for the end of the rejection, and both
+    # arrive while it lasts: the server ends with its last object.
+    released(com, child)
+    released(com, parent)
+    assert (guest_tick(com) - before) & 0xFFFFFFFF < 1500
+    assert wait_for_no_server(com), "the server has an object left"
+    took = (guest_tick(com) - before) & 0xFFFFFFFF
+    # Shown with `pytest -rP`.
+    print(f"no server process {took} ms after Reject(8000)")
+    assert took < 5000
+    assert late_result(com) == NO_RESULT
+
+
+def test_a_call_in_progress_during_a_stall_of_a_16_bit_task(
+    com: Link, com_servers: ComServers
+) -> None:
+    """HANG16.EXE 2 8 waits 2 s and then holds Win16Mutex for 8 s. The call
+    to the local server would take 4 s; it returns when the hold ends
+    (docs/TESTING.md, M5), after its deadline of 6 s.
+    """
+    need_windows_9x(com, "Win16Mutex exists on Windows 9x only")
+    handle = create(com, LOCAL)
+    payload = procmsg.pack_proc_exec(
+        0,
+        0,
+        0,
+        f"{com_servers.path('HANG16.EXE')} 2 8",
+        com_servers.directory,
+        com_servers.codec,
+    )
+    started = com.call(proto.PROC_EXEC, payload, ANSWER_MS)
+    assert started.status == proto.OK, started.describe()
+    target = start(com, handle, "Sleep", commsg.i4(4000), timeout_ms=6000)
+    answer = expect_timeout(com, target)
+    assert answer.ui_stalled
+    for cmd_id, payload in (
+        (proto.COM_INVOKE, invoke_request(handle, "Counter")),
+        (proto.COM_RESULT, commsg.pack_result(target)),
+    ):
+        answer = com.call(cmd_id, payload, ANSWER_MS)
+        assert answer.status == proto.E_UI_STALLED, answer.describe()
+        assert answer.payload == b""
+    assert com.wait_until_idle(30.0), "the stall of HANG16.EXE did not end"
+    assert result_value(collect(com, target)) == commsg.empty()
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+def test_a_server_that_is_ended_during_a_call(com: Link) -> None:
+    # Windows 9x only: under Wine the class of a server that PROC_KILL
+    # has ended cannot be created for a time (see
+    # test_get_active_attaches_to_a_running_server).
+    need_windows_9x(com, "the HRESULTs are those of the OLE of Windows 9x")
+    handle = create(com, LOCAL)
+    (pid,) = server_pids(com)
+    target = start(com, handle, "Sleep", commsg.i4(20000), timeout_ms=1000)
+    expect_timeout(com, target)
+    killed = com.call(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99), ANSWER_MS)
+    assert killed.status == proto.OK, killed.describe()
+    # The call returns: within 1 s on Windows 95, 3 to 4 s after the end
+    # of the process on Windows 98, 98 SE and Me (M11).
+    result = collect(com, target)
+    assert result.status == proto.E_HRESULT, result
+    failure = commsg.parse_failure(result.payload)
+    assert (failure.hresult, failure.step) == (RPC_S_CALL_FAILED, proto.COM_STEP_INVOKE)
+    # The handle is still one; a call through it fails at once, and its
+    # release does not wait.
+    failure = invoke_failure(invoke(com, handle, "Counter"))
+    assert (failure.hresult, failure.step) == (
+        RPC_S_SERVER_UNAVAILABLE,
+        proto.COM_STEP_NAME,
+    )
+    released(com, handle)
+    # The ended server is gone, and a new object starts a new one. The
+    # process id does not tell the two apart: on Windows 95 retail and
+    # Windows 98 SE the new server had the id of the ended one in most
+    # runs (docs/TESTING.md, "The deadlines of COM requests and the late
+    # result").
+    assert not server_pids(com)
+    again = create(com, LOCAL)
+    assert len(server_pids(com)) == 1
+    assert call(com, again, "Counter") == commsg.i4(1)
+    released(com, again)
+
+
+@pytest.mark.parametrize(
+    "inside_a_call", [False, True], ids=["object held", "inside a call"]
+)
+def test_a_local_server_outlives_the_worker_that_was_its_client(
+    com: Link, next_worker: NextWorker, inside_a_call: bool
+) -> None:
+    """The worker of the daemon ends by an exception while it holds an
+    object of the local server, or while it is inside a call to it
+    (PLAN.md, section 10, item 9). Nobody releases that object, and the
+    daemon ends no server: the test does, with PROC_KILL.
+    """
+    need_debug(com)
+    # Under Wine the class of a server that PROC_KILL has ended cannot be
+    # created for a time (see test_get_active_attaches_to_a_running_server).
+    need_windows_9x(com, "the test ends the server with PROC_KILL")
+    handle = create(com, LOCAL)
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    (pid,) = server_pids(com)
+    restarts, _ = worker_restarts(com)
+    if inside_a_call:
+        start(com, handle, "Sleep", commsg.i4(4000), timeout_ms=ANSWER_MS)
+        # The com thread has taken the request by then.
+        time.sleep(0.5)
+    com.send_request(proto.DBG_CRASH)
+    com.read_until_closed(15.0)
+    link = worker_after(next_worker, restarts)
+    try:
+        assert worker_restarts(link)[1] == EXIT_FAULT
+        # The server runs on, and the next worker gets its objects from
+        # that process: a new object, not the one of the worker before.
+        assert server_pids(link) == [pid]
+        new = create(link, LOCAL)
+        assert get(link, new, "ProcessId") == commsg.i4(
+            pid - 0x100000000 if pid & 0x80000000 else pid
+        )
+        assert call(link, new, "Counter") == commsg.i4(1)
+        released(link, new)
+        # The object of the worker that ended is still counted: the
+        # server does not end with the last object of this session.
+        time.sleep(3.0)
+        assert server_pids(link) == [pid]
+    finally:
+        link.call(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99), ANSWER_MS)
+        wait_for_no_server(link)
 
 
 # ---- COM_GET_ACTIVE -------------------------------------------------------

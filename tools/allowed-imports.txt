@@ -220,6 +220,7 @@ ole32!CLSIDFromString                  ?  # COM_CREATE, COM_GET_ACTIVE
 ole32!CoCreateInstance                 ?  # COM_CREATE
 ole32!CoFreeUnusedLibraries            ?  # no object held, after a release: OLE unloads in-process servers without objects
 ole32!CoInitialize                     ?  # start of the com thread
+ole32!CoRegisterMessageFilter          ?  # start and end of the com thread: the filter that repeats a rejected call
 ole32!CoUninitialize                   ?  # end of the com thread
 oleaut32!GetActiveObject               ?  # COM_GET_ACTIVE
 oleaut32!SysAllocStringLen             ?  # COM_INVOKE: a BSTR argument

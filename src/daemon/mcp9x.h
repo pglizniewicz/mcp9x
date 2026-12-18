@@ -147,15 +147,34 @@ int  jobs_init(void);
 Job *job_new(u32 conn_id, u32 req_id, u16 cmd, int worker, JobHandler fn,
              u8 *in, u32 in_len, DWORD deadline);
 void job_release(Job *job);
+/* Com thread, before jobs_finish(): one more reference, which lets the
+   thread read the job after jobs_finish() and keep it. */
+void job_hold(Job *job);
 /* Net thread: hands the job to its worker. */
 void jobs_submit(Job *job);
 /* Net thread: next finished job, or NULL. */
 Job *jobs_take_done(void);
 /* TRUE while an abandoned job of that worker has not returned. For
-   WORKER_EXEC: TRUE while every exec thread is occupied. For WORKER_COM
-   also TRUE from the end of a session until the com thread has released
-   the objects of that session. */
+   WORKER_EXEC: TRUE while every exec thread is occupied. For WORKER_COM:
+   TRUE from the moment a job that runs is abandoned until
+   jobs_com_settled(), and from the end of a session until the com thread
+   has released the objects of that session; a job that is abandoned
+   while it waits does not count. */
 int  jobs_worker_busy(int worker);
+/* Com thread, after jobs_finish() has returned 1 for a job that
+   jobs_start() let run: the response of the job is kept as the late
+   result or dropped, and the objects that this took are released. The
+   com worker is occupied until then. */
+void jobs_com_settled(void);
+/* Com thread: whether the session has a late result that no COM_RESULT
+   has returned yet. Set before jobs_com_settled(). */
+void jobs_com_result(int unread);
+/* What jobs_com_result() got last: HEALTH_COM_RESULT. */
+int  jobs_com_has_result(void);
+/* Worker, inside the handler of the job: TRUE when the net thread has
+   answered the request meanwhile (its deadline, a SYS_CANCEL, the end of
+   its session). */
+int  jobs_answered(Job *job);
 /* Net thread: a session has ended. Counts it and wakes the com thread. */
 void jobs_session_ended(void);
 /* Com thread: the number of sessions that have ended, and the report that
@@ -185,9 +204,11 @@ Job *jobs_wait(int worker, DWORD timeout_ms);
    abandoned: its handler is not run, and jobs_finish() follows at once. */
 int  jobs_start(Job *job);
 /* After the handler: the job goes to the net thread, and the worker must
-   not touch it any more. Returns 1 when the job was abandoned by then
-   (the net thread does not send its response), and 0 when the response of
-   the job answers the request, if its session still exists. */
+   not touch it any more, unless it holds a reference of its own
+   (job_hold()); it must not change the job then. Returns 1 when the job
+   was abandoned by then (the net thread does not send its response), and
+   0 when the response of the job answers the request, if its session
+   still exists. */
 int  jobs_finish(Job *job);
 
 /* Helpers for handlers. */
@@ -271,6 +292,7 @@ void com_create(Job *job);
 void com_get_active(Job *job);
 void com_release(Job *job);
 void com_invoke(Job *job);
+void com_result(Job *job);
 /* Main thread, before the threads exist: draws the first handle values. */
 void com_init(void);
 /* Main thread: creates the com thread and waits, for a limited time,

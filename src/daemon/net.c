@@ -9,6 +9,11 @@
  * jobs_abandon() returns, not what this thread has seen so far: a worker
  * can finish a job after collect_done() of a pass and before the deadline
  * check of the same pass, and such a job is answered with its response.
+ *
+ * The status of a COM request that this thread answers tells the client
+ * whether the call was made (docs/PROTOCOL.md, "Deadlines and the late
+ * result"): MCP9X_E_TIMEOUT for a job that runs, and for no other;
+ * abandon_status() has the rule.
  */
 #include "auth.h"
 #include "mcp9x.h"
@@ -401,6 +406,42 @@ static void count_jobs(void)
     s_counters.abandoned = jobs_abandoned_running();
 }
 
+/*
+ * TRUE for a command that waits while a 16-bit task holds Win16Mutex: all
+ * commands of the ui worker and of the exec threads (docs/STALL.md), and
+ * of the io worker FS_DRIVES (measured, docs/TESTING.md). The commands of
+ * the com worker are treated the same: a call to a local server made
+ * during a stall returned when the stall ended (docs/TESTING.md, M5).
+ */
+static int waits_for_win16mutex(int worker, u16 cmd)
+{
+    return worker != WORKER_IO || cmd == MCP9X_FS_DRIVES;
+}
+
+/*
+ * The status with which this thread answers a job that has not finished:
+ * at its deadline, or for a SYS_CANCEL (cancel). state is what
+ * jobs_abandon() returned for it, JOB_WAITING or JOB_RUNNING.
+ *
+ * A job of the com worker that runs gets MCP9X_E_TIMEOUT in both cases
+ * and during a stall too: the call goes on, and the com thread keeps its
+ * response as the late result. One that waits is never run, and gets a
+ * status that says so.
+ */
+static u16 abandon_status(const Job *job, int state, int cancel)
+{
+    if (job->worker == WORKER_COM && state == JOB_RUNNING) {
+        return MCP9X_E_TIMEOUT;
+    }
+    if (cancel) {
+        return MCP9X_E_CANCELLED;
+    }
+    if (s_stalled && waits_for_win16mutex(job->worker, job->cmd)) {
+        return MCP9X_E_UI_STALLED;
+    }
+    return (u16)(job->worker == WORKER_COM ? MCP9X_E_BUSY : MCP9X_E_TIMEOUT);
+}
+
 static void do_cancel(int link, const u8 *payload, u32 len)
 {
     Conn *c = &s_conn[link];
@@ -420,13 +461,15 @@ static void do_cancel(int link, const u8 *payload, u32 len)
         Job *job = *pp;
 
         if (job->conn_id == conn_id && job->req_id == target) {
+            int state = jobs_abandon(job);
+
             *pp = job->pend_next;
             /* A job that has finished cannot be cancelled any more: its
                response is the answer (docs/PROTOCOL.md, SYS_CANCEL). */
-            if (jobs_abandon(job) == JOB_FINISHED) {
+            if (state == JOB_FINISHED) {
                 respond_job(job);
             } else {
-                respond_status(link, job->cmd, target, MCP9X_E_CANCELLED);
+                respond_status(link, job->cmd, target, abandon_status(job, state, 1));
             }
             job_release(job);       /* the reference of the pending list */
             put_u32(found, 1);
@@ -435,18 +478,6 @@ static void do_cancel(int link, const u8 *payload, u32 len)
         pp = &job->pend_next;
     }
     respond(link, MCP9X_SYS_CANCEL, req_id, MCP9X_OK, found, 4);
-}
-
-/*
- * TRUE for a command that waits while a 16-bit task holds Win16Mutex: all
- * commands of the ui worker and of the exec threads (docs/STALL.md), and
- * of the io worker FS_DRIVES (measured, docs/TESTING.md). The commands of
- * the com worker are treated the same: a call to a local server made
- * during a stall returned when the stall ended (docs/TESTING.md, M5).
- */
-static int waits_for_win16mutex(int worker, u16 cmd)
-{
-    return worker != WORKER_IO || cmd == MCP9X_FS_DRIVES;
 }
 
 /* Hands a command to its worker, or answers why that is not possible. */
@@ -784,20 +815,18 @@ static void check_deadlines(DWORD now)
         Job *job = *pp;
 
         if ((LONG)(now - job->deadline) >= 0) {
+            int state = jobs_abandon(job);
+
             *pp = job->pend_next;
             /* A worker that returned since collect_done() of this pass
                has made the answer: the request does not time out. */
-            if (jobs_abandon(job) == JOB_FINISHED) {
+            if (state == JOB_FINISHED) {
                 respond_job(job);
             } else {
                 int link = link_of(job->conn_id);
-                u16 status = MCP9X_E_TIMEOUT;
 
-                if (s_stalled && waits_for_win16mutex(job->worker, job->cmd)) {
-                    status = MCP9X_E_UI_STALLED;
-                }
                 if (link >= 0) {
-                    respond_status(link, job->cmd, job->req_id, status);
+                    respond_status(link, job->cmd, job->req_id, abandon_status(job, state, 0));
                 }
             }
             job_release(job);       /* the reference of the pending list */

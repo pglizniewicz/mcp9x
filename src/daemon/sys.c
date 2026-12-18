@@ -39,8 +39,16 @@ void sys_health_payload(Buf *out, const NetCounters *nc)
     if (jobs_worker_busy(WORKER_EXEC)) {
         flags |= MCP9X_HEALTH_EXEC_FULL;
     }
+    /* The occupation is read first. The com thread sets the result bit
+       before it ends the occupation of the worker, so a worker that is
+       found free here has set the bit already, and no report has neither
+       bit for a call that returned after MCP9X_E_TIMEOUT and whose
+       result no COM_RESULT has returned. */
     if (jobs_worker_busy(WORKER_COM)) {
         flags |= MCP9X_HEALTH_COM_BUSY;
+    }
+    if (jobs_com_has_result()) {
+        flags |= MCP9X_HEALTH_COM_RESULT;
     }
     buf_u32(out, now - g_sys.start_tick);
     buf_u32(out, age > UI_STALL_MS ? age : 0);

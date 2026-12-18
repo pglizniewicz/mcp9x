@@ -35,7 +35,10 @@
  *   Windows 95 and 98 SE call the function in the server and return the
  *   filled EXCEPINFO;
  *   Child, Opt (three argument shapes), MakeArray (one and two
- *   dimensions), MakeObjects, Hidden (restricted function, returns 7),
+ *   dimensions), MakeObjects, Linger(400) on a Child object and the time
+ *   that the Release of that object took (in-process it must be 300 ms
+ *   or more; for the local server the time is only written), Hidden
+ *   (restricted function, returns 7),
  *   Exotic (results of types that the other members do not return: kinds
  *   1 to 7 on the local server, 1 to 9 in-process, and kind 10, which
  *   must fail with E_INVALIDARG), ProcessId (differs from the process of this
@@ -943,6 +946,40 @@ static void step_make_objects(IDispatch *disp)
     VariantClear(&result);
 }
 
+/*
+ * Linger(400) on a Child object: the Release of that object returns after
+ * the object has slept. For the local server the time is only written:
+ * whether the Release of a proxy waits for the server is a property of
+ * the OLE of the system.
+ */
+static void step_linger(IDispatch *disp, BOOL local)
+{
+    IDispatch *child;
+    VARIANT arg, result;
+    HRESULT hr;
+    DWORD start, took;
+
+    if (!get_child(disp, "Linger", &child)) {
+        return;
+    }
+    set_i4(&arg, 400);
+    hr = call(child, L"Linger", DISPATCH_METHOD, &arg, &result);
+    VariantClear(&result);
+    start = GetTickCount();
+    child->lpVtbl->Release(child);
+    took = GetTickCount() - start;
+    if (FAILED(hr)) {
+        line("Linger(400): 0x%08lX", (unsigned long)hr);
+        s_failed = 1;
+    } else if (local || took >= 300) {
+        line("Linger(400): the Release took %lu ms", (unsigned long)took);
+    } else {
+        line("Linger(400): the Release took %lu ms, expected 300 or more",
+             (unsigned long)took);
+        s_failed = 1;
+    }
+}
+
 /* Hidden(): a restricted function that returns the VT_I4 7. */
 static void step_hidden(IDispatch *disp)
 {
@@ -1180,15 +1217,15 @@ static void append_name(char *list, int size, const char *text)
 }
 
 /* The functions and the variables that the type library describes. */
-#define EXPECT_FUNCS    19
+#define EXPECT_FUNCS    20
 #define EXPECT_VARS     2
 #define EXPECT_FUNC_NAMES \
     "Echo ShowModal Sleep Counter Value Value Value Raise Child Opt " \
     "MakeArray MakeObjects Reject Crash Quit ProcessId ThreadId Exotic " \
-    "Hidden "
+    "Linger Hidden "
 /* The FUNCFLAG_ value of each function, in the same order. */
 #define EXPECT_FUNC_FLAGS \
-    "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 "
+    "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 "
 #define EXPECT_VAR_NAMES "Tag LastPut "
 
 /*
@@ -1380,6 +1417,7 @@ static void run_steps(IDispatch *disp, BOOL local, BOOL nomodal)
     step_make_array(disp);
     step_make_objects(disp);
     step_exotic(disp, local);
+    step_linger(disp, local);
     step_hidden(disp);
     step_ids(disp, local);
     step_typeinfo(disp);

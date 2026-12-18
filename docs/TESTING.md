@@ -1094,7 +1094,7 @@ same object (`IDispatch` only):
 | `LastPut` | read-only: 0, 1 after a put of `Value`, 2 after a putref |
 | `Tag` | property with get and put |
 | `Raise(code, text, [deferred])` | `DISP_E_EXCEPTION` with an `EXCEPINFO` (source `MCP9X.TestObj`, help file `mcp9x.hlp`, context 42); with `deferred` true the fields are filled by `pfnDeferredFillIn` |
-| `Child()` | returns a new object |
+| `Child([ms])` | returns a new object; with `ms` it sleeps that long first |
 | `Opt(a, [b])` | returns a mask: bit 0 when `a` was passed as missing, bit 1 when `b` was absent or missing |
 | `MakeArray(rows, cols)` | `cols` 0: an array of one dimension, lower bound 0, element `i` is the number `i`; otherwise two dimensions, lower bounds 1, element `r * 100 + c` |
 | `MakeObjects(n)` | an array of `n` new objects |
@@ -1103,6 +1103,7 @@ same object (`IDispatch` only):
 | `Quit()` | local server: ends the registration of `/active` |
 | `ProcessId`, `ThreadId` | where the code of the object runs |
 | `Exotic(kind)` | returns a value by `kind`: 1 `VT_UI2` 65535, 2 `VT_UI4` 4000000000, 3 `VT_I1` -5, 4 `VT_UNKNOWN` with a new test object, 5 `VT_UNKNOWN` with an object that has `IUnknown` only, 6 `VT_UNKNOWN` with a null pointer, 7 `VT_DISPATCH` with a null pointer, 8 `VT_BYREF \| VT_I4`, 9 the type number 29 (`VT_USERDEFINED`); another kind gives `E_INVALIDARG` |
+| `Linger(ms)` | from then on the `Release` of the last reference to the object sleeps `ms` before the object is freed |
 | `Hidden()` | returns 7; its function description has `FUNCFLAG_FRESTRICTED` |
 
 `MODALSRV.EXE /regserver` registers both classes (that of `TESTSRV.DLL`
@@ -1160,6 +1161,15 @@ value on both systems. Across processes the kinds 1 to 3 failed with
 values on Windows 98 SE; the kinds 4 to 7 gave the same results as
 in-process. `MODALCLI` calls the kinds 8 and 9 in-process only.
 
+The argument of `Child` and `Linger` were added later still. `MODALCLI`
+with a step for `Linger` ran on Windows 95 retail and Windows 98 SE on
+2026-12-18 (labels `win95rtm-linger` and `win98se-linger`): every step
+succeeded, and the type information has 20 functions, of which only
+`Hidden` has a flag. The `Release` after `Linger(400)` took 408 ms
+across processes and 412 ms in-process on Windows 95 retail, and 405
+and 404 ms on Windows 98 SE. `MODALCLI` calls `Child` without an
+argument only.
+
 Under Wine 11.23 (`make fixsmoke`, `tools/wine-fixtures.sh`) the run
 passes with two switches of `MODALCLI`: `/nomodal` (no `ShowModal`) and
 `/nodeferred`. Without `/nodeferred` the deferred `Raise` on the local
@@ -1167,8 +1177,10 @@ server fails: Wine hands the client an `EXCEPINFO` whose
 `pfnDeferredFillIn` is the address that the function has in the server
 process. Wine also does not consult the message filter of the server
 (the call during `Reject` succeeds), and `GetTypeAttr` reports 7
-functions more than Windows does (26 with the 19 of the fixture), and
-`GetFuncDesc(19)` fails there (`MODALCLI` stops at the first failure).
+functions more than Windows does (27 with the 20 of the fixture), and
+`GetFuncDesc(20)` fails there (`MODALCLI` stops at the first failure).
+The `Release` after `Linger(400)` took 402 ms across processes and
+401 ms in-process.
 
 ### The probe and its procedure
 
@@ -1607,12 +1619,9 @@ classes with `MODALSRV.EXE /regserver`, and at the end runs
   of a server that raises an exception at its unload, are described in
   "The unload of in-process servers by the worker" below.
 
-No test here lets a deadline pass or runs during a stall. The daemon
-does not have the deadline rules of the `COM` section and the late
-result yet, and their tests come with them. Until then a job of
-`COM_CREATE` or `COM_GET_ACTIVE` whose request was answered at its
-deadline while the job ran keeps its object under a handle that no
-response names, and the session holds that object until it ends.
+No test of this section lets a deadline pass or runs during a stall.
+Those tests are described in "The deadlines of COM requests and the
+late result" below.
 
 | System | `tests/live`, all tests | `tests/live/test_com.py` |
 | :--- | :--- | :--- |
@@ -1917,8 +1926,9 @@ noted:
   sends `PROC_KILL`, which ends the server when the test failed before
   `Quit`; after a pass the process has ended before it.
 
-No test here lets a deadline pass, and none calls `ShowModal`, `Sleep`
-or `Reject`.
+No test of this section lets a deadline pass, and none calls
+`ShowModal`, `Sleep` or `Reject`; see "The deadlines of COM requests and
+the late result" below.
 
 **Not implemented in the daemon.**
 
@@ -1926,11 +1936,6 @@ or `Reject`.
   `E_UNSUPPORTED`, and an array in a result is sent as `UNSUPPORTED`
   with its type (0x200C for the array of `MakeArray`). One test checks
   this state.
-* The deadline rules and the late result, as for the commands of the
-  section above. For `COM_INVOKE` this means: when the request is
-  answered at its deadline while the member runs, the member runs to
-  its end, its result is dropped, and an object in the result stays
-  under a handle that no response names until the session ends.
 
 **Under Wine.** In the first run of the step `values` the call
 `Exotic(8)` to the local server left a line in `build/wine/heap.log`
@@ -2083,9 +2088,8 @@ whether the job was abandoned. At a deadline and at a `SYS_CANCEL` the
 `net` thread sends the response of a job that has finished. In every
 other case a request of the `ui`, `io` and `exec` workers gets the
 status that it got before. The `com` worker starts its jobs through
-`jobs_start()` too; the status rules of the `COM` section of
-`docs/PROTOCOL.md` for a request at its deadline, and the late result,
-are not in the daemon yet.
+`jobs_start()` too; its status rules for a request at its deadline, and
+the late result, are the subject of the next section.
 
 Three more things changed with it. When the daemon has no memory for
 the job of a request, a `COM` request is answered with `E_BUSY`, the
@@ -2174,3 +2178,326 @@ safe to turn off your computer" at the first `vmctl.py VM shutdown`.
 `make hosttest` has 1257 checks, and `bridge/tests` 933 tests; both
 passed, as did `make check-proto`, `make cppcheck`, `make analyze` and
 `make lint`.
+
+### The deadlines of COM requests and the late result
+
+The checks of this section were made on 2026-12-18. The daemon has the
+rules of `docs/PROTOCOL.md`, COM, "Deadlines and the late result", the
+command `COM_RESULT`, and the message filter of "What a call can wait
+for".
+
+**What the daemon does.**
+
+* *The status.* At a deadline and at a `SYS_CANCEL` the `net` thread
+  asks `jobs_abandon()` whether the job waits, runs or has finished. A
+  COM job that runs is answered with `E_TIMEOUT`. One that waits is
+  answered with `E_BUSY`, with `E_UI_STALLED` during a stall, or with
+  `E_CANCELLED` after a `SYS_CANCEL`, and the `com` thread does not run
+  it (`abandon_status()` in `net.c`). The other workers answer as
+  before.
+* *The occupation.* A COM job that was answered while it ran occupies
+  the worker (`E_BUSY` for every COM command, `HEALTH_COM_BUSY`) until
+  the `com` thread has kept or dropped its response and has released
+  the objects that this takes (`jobs_com_settled()`). A COM job that was
+  answered while it waited occupies nobody: the requests behind it wait
+  for their own deadlines.
+* *The late result* is the job itself. The `com` thread takes a
+  reference of its own before `jobs_finish()` and keeps the job when
+  that function reports that the request was answered already. Nothing
+  is copied, so keeping a result needs no memory. `COM_RESULT` copies
+  status and payload of that job into its response.
+* *The handles.* An entry of the handle table that a job made belongs
+  to the response of that job (`E_NEW`). When the response answers the
+  request, the entry becomes a handle of the session (`E_LIVE`). When
+  the response becomes the late result, the entry gets the state
+  `E_LATE`, in which no command finds it, and the first `COM_RESULT`
+  whose own response answers its request makes it a handle. A late
+  result that is replaced, or whose session ends, takes its `E_LATE`
+  entries with it.
+* *`SYS_HEALTH`* reads the occupation before `HEALTH_COM_RESULT`. The
+  `com` thread sets the result bit before it ends the occupation, so
+  no report shows a free worker without the result of the call that
+  occupied it.
+* *The message filter.* The `com` thread registers an `IMessageFilter`
+  with `CoRegisterMessageFilter`. `RetryRejectedCall` answers 100 for
+  `SERVERCALL_RETRYLATER` while the handler of a job runs, the next
+  call would come before the deadline of the job, and nobody has
+  answered its request (`jobs_answered()`); otherwise it answers -1.
+  `MessagePending` answers `PENDINGMSG_WAITDEFPROCESS` and
+  `HandleInComingCall` `SERVERCALL_ISHANDLED`, which is what OLE does
+  without a filter. `apichk.exe` found `CoRegisterMessageFilter` and
+  the other 191 entries of `tools/allowed-imports.txt` on Windows 95
+  retail (`tools/apichk-win95rtm.txt`).
+
+**Measured before the tests were written**, with the debug build of the
+daemon on Windows 95 retail and Windows 98 SE. The two systems agree
+except in the times.
+
+A release toward a server that rejects calls (`Reject(3000)` of the
+local server, `SERVERCALL_RETRYLATER`):
+
+| Request | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| `COM_RELEASE` of a second object of the server, deadline 20 s | `OK` after 5 ms | `OK` after 2 ms |
+| the same with a deadline of 800 ms | `OK` after 5 ms, no late result | `OK` after 2 ms, no late result |
+| `COM_RELEASE` of the only object of the server | `OK` after 12 ms | `OK` after 5 ms |
+| the session ends with two objects held | the worker was free at the first `SYS_HEALTH` of the next session | the same |
+
+In the first two rows the server ended when its other object was
+released after the 3 s; in the last two no server process was left
+within 10 s. So each release arrived, and none waited for the end of
+the rejection. The filter decides only about calls that the handler of
+a job makes; the releases that the `com` thread makes outside a handler
+were not rejected in these runs. The test of this case measures when
+the server ends (below).
+
+The worker of the daemon ends by an exception (`DBG_CRASH`) while it is
+the client of the local server (PLAN.md, section 10, item 9; M6 had a
+test program as the client):
+
+| | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| The next worker answers | 1.5 s after the connection ended, `last_exit` 81 | the same |
+| The server process, with one object held by the ended worker | runs on | runs on |
+| The same, the worker ended 0.5 s into `Sleep(8000)` | runs on | runs on |
+| `COM_CREATE` of the next worker | `OK`; `ProcessId` of the object is that process, its `Counter` gives 1 | the same |
+| The server 10 s after the release of that object | still runs | still runs |
+
+The server was ended with `PROC_KILL` after each run. How long it runs
+without that was not watched again (M6: about 8 minutes on Windows 98
+SE, more than 30 minutes on Windows 95 retail).
+
+**The tests** are in `tests/live/test_com.py`, 33 of them, in the
+sections "deadlines and the late result" and "what a call can wait
+for". A call that is to outlast its deadline takes 1 s or more and has
+a deadline of 200 ms, unless stated otherwise. After each `E_TIMEOUT`
+the tests read `SYS_HEALTH` until `HEALTH_COM_BUSY` is clear, and
+require `HEALTH_COM_RESULT` in the first report without it.
+
+* *A dialog* (both servers): `ShowModal` with a deadline of 1.5 s gets
+  `E_TIMEOUT`. While the box is open, `SYS_HEALTH` has `HEALTH_COM_BUSY`
+  and not `HEALTH_COM_RESULT`, and `COM_INVOKE`, `COM_RELEASE`,
+  `COM_CREATE`, `COM_GET_ACTIVE` and `COM_RESULT` get `E_BUSY`. The test
+  finds the box with `UI_WINDOW_TREE` (class `#32770`, caption
+  `MODALSRV`) and posts the `WM_COMMAND` of its OK button with
+  `UI_MESSAGES`. `COM_RESULT` then returns `COM_RES_THIS` with `OK` and
+  the value 1; the counter of the object shows that no refused request
+  ran; a second `COM_RESULT`, with the id of the request and with 0,
+  returns the same bytes, and with another id `COM_RES_OTHER`. With the
+  in-process server the box belongs to the `com` thread of the daemon.
+* *The same moment* (both servers): 16 calls of `Child(ms)` with a
+  deadline of 300 ms and `ms` of 250, 280, 300 (8 calls), 320 and 350,
+  with a `SYS_PING` every 5 ms. Each request gets one answer. After `OK`
+  the worker is free and the request has no late result; after
+  `E_TIMEOUT` the late result has the response. Either way the session
+  gets one handle, and `Counter` of that object gives 1.
+* *A call that returned before the deadline check* (debug build): the
+  frames of the test of that name in `test_jobs.py`, with `Child(700)`
+  and a deadline of 300 ms. The request is answered with `OK` and the
+  handle, and it has no late result.
+* *`SYS_CANCEL`* (both servers): of a request that waits behind
+  `Sleep(3000)`: `E_CANCELLED`, and the counter shows that it never ran.
+  Of the `Sleep` in progress: `E_TIMEOUT`, `found` 1, and the late
+  result has its `OK`.
+* *A request that waits until its deadline* (both servers): `Counter`
+  with a deadline of 300 ms behind `Sleep(1500)` gets `E_BUSY` and is
+  not run. `SYS_HEALTH` has no `HEALTH_COM_BUSY` then, and a third
+  request is taken and answered after the `Sleep`.
+* *A ui stall* (debug build, `DBG_PULSE_HOLD` of 5 s): a `Sleep(3000)`
+  in progress at its deadline gets `E_TIMEOUT`; the request behind it
+  gets `E_UI_STALLED` and is not run; a new `COM_INVOKE` and a
+  `COM_RESULT` get `E_UI_STALLED`, also after the call has returned
+  inside the stall. After the stall `COM_RESULT` returns the result.
+* *An object in a late result* (both servers): the handle of a late
+  `Child(1000)` works after `COM_RESULT`, a second `COM_RESULT` returns
+  the same handle, and the local server runs as long as that object is
+  held.
+* *Before `COM_RESULT`* (in-process): with 1023 of the 1024 entries of
+  the table in use, the test computes the handle that the object of a
+  late `Child(1000)` gets (the freed entry, its generation plus 1). A
+  `COM_INVOKE` and a `COM_RELEASE` with that handle get `E_BAD_ARGS`,
+  and a further `Child` gets `E_TOO_LARGE`. After `COM_RESULT` the
+  handle is the computed one, and `Counter` of the object gives 1.
+* *A result that is replaced unread*: a late `Child(1000)` of the local
+  server, then a late `Sleep(1000)` without a `COM_RESULT` between
+  them. `SYS_HEALTH` has both bits while the second call runs. After
+  the release of the parent no server process is left: the object that
+  no response had named was released with its result.
+* *The end of a session*: with an unread late result that has an
+  object, and during `Child(3000)`. In the second case the next
+  session gets `E_BUSY` for `COM_RESULT` until the call has returned.
+  In both the next session has no late result, and no server process is
+  left.
+* *`COM_RELEASE` and `COM_CREATE`*: the release of an in-process object
+  that sleeps 1 s in its last `Release` (`Linger`) gets `E_TIMEOUT`,
+  the late result is an empty `OK`, and the handle is none any more.
+  The creation of the local server with a deadline of 50 ms and a
+  `SYS_PING` every 5 ms is answered with the handle or with `E_TIMEOUT`;
+  then the late result has the handle. A creation that the `com` thread
+  had not taken within the 50 ms gets `E_BUSY`, leaves no server
+  process, and is sent again, up to five times.
+* *`COM_RESULT`*: a session starts without a late result; a request of
+  0, 1, 3 or 5 bytes gets `E_BAD_ARGS`.
+* *A server that rejects calls* (Windows 9x): after `Reject(1500)` a
+  `Counter` with a deadline of 20 s returns 2, at least 1.4 s later.
+  After `Reject(4000)` a `Counter` with a deadline of 1.5 s ends with
+  `RPC_E_CALL_REJECTED` at the step `COM_STEP_NAME`, as the answer or
+  as the late result, between 1.2 and 2.5 s after it was sent; the next
+  `Counter` returns 2. After a `SYS_CANCEL` 0.7 s into `Reject(6000)`
+  the late result has `RPC_E_CALL_REJECTED` less than 3 s after the
+  request was sent. When the session ends 0.7 s into `Reject(8000)`
+  with a `Counter` that has a deadline of 20 s, the worker is free less
+  than 4 s after the `Counter` was sent, the next session has no late
+  result, and no server process is left after less than 6 s. With mode
+  1 (`SERVERCALL_REJECTED`) the call fails within 1 s although its
+  deadline is 20 s away. `COM_RELEASE` of a second object and of the
+  last object during `Reject(8000)` are answered with `OK` within
+  1.5 s, and no server process is left less than 5 s after the
+  `Reject`: the server ends while it rejects calls.
+* *`HANG16.EXE 2 8`* (Windows 9x): a `Sleep(4000)` to the local server
+  with a deadline of 6 s gets `E_TIMEOUT` with `FLAG_UI_STALLED`; a new
+  `COM_INVOKE` and a `COM_RESULT` get `E_UI_STALLED`; after the hold the
+  late result has `OK`.
+* *A server that is ended* (Windows 9x): `PROC_KILL` of the server
+  during `Sleep(20000)`. The late result is `E_HRESULT` with 0x800706BE
+  at the step `COM_STEP_INVOKE`, the next call through the handle gives
+  0x800706BA at `COM_STEP_NAME`, and `COM_RELEASE` gives `OK`. No server
+  process is left then, and a new object starts one.
+* *A worker that ends* (Windows 9x, debug build): the two cases of the
+  table above, with `Sleep(4000)`.
+
+The fixture of the tests copies `HANG16.EXE` to the guest as well.
+`bridge/tests/test_live_suite.py` does not run `test_com.py` against
+the fake daemon.
+
+**The results** with the debug build of this state of the source:
+
+| System | `tests/live`, all tests |
+| :--- | :--- |
+| Windows 95 retail | 225 passed, 2 skipped, 202 s |
+| Windows 98 SE | 225 passed, 2 skipped, 197 s |
+| Wine (`tools/headless.sh tools/wine-smoke.sh`), debug build | 203 passed, 24 skipped, 167 s |
+| Wine, release build | 177 passed, 50 skipped, 121 s |
+
+The two tests skipped on the guests are those of the earlier sections.
+Under Wine the 10 tests marked "Windows 9x" above are skipped as well:
+Wine does not ask the message filter of the server, has no
+`Win16Mutex`, and could not create the class of a server for a time
+after `PROC_KILL` had ended one. Neither Wine run reported a heap
+message. Both guests reached the screen "It's now safe to turn off your
+computer" at the first `vmctl.py VM shutdown`.
+
+`make hosttest` has 1257 checks and `bridge/tests` 933 tests; both
+passed, as did `make check-proto`, `make cppcheck`, `make analyze` and
+`make fixsmoke`. They ran before the last changes of the step, which
+are in `tests/live/test_com.py`, in the documents and in the wording of
+one comment of `com.c`; `make lint` ran after them. The programs built
+from the final source differ from the tested ones in two bytes, which
+are in the time stamp of the file header.
+
+These are the numbers of the last of four runs on the guests. The first,
+with one test fewer, had no failure. The second had the two failures of
+"The first COM request of a session" below, on Windows 95 retail, and
+the third the failure of "The process id of a new server", on Windows 98
+SE; all other tests passed in them. The fixture and the test were
+changed after those runs, the daemon was not.
+
+How the calls at the deadline ended, in the 16 calls of the last run:
+
+| `Child(ms)`, deadline 300 ms | Windows 95 retail | Windows 98 SE | Wine |
+| :--- | :--- | :--- | :--- |
+| 250 and 280 ms, either server | `OK` | `OK` | `OK` |
+| 300 ms, local server | 7 `OK`, 1 `E_TIMEOUT` | 6 `OK`, 2 `E_TIMEOUT` | 5 `OK`, 3 `E_TIMEOUT` |
+| 300 ms, in-process server | 8 `OK` | 8 `OK` | 7 `OK`, 1 `E_TIMEOUT` |
+| 320 and 350 ms, either server | `E_TIMEOUT` | `E_TIMEOUT` | `E_TIMEOUT` |
+
+In the earlier runs 3 to 8 of the 8 calls of 300 ms ended with `OK`,
+and the others as in the table.
+
+What the tests with two outcomes printed, the same in each run that
+had the test:
+
+* The `Counter` that was rejected until its deadline of 1.5 s ended
+  before the deadline on both guests: its `RPC_E_CALL_REJECTED` was the
+  answer to the request, not a late result.
+* The creation with a deadline of 50 ms was answered with the handle on
+  both guests: the server had started within the deadline. Under Wine
+  it was answered with `E_TIMEOUT`, and the late result had the handle.
+  No creation got `E_BUSY`.
+* After the two releases during `Reject(8000)` no server process was
+  left 15 to 17 ms after the `Reject` on Windows 95 retail and 8 to
+  9 ms after it on Windows 98 SE.
+
+**The first COM request of a session.** In one run of the tests on
+Windows 95 retail two tests failed at their first request: `COM_CREATE`
+was answered with `E_BUSY` in
+`test_a_session_end_during_the_unload_for_an_earlier_end_is_handled` and
+in `test_a_late_result_that_is_replaced_unread_releases_its_object`.
+Each request was the first of a session of the fixture `com`, which
+follows the sessions of the test before it within milliseconds: in the
+log of the daemon the session of the first failure was opened 5 ms after
+the session before it and 9 ms after the one before that, 0.5 s after a
+worker had started. The `com` worker is occupied from the end of a
+session until the `com` thread has looked at the objects of that session
+(`docs/PROTOCOL.md`, "Deadlines and the late result"), and the daemon
+answered within that time. The tests that open a second session of their
+own repeat a request that gets `E_BUSY` (`not_busy()`); the fixture did
+not allow for it. It now reads `SYS_HEALTH` until `HEALTH_COM_BUSY` is
+clear before the test gets the session. The daemon was not changed.
+
+How often a first request is answered so was measured afterwards on
+both guests, with sessions that follow each other as in the teardown of
+the fixture: a session that ends (without a COM request, with one
+object, with one object created and released, or with 1023 objects),
+with and without a session that sends `PROC_LIST` between, then a
+session whose first request is `COM_CREATE`.
+
+| | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| 224 such rounds | no `E_BUSY` | no `E_BUSY` |
+| 12 rounds after the test that ends the worker at the unload, 8 after the test with the full table (the tests before the two failures) | no `E_BUSY` | no `E_BUSY` |
+| The same request while `HANG16.EXE 1 3` holds `Win16Mutex`, 0.5 s into the hold, before the stall is reported | `E_BUSY` | `E_BUSY` |
+| The requests later in the hold | `E_UI_STALLED` | `E_UI_STALLED` |
+
+Only one request of each run fell into the time before the stall was
+reported: during the hold a round of two logins and the request took
+0.5 to 0.7 s. What delayed the `com` thread in the two failed tests is
+not known.
+
+**The process id of a new server.** The test of the ended server
+required that the server of the new object has another process id than
+the ended one. It passed in the earlier runs on both guests and failed
+in one run on Windows 98 SE: the one `MODALSRV.EXE` of `PROC_LIST` had
+the id of the ended process. Measured afterwards, with a server that
+`PROC_KILL` ends and a `COM_CREATE` that follows:
+
+| | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| No `MODALSRV.EXE` in the first `PROC_LIST` after `PROC_KILL` | 16 of 16 rounds, 1 to 3 ms after the answer | 16 of 16 rounds, 2 ms after the answer |
+| The new server has the id of the ended one, server idle when ended | 6 of 12 rounds | 9 of 12 rounds |
+| The same, server ended inside `Sleep(20000)` | 4 of 4 rounds | 4 of 4 rounds |
+
+`Counter` of the new object gave 1 in every round. The test now
+requires that no server process is left after the release, and one
+after the creation.
+
+**Not covered.**
+
+* `COM_MEMBERS` is not in the daemon yet. `COM_GET_ACTIVE` has no test
+  with a late result; the code that keeps a result does not look at the
+  command, except for `COM_RESULT`.
+* A `COM_CREATE` that is answered at its deadline on Windows 9x: that
+  outcome of the test occurred under Wine only.
+* A late result of the largest size (`max_response` minus
+  `COM_RESULT_OVERHEAD`), and that limit itself against the daemon.
+* A `COM_RESULT` whose own response does not answer its request: the
+  handler runs for microseconds, and no test ends the session or
+  cancels the request inside it.
+* `MessagePending` of the filter: no test puts a window message into
+  the queue of the `com` thread during a call. `HandleInComingCall`
+  concerns a call that arrives for the `com` thread, as when the local
+  server calls an in-process object that it got as an argument. The
+  test of that case passed with the filter registered; nothing in it
+  shows whether OLE asked the function.
+* A call that never returns in an in-process server.
+* The tests marked "Windows 9x" on the other five systems of the bench.

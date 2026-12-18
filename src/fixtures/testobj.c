@@ -35,7 +35,8 @@
  *                    description text, help file "mcp9x.hlp", help context
  *                    42. When deferred is true the three strings are NULL
  *                    and pfnDeferredFillIn fills them and the scode.
- *   Child()          returns a new object as VT_DISPATCH.
+ *   Child([ms])      returns a new object as VT_DISPATCH; with ms it
+ *                    sleeps for ms milliseconds first.
  *   Opt(a, [b])      returns a VT_I4 bit mask: bit 0 is set when a is the
  *                    VT_ERROR / DISP_E_PARAMNOTFOUND of an omitted
  *                    argument, bit 1 when b is absent or omitted.
@@ -64,6 +65,9 @@
  *                    8 VT_BYREF | VT_I4 that points to a static LONG with
  *                    the value 1234, 9 the type 29 (VT_USERDEFINED) with
  *                    the other bytes zero. Any other kind gives E_INVALIDARG.
+ *   Linger(ms)       returns no value. From then on the Release of the
+ *                    last reference to this object sleeps for ms
+ *                    milliseconds before it frees the object.
  *   Hidden()         returns the VT_I4 7. The type library gives the
  *                    function the flag FUNCFLAG_FRESTRICTED; GetIDsOfNames
  *                    and Invoke of the object treat it like any other
@@ -106,6 +110,7 @@ typedef struct TestObj {
     VARIANT   value;
     VARIANT   tag;
     LONG      last_put; /* the value of LastPut */
+    DWORD     linger;   /* the last Release sleeps this long first */
 } TestObj;
 
 #define NOP     { VT_EMPTY, VT_EMPTY, VT_EMPTY }
@@ -131,7 +136,8 @@ const TestFunc g_testobj_funcs[] = {
       { VT_VARIANT, VT_EMPTY, VT_EMPTY }, { "newValue", NULL, NULL } },
     { "Raise", DISPID_RAISE, INVOKE_FUNC, VT_VOID, 3, 1,
       { VT_I4, VT_BSTR, VT_VARIANT }, { "code", "text", "deferred" } },
-    { "Child", DISPID_CHILD, INVOKE_FUNC, VT_DISPATCH, 0, 0, NOP, NONAMES },
+    { "Child", DISPID_CHILD, INVOKE_FUNC, VT_DISPATCH, 1, 1,
+      { VT_VARIANT, VT_EMPTY, VT_EMPTY }, { "ms", NULL, NULL } },
     { "Opt", DISPID_OPT, INVOKE_FUNC, VT_I4, 2, 1,
       { VT_VARIANT, VT_VARIANT, VT_EMPTY }, { "a", "b", NULL } },
     { "MakeArray", DISPID_MAKEARRAY, INVOKE_FUNC, VT_VARIANT, 2, 0,
@@ -148,6 +154,8 @@ const TestFunc g_testobj_funcs[] = {
       NOP, NONAMES },
     { "Exotic", DISPID_EXOTIC, INVOKE_FUNC, VT_VARIANT, 1, 0,
       { VT_I4, VT_EMPTY, VT_EMPTY }, { "kind", NULL, NULL }, 0 },
+    { "Linger", DISPID_LINGER, INVOKE_FUNC, VT_VOID, 1, 0,
+      { VT_I4, VT_EMPTY, VT_EMPTY }, { "ms", NULL, NULL }, 0 },
     { "Hidden", DISPID_HIDDEN, INVOKE_FUNC, VT_I4, 0, 0, NOP, NONAMES,
       FUNCFLAG_FRESTRICTED }
 };
@@ -709,6 +717,9 @@ static ULONG STDMETHODCALLTYPE obj_Release(IDispatch *This)
     LONG refs = --obj->refs;
 
     if (refs == 0) {
+        if (obj->linger) {
+            Sleep(obj->linger);
+        }
         VariantClear(&obj->value);
         VariantClear(&obj->tag);
         HeapFree(GetProcessHeap(), 0, obj);
@@ -829,10 +840,10 @@ static HRESULT invoke_method(TestObj *obj, DISPID id, WORD flags,
     case DISPID_SLEEP:
     case DISPID_MAKEOBJECTS:
     case DISPID_EXOTIC:
+    case DISPID_LINGER:
         lo = hi = 1;
         break;
     case DISPID_COUNTER:
-    case DISPID_CHILD:
     case DISPID_HIDDEN:
     case DISPID_CRASH:
     case DISPID_QUIT:
@@ -841,6 +852,10 @@ static HRESULT invoke_method(TestObj *obj, DISPID id, WORD flags,
     case DISPID_RAISE:
         lo = 2;
         hi = 3;
+        break;
+    case DISPID_CHILD:
+        lo = 0;
+        hi = 1;
         break;
     case DISPID_OPT:
     case DISPID_REJECT:
@@ -899,6 +914,16 @@ static HRESULT invoke_method(TestObj *obj, DISPID id, WORD flags,
     case DISPID_RAISE:
         return do_raise(params, excep, arg_err);
     case DISPID_CHILD:
+        if (params->cArgs == 1 && !is_missing(arg_at(params, 0))) {
+            hr = arg_long(params, 0, &a, arg_err);
+            if (FAILED(hr)) {
+                return hr;
+            }
+            if (a < 0) {
+                return E_INVALIDARG;
+            }
+            Sleep((DWORD)a);
+        }
         if (result) {
             V_DISPATCH(result) = testobj_create();
             if (!V_DISPATCH(result)) {
@@ -954,6 +979,16 @@ static HRESULT invoke_method(TestObj *obj, DISPID id, WORD flags,
             return S_OK;
         }
         return make_exotic(a, result);
+    case DISPID_LINGER:
+        hr = arg_long(params, 0, &a, arg_err);
+        if (FAILED(hr)) {
+            return hr;
+        }
+        if (a < 0) {
+            return E_INVALIDARG;
+        }
+        obj->linger = (DWORD)a;
+        return S_OK;
     case DISPID_HIDDEN:
         if (result) {
             V_VT(result) = VT_I4;

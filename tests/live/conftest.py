@@ -687,7 +687,8 @@ def guest_run(
 # ---- the COM test servers ------------------------------------------------
 
 FIXTURES = Path(__file__).resolve().parents[2] / "build" / "fixtures"
-COM_FILES = ("MODALSRV.EXE", "TESTSRV.DLL")
+# HANG16.EXE is for the test of a COM call during a stall.
+COM_FILES = ("MODALSRV.EXE", "TESTSRV.DLL", "HANG16.EXE")
 # What MODALSRV.EXE /regserver writes next to itself.
 COM_WRITTEN = ("MODALSRV.TLB",)
 COM_CHUNK = 0x4000
@@ -745,8 +746,9 @@ def com_servers(
 ) -> Iterator[ComServers]:
     """Registers MODALSRV.EXE and TESTSRV.DLL on the guest for one module.
 
-    The fixture has a session of its own while it sets up and while it
-    cleans up, and none in between: the tests open theirs.
+    HANG16.EXE is copied to the same directory. The fixture has a session
+    of its own while it sets up and while it cleans up, and none in
+    between: the tests open theirs.
     """
     missing = [name for name in COM_FILES if not (FIXTURES / name).is_file()]
     if missing:

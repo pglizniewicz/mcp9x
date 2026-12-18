@@ -48,6 +48,7 @@ const Route g_routes[] = {
     { MCP9X_COM_GET_ACTIVE, WORKER_COM, com_get_active },
     { MCP9X_COM_RELEASE, WORKER_COM, com_release },
     { MCP9X_COM_INVOKE, WORKER_COM, com_invoke },
+    { MCP9X_COM_RESULT, WORKER_COM, com_result },
 
     { MCP9X_HW_SECTOR_READ, WORKER_IO, hw_sector_read },
     { MCP9X_HW_SECTOR_WRITE, WORKER_IO, hw_sector_write },

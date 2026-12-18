@@ -27,8 +27,23 @@
  *
  * A job has two references. One belongs to the pending list of the net
  * thread. The other belongs to the worker queue, then to the worker, then
- * to the done queue. The net thread releases both, so a job is freed on
- * the net thread and never while a queue still points to it.
+ * to the done queue. The net thread releases both, so a job is not freed
+ * while a queue still points to it. The com thread takes a third one
+ * (job_hold()) before it finishes a job: the response of a COM request
+ * that was answered at its deadline is kept as the late result of the
+ * session (com.c), and the job is the place where it is kept. After
+ * jobs_finish() no thread writes the status or the response of a job.
+ *
+ * The com worker counts its abandoned jobs in another way than the other
+ * workers (docs/PROTOCOL.md, "Deadlines and the late result"). A job that
+ * is abandoned while it waits is not counted: it occupies nobody, the com
+ * thread drops it when its turn comes, and the requests behind it wait
+ * for their own deadlines. A job that is abandoned while it runs is
+ * counted (jobs_worker_busy()) also after jobs_finish(), until the com
+ * thread reports that it has kept or dropped the response
+ * (jobs_com_settled()). So HEALTH_COM_BUSY ends only when
+ * HEALTH_COM_RESULT is in its final state for that job, and no COM
+ * request is taken while the com thread still releases objects for it.
  *
  * The queues use a critical section and an event each. Nothing here
  * calls USER32 or creates a thread: the net thread is one of the callers.
@@ -51,6 +66,7 @@ static Job             *s_done_tail;
 static volatile LONG    s_pulse_stamp;
 static volatile LONG    s_ended;        /* sessions that have ended */
 static volatile LONG    s_released;     /* of them, released by the com thread */
+static volatile LONG    s_com_result;   /* a late result that no COM_RESULT has returned */
 
 #ifdef MCP9X_DEBUG
 volatile LONG g_dbg_pulse_hold;
@@ -123,6 +139,11 @@ Job *job_new(u32 conn_id, u32 req_id, u16 cmd, int worker, JobHandler fn,
     job->status = MCP9X_OK;
     buf_init(&job->out);
     return job;
+}
+
+void job_hold(Job *job)
+{
+    InterlockedIncrement((LONG *)&job->refs);
 }
 
 void job_release(Job *job)
@@ -203,7 +224,9 @@ int jobs_finish(Job *job)
     abandoned = job->abandoned != 0;
     job->finished = 1;
     InterlockedDecrement((LONG *)&q->running);
-    if (abandoned) {
+    /* The com thread ends the count of its abandoned job itself
+       (jobs_com_settled()), and only a job that ran was counted. */
+    if (abandoned && job->worker != WORKER_COM) {
         InterlockedDecrement((LONG *)&q->running_abandoned);
     }
     job->next = NULL;
@@ -238,7 +261,9 @@ Job *jobs_take_done(void)
  * Net thread, once for a job, when the job has left the pending list.
  * A job that has not finished counts as an abandoned job of its worker
  * until the worker passes it to jobs_finish(), also a job that never
- * starts: the worker is occupied for that time (jobs_worker_busy()).
+ * starts: the worker is occupied for that time (jobs_worker_busy()). Of
+ * the com worker only a job that runs counts, and it counts until
+ * jobs_com_settled().
  */
 int jobs_abandon(Job *job)
 {
@@ -249,13 +274,23 @@ int jobs_abandon(Job *job)
         state = JOB_FINISHED;
     } else {
         state = job->started ? JOB_RUNNING : JOB_WAITING;
-        if (!job->abandoned) {
+        if (!job->abandoned && (job->worker != WORKER_COM || state == JOB_RUNNING)) {
             InterlockedIncrement((LONG *)&s_queue[job->worker].running_abandoned);
         }
     }
     job->abandoned = 1;
     LeaveCriticalSection(&s_done_lock);
     return state;
+}
+
+int jobs_answered(Job *job)
+{
+    int abandoned;
+
+    EnterCriticalSection(&s_done_lock);
+    abandoned = job->abandoned;
+    LeaveCriticalSection(&s_done_lock);
+    return abandoned;
 }
 
 int jobs_worker_busy(int worker)
@@ -282,6 +317,21 @@ void jobs_session_ended(void)
     }
     InterlockedIncrement((LONG *)&s_ended);
     SetEvent(s_queue[WORKER_COM].event);
+}
+
+void jobs_com_settled(void)
+{
+    InterlockedDecrement((LONG *)&s_queue[WORKER_COM].running_abandoned);
+}
+
+void jobs_com_result(int unread)
+{
+    InterlockedExchange((LONG *)&s_com_result, unread ? 1 : 0);
+}
+
+int jobs_com_has_result(void)
+{
+    return s_com_result != 0;
 }
 
 LONG jobs_sessions_ended(void)

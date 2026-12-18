@@ -527,6 +527,12 @@ Request: `u32 pid`, `u32 exit_code`. Runs on an `exec` thread, because
 `TerminateProcess` waits for `Win16Mutex`. The pid of the daemon itself
 gives `E_BAD_ARGS`. Response: empty.
 
+A process id names a process only while that process runs. On Windows
+95 retail and Windows 98 SE a process that was started after another
+had ended got the id of the ended one in 23 of 32 runs
+(`docs/TESTING.md`, "The deadlines of COM requests and the late
+result").
+
 ### `PROC_EXEC` (0x0222)
 
 Request: `u32 flags` (`EXEC_*`), `u32 wait_ms`, `u32 max_output`
@@ -685,8 +691,12 @@ The client passes it back as it was received.
   object in that same process. With no next client that server, which
   ends with its last object, ended by itself after about 8 minutes on
   Windows 98, 98 SE and Me, and still ran after 30 minutes on Windows 95
-  retail and the Polish Windows 95 OSR2. The same with the worker
-  process of the daemon as the client was not measured.
+  retail and the Polish Windows 95 OSR2. With the worker process of the
+  daemon as the client, ended by an exception while it held an object
+  or was inside a call, the first part was the same on Windows 95 retail
+  and Windows 98 SE (`docs/TESTING.md`): the server kept running, and
+  the next worker got a new object in that process. How long such a
+  server runs without a next client was not measured again.
 
 ### Values
 
@@ -881,14 +891,21 @@ payload:
   the server is free (M7).
 * **A server that rejects the call** (`SERVERCALL_RETRYLATER`). The
   daemon has OLE make the call again 0.1 s after each rejection (M4:
-  109 to 137 ms lay between two calls), and stops when the next call
-  would come after the deadline of the request. The call then ends with
-  `RPC_E_CALL_REJECTED` (0x80010001). That is the answer to the request
-  when it comes before the deadline, and the late result after an
-  `E_TIMEOUT` when it does not. A call that ended so did not reach the
-  object: the counter of the fixture did not move (M4). For
-  `SERVERCALL_REJECTED` the daemon asks for no second call, and the
-  request ends with `RPC_E_CALL_REJECTED` at once.
+  109 to 137 ms lay between two calls). It stops when the next call
+  would come after the deadline of the request, and when the request
+  has been answered meanwhile: after a `SYS_CANCEL`, which gives
+  `E_TIMEOUT` here as for every call in progress, and after the end of
+  the session. The call then ends with `RPC_E_CALL_REJECTED`
+  (0x80010001). That is the answer to the request when it comes before
+  the deadline, and the late result after an `E_TIMEOUT` when it does
+  not. A call that ended so did not reach the object: the counter of
+  the fixture did not move (M4). For `SERVERCALL_REJECTED` the daemon
+  asks for no second call, and the request ends with
+  `RPC_E_CALL_REJECTED` at once. No release was rejected in the
+  measurements: on Windows 95 retail and Windows 98 SE a `COM_RELEASE`
+  sent while the server rejected calls was answered within 12 ms, and
+  the server ended with its last object while it still rejected calls
+  (`docs/TESTING.md`).
 * **A ui stall.** A call to a local server that runs or is made during a
   stall returns when the stall ends (M5). A new COM request is refused
   during a stall like the commands of the `ui` worker.
@@ -896,7 +913,8 @@ payload:
   returns 0x800706BE, within about 1 s on Windows 95 and 3 to 4 s after
   the end of the process on Windows 98, 98 SE and Me (M11). The next
   call through that handle gives 0x800706BA; the handle still needs its
-  `COM_RELEASE`, which does not wait.
+  `COM_RELEASE`, which does not wait. The server that the next object
+  starts can have the process id of the ended one.
 * **An in-process server that does not return.** The `com` worker
   stays occupied until the worker process of the daemon ends. A release
   build has no command for that but `SYS_RESET`, the restart of Windows.
