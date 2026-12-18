@@ -72,7 +72,9 @@
  *       object.
  *   typeinfo progid [where]
  *       Creates the class of the ProgID and writes what its type
- *       information says: kind, the functions and the variables.
+ *       information says: kind, the functions and the variables with
+ *       their flags. For the description of a dual interface it writes
+ *       the same for the dispatch view of that interface.
  *   unload none|Apartment|Both|Free [seconds]
  *       Writes the word as the ThreadingModel value of TESTSRV.DLL
  *       ("none" deletes the value), creates and releases the in-process
@@ -879,9 +881,10 @@ static void test_kill(void)
     }
 }
 
-/* Writes the name of a member of a type description. */
-static void member_line(ITypeInfo *ti, const char *kind, MEMBERID id, int extra1,
-                        int extra2)
+/* Writes the line of a member of a type description: its id, its name
+   and `rest`. */
+static void member_line(ITypeInfo *ti, const char *label, const char *kind, MEMBERID id,
+                        const char *rest)
 {
     BSTR name = NULL;
     char ansi[64];
@@ -892,7 +895,65 @@ static void member_line(ITypeInfo *ti, const char *kind, MEMBERID id, int extra1
         ansi[sizeof(ansi) - 1] = '\0';
     }
     SysFreeString(name);
-    line("typeinfo: %s id %ld \"%s\" %d %d", kind, (long)id, ansi, extra1, extra2);
+    line("%s: %s id %ld \"%s\" %s", label, kind, (long)id, ansi, rest);
+}
+
+#define TYPE_LINES 100  /* members of each kind that get a line */
+
+/*
+ * Writes what a type description says: its kind, its counts and its
+ * flags, then a line for each function (the invoke kind, the number of
+ * parameters, the function flags, the type of the result) and for each
+ * variable (the variable flags, the type). A GetFuncDesc or GetVarDesc
+ * that fails has a line with its HRESULT. Returns TRUE for the
+ * description of a dual interface: TKIND_INTERFACE with TYPEFLAG_FDUAL.
+ */
+static BOOL type_lines(ITypeInfo *ti, const char *label)
+{
+    TYPEATTR *attr = NULL;
+    char rest[80];
+    BOOL dual;
+    HRESULT hr;
+    UINT i;
+
+    hr = ti->lpVtbl->GetTypeAttr(ti, &attr);
+    line("%s: GetTypeAttr 0x%08lX", label, (unsigned long)hr);
+    if (FAILED(hr) || !attr) {
+        return FALSE;
+    }
+    line("%s: kind %d, %u functions, %u variables, flags 0x%04X", label,
+         (int)attr->typekind, (unsigned)attr->cFuncs, (unsigned)attr->cVars,
+         (unsigned)attr->wTypeFlags);
+    for (i = 0; i < attr->cFuncs && i < TYPE_LINES; i++) {
+        FUNCDESC *fd = NULL;
+
+        hr = ti->lpVtbl->GetFuncDesc(ti, i, &fd);
+        if (FAILED(hr) || !fd) {
+            line("%s: GetFuncDesc(%u) 0x%08lX", label, i, (unsigned long)hr);
+            continue;
+        }
+        wsprintfA(rest, "invkind %d params %d flags 0x%X vt %d", (int)fd->invkind,
+                  (int)fd->cParams, (unsigned)fd->wFuncFlags,
+                  (int)fd->elemdescFunc.tdesc.vt);
+        member_line(ti, label, "function", fd->memid, rest);
+        ti->lpVtbl->ReleaseFuncDesc(ti, fd);
+    }
+    for (i = 0; i < attr->cVars && i < TYPE_LINES; i++) {
+        VARDESC *vd = NULL;
+
+        hr = ti->lpVtbl->GetVarDesc(ti, i, &vd);
+        if (FAILED(hr) || !vd) {
+            line("%s: GetVarDesc(%u) 0x%08lX", label, i, (unsigned long)hr);
+            continue;
+        }
+        wsprintfA(rest, "flags 0x%X vt %d", (unsigned)vd->wVarFlags,
+                  (int)vd->elemdescVar.tdesc.vt);
+        member_line(ti, label, "variable", vd->memid, rest);
+        ti->lpVtbl->ReleaseVarDesc(ti, vd);
+    }
+    dual = attr->typekind == TKIND_INTERFACE && (attr->wTypeFlags & TYPEFLAG_FDUAL) != 0;
+    ti->lpVtbl->ReleaseTypeAttr(ti, attr);
+    return dual;
 }
 
 static void test_typeinfo(void)
@@ -900,11 +961,11 @@ static void test_typeinfo(void)
     OLECHAR progid[64];
     IDispatch *disp;
     ITypeInfo *ti = NULL;
-    TYPEATTR *attr = NULL;
+    ITypeInfo *view = NULL;
+    HREFTYPE ref = 0;
     DWORD clsctx = CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER;
     UINT count = 99;
     HRESULT hr;
-    UINT i;
 
     if (s_words < 2 ||
         !MultiByteToWideChar(CP_ACP, 0, s_word[1], -1, progid, 64)) {
@@ -927,33 +988,19 @@ static void test_typeinfo(void)
         line("typeinfo: GetTypeInfoCount 0x%08lX, count %u", (unsigned long)hr, count);
         hr = disp->lpVtbl->GetTypeInfo(disp, 0, LOCALE_USER_DEFAULT, &ti);
         line("typeinfo: GetTypeInfo 0x%08lX", (unsigned long)hr);
-        if (SUCCEEDED(hr) && ti) {
-            hr = ti->lpVtbl->GetTypeAttr(ti, &attr);
-            line("typeinfo: GetTypeAttr 0x%08lX", (unsigned long)hr);
-        }
-        if (SUCCEEDED(hr) && attr) {
-            line("typeinfo: kind %d, %u functions, %u variables, flags 0x%04X",
-                 (int)attr->typekind, (unsigned)attr->cFuncs, (unsigned)attr->cVars,
-                 (unsigned)attr->wTypeFlags);
-            for (i = 0; i < attr->cFuncs && i < 60; i++) {
-                FUNCDESC *fd = NULL;
-
-                if (SUCCEEDED(ti->lpVtbl->GetFuncDesc(ti, i, &fd)) && fd) {
-                    member_line(ti, "function", fd->memid, (int)fd->invkind,
-                                (int)fd->cParams);
-                    ti->lpVtbl->ReleaseFuncDesc(ti, fd);
-                }
+        if (SUCCEEDED(hr) && ti && type_lines(ti, "typeinfo")) {
+            /* The dispatch view of a dual interface is the type at the
+               index -1 of its implemented types. */
+            hr = ti->lpVtbl->GetRefTypeOfImplType(ti, (UINT)-1, &ref);
+            line("dispatch view: GetRefTypeOfImplType(-1) 0x%08lX", (unsigned long)hr);
+            if (SUCCEEDED(hr)) {
+                hr = ti->lpVtbl->GetRefTypeInfo(ti, ref, &view);
+                line("dispatch view: GetRefTypeInfo 0x%08lX", (unsigned long)hr);
             }
-            for (i = 0; i < attr->cVars && i < 60; i++) {
-                VARDESC *vd = NULL;
-
-                if (SUCCEEDED(ti->lpVtbl->GetVarDesc(ti, i, &vd)) && vd) {
-                    member_line(ti, "variable", vd->memid, (int)vd->wVarFlags,
-                                (int)vd->elemdescVar.tdesc.vt);
-                    ti->lpVtbl->ReleaseVarDesc(ti, vd);
-                }
+            if (SUCCEEDED(hr) && view) {
+                type_lines(view, "dispatch view");
+                view->lpVtbl->Release(view);
             }
-            ti->lpVtbl->ReleaseTypeAttr(ti, attr);
         }
         if (ti) {
             ti->lpVtbl->Release(ti);

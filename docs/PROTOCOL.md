@@ -935,7 +935,10 @@ payload:
   the end of the process on Windows 98, 98 SE and Me (M11). The next
   call through that handle gives 0x800706BA; the handle still needs its
   `COM_RELEASE`, which does not wait. The server that the next object
-  starts can have the process id of the ended one.
+  starts can have the process id of the ended one. When the process is
+  ended while no call waits, the next call fails at once: with
+  0x800706BA on Windows 98 SE and with 0x800706BF on Windows 95 retail
+  (`docs/TESTING.md`, "`COM_MEMBERS`").
 * **An in-process server that does not return.** The `com` worker
   stays occupied until the worker process of the daemon ends. A release
   build has no command for that but `SYS_RESET`, the restart of Windows.
@@ -1020,7 +1023,7 @@ dispatch interface), `str type_name`, `u32 count`, then `count` members:
 | :--- | :--- | :--- |
 | `id` | `i32` | the `DISPID` |
 | `kinds` | `u16` | how the member is called: `COM_METHOD`, `COM_GET`, `COM_PUT` or `COM_PUTREF` for a function; `COM_GET` and `COM_PUT` for a variable, `COM_GET` alone for a read-only one |
-| `vt` | `u16` | `VARTYPE` of the result of the function, or of the variable |
+| `vt` | `u16` | `VARTYPE` of the result of the function, or of the variable, as the type information declares it: `VT_VOID` (24) for a function without a result, and `VT_PTR` (26) or `VT_USERDEFINED` (29) where the declaration names another type |
 | `nparams` | `u16` | parameters of the function; 0 for a variable |
 | `nopt` | `i16` | `cParamsOpt` of the function: optional parameters at the end, -1 when the last parameter takes all further arguments as an array |
 | `nnames` | `u16` | names that follow |
@@ -1030,12 +1033,52 @@ The members are the functions of the type information of the object
 (`IDispatch::GetTypeInfo`), then its variables. A property with a get
 and a put function has two entries with the same `id`. Functions and
 variables with the restricted flag are left out. `truncated` is 1 when
-the object has more than `max_items` members.
+the object has more than `max_items` members. The daemon asks for the
+type information of the user's default locale, the locale of a
+`COM_INVOKE` with `lcid` 0.
+
+* **A dual interface.** `GetTypeInfo` can give the description of the
+  interface itself (`TKIND_INTERFACE` with `TYPEFLAG_FDUAL`), in which
+  every function returns an `HRESULT` and has its result as one more
+  parameter. `WScript.Shell` and `Shell.Application` of Windows 98 SE
+  do. The daemon lists the dispatch view of such a type: `type_kind` is
+  4, and `vt`, `nparams` and the names are those of the member as
+  `COM_INVOKE` calls it. A type of another kind is listed as it is
+  described, and `type_kind` tells which kind it is.
+* **Functions of `IUnknown` and `IDispatch`.** The dispatch view of a
+  dual interface has entries for `QueryInterface`, `AddRef`, `Release`
+  and the four functions of `IDispatch` (ids 0x60000000 to 0x60000002
+  and 0x60010000 to 0x60010003). Where the type library gives them the
+  restricted flag they are left out, as for `Scripting.Dictionary` and
+  `Shell.Application` of Windows 98 SE. The type library of
+  `WScript.Shell` of Windows 98 SE does not, and the seven are in the
+  list. `Invoke` of that object calls them: a `COM_INVOKE` of `AddRef`
+  returned 2 and one of `Release` returned 1, the reference counts of
+  the object that the daemon holds. A client does not call these
+  members.
+* **An entry that is counted and not described.** A function or
+  variable for which `GetFuncDesc` or `GetVarDesc` answers
+  `TYPE_E_ELEMENTNOTFOUND` (0x8002802B) is left out, and the list goes
+  on.
 
 An object without type information gives `E_HRESULT` with
-`COM_STEP_TYPEINFO`: the `HRESULT` of `GetTypeInfo`, or `E_NOTIMPL`
-(0x80004001) when `GetTypeInfoCount` reports none. `GetTypeInfo` is a
-call to the object and can wait like one.
+`COM_STEP_TYPEINFO`: `E_NOTIMPL` (0x80004001) when `GetTypeInfoCount`
+reports none, or when `GetTypeInfo` succeeds and gives no description;
+otherwise the `HRESULT` of `GetTypeInfo`, also when `GetTypeInfoCount`
+itself fails. Every other call for the type information that fails,
+the one for the dispatch view of a dual interface among them, gives its
+`HRESULT` with the same step.
+
+`GetTypeInfoCount` and `GetTypeInfo` are calls to the object and wait
+as a call of a member does (see "What a call can wait for"): for a
+server that is occupied by another call, where the request gets
+`E_TIMEOUT` at its deadline and the list is the late result, and for a
+server that rejects calls, where the request ends with
+`RPC_E_CALL_REJECTED` when the server still rejects them at the
+deadline. For an object whose server process has ended, the request
+fails at once with the `HRESULT` that a call of a member gives
+(0x800706BA on Windows 98 SE, 0x800706BF on Windows 95 retail, each for
+a server that was ended while no call waited).
 
 ### `COM_RESULT` (0x0306)
 

@@ -7,7 +7,8 @@ MCP9X.ModalSrv (MODALSRV.EXE, a local server that ends with its last
 object) and MCP9X.TestSrv (TESTSRV.DLL, an in-process server).
 
 The tests of the deadlines and of the late result use HANG16.EXE as
-well, a 16-bit program that holds Win16Mutex for a time.
+well, a 16-bit program that holds Win16Mutex for a time, and one test of
+COM_MEMBERS uses COMPROBE.EXE as a second client of the local server.
 
 The members of the test object are described at the top of
 src/fixtures/testobj.c.
@@ -2535,6 +2536,368 @@ def test_a_local_server_outlives_the_worker_that_was_its_client(
     finally:
         link.call(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99), ANSWER_MS)
         wait_for_no_server(link)
+
+
+# ---- COM_MEMBERS ----------------------------------------------------------
+
+TKIND_DISPATCH = 4
+VT_HRESULT = 25
+E_NOTIMPL = 0x80004001
+RPC_S_CALL_FAILED_DNE = 0x800706BF
+DISPID_HIDDEN = 19
+DISPID_LASTPUT = 6
+DISPID_TAG = 7
+# MODALSRV.EXE /regserver registers the type library of the test object;
+# the default value of this key is the path of MODALSRV.TLB.
+TYPELIB_KEY = "TypeLib\\{9ECA9FDA-676A-45AF-821E-E590E4F0B988}\\1.0\\0\\win32"
+
+_METHOD, _GET = proto.COM_METHOD, proto.COM_GET
+_PUT, _PUTREF = proto.COM_PUT, proto.COM_PUTREF
+_I4, _DISPATCH, _VARIANT, _VOID = 3, 9, 12, 24
+
+# What COM_MEMBERS lists for the test object (g_testobj_funcs and
+# g_testobj_vars of src/fixtures/testobj.c): the functions without Hidden,
+# which has the restricted flag, then the variables. The type library has
+# names of parameters for the methods only.
+TEST_MEMBERS = (
+    commsg.Member(1, _METHOD, _VARIANT, 1, 0, ("Echo", "what")),
+    commsg.Member(2, _METHOD, _I4, 1, 0, ("ShowModal", "text")),
+    commsg.Member(3, _METHOD, _VOID, 1, 0, ("Sleep", "ms")),
+    commsg.Member(4, _METHOD, _I4, 0, 0, ("Counter",)),
+    commsg.Member(5, _GET, _VARIANT, 0, 0, ("Value",)),
+    commsg.Member(5, _PUT, _VOID, 1, 0, ("Value",)),
+    commsg.Member(5, _PUTREF, _VOID, 1, 0, ("Value",)),
+    commsg.Member(8, _METHOD, _VOID, 3, 1, ("Raise", "code", "text", "deferred")),
+    commsg.Member(9, _METHOD, _DISPATCH, 1, 1, ("Child", "ms")),
+    commsg.Member(10, _METHOD, _I4, 2, 1, ("Opt", "a", "b")),
+    commsg.Member(11, _METHOD, _VARIANT, 2, 0, ("MakeArray", "rows", "cols")),
+    commsg.Member(12, _METHOD, _VARIANT, 1, 0, ("MakeObjects", "n")),
+    commsg.Member(13, _METHOD, _VOID, 2, 1, ("Reject", "ms", "mode")),
+    commsg.Member(14, _METHOD, _VOID, 0, 0, ("Crash",)),
+    commsg.Member(15, _METHOD, _VOID, 0, 0, ("Quit",)),
+    commsg.Member(16, _GET, _I4, 0, 0, ("ProcessId",)),
+    commsg.Member(17, _GET, _I4, 0, 0, ("ThreadId",)),
+    commsg.Member(18, _METHOD, _VARIANT, 1, 0, ("Exotic", "kind")),
+    commsg.Member(20, _METHOD, _VOID, 1, 0, ("Linger", "ms")),
+    commsg.Member(DISPID_TAG, _GET | _PUT, _VARIANT, 0, 0, ("Tag",)),
+    commsg.Member(DISPID_LASTPUT, _GET, _I4, 0, 0, ("LastPut",)),
+)
+# Hidden is the last function of the type: with this limit the list ends
+# before it, and the variables follow it.
+FUNCTIONS_LISTED = 19
+
+
+def members_request(
+    link: Link, handle: int, max_items: int = 0, timeout_ms: int = ANSWER_MS
+) -> Frame:
+    return link.call(
+        proto.COM_MEMBERS, commsg.pack_members(handle, max_items), timeout_ms
+    )
+
+
+def members(link: Link, handle: int, max_items: int = 0) -> commsg.Members:
+    """COM_MEMBERS that must succeed."""
+    answer = members_request(link, handle, max_items)
+    assert answer.status == proto.OK, answer.describe()
+    return commsg.parse_members(answer.payload)
+
+
+@SERVERS
+def test_the_members_of_the_test_object(com: Link, server: str) -> None:
+    # Wine counts 7 functions more for this type than it describes
+    # (docs/TESTING.md, "The fixtures"): there this test also shows that
+    # the daemon leaves out what GetFuncDesc does not find.
+    handle = create(com, server)
+    assert members(com, handle) == commsg.Members(
+        False, TKIND_DISPATCH, "ITestObj", TEST_MEMBERS
+    )
+    # The list is read from the type information: no member was called.
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    assert late_result(com) == NO_RESULT
+    released(com, handle)
+
+
+def test_a_restricted_function_is_no_member(com: Link) -> None:
+    handle = create(com, INPROC)
+    # The object has the function, and Invoke calls it.
+    assert call(com, handle, "Hidden") == commsg.i4(7)
+    assert call(com, handle, DISPID_HIDDEN) == commsg.i4(7)
+    listed = members(com, handle).members
+    assert DISPID_HIDDEN not in [member.id for member in listed]
+    assert "Hidden" not in [member.names[0] for member in listed]
+    released(com, handle)
+
+
+def test_a_read_only_variable_is_listed_without_put(com: Link) -> None:
+    handle = create(com, INPROC)
+    kinds = {
+        member.names[0]: member.kinds
+        for member in members(com, handle).members
+        if member.id in (DISPID_TAG, DISPID_LASTPUT)
+    }
+    assert kinds == {"Tag": _GET | _PUT, "LastPut": _GET}
+    released(com, handle)
+
+
+def test_max_items_cuts_the_list_of_members(com: Link) -> None:
+    handle = create(com, INPROC)
+    count = len(TEST_MEMBERS)
+    # The type has one entry more than the list, the restricted Hidden:
+    # it is no member that a list of `count` lacks.
+    for limit, truncated in (
+        (count + 1, False),
+        (count, False),
+        (count - 1, True),
+        (FUNCTIONS_LISTED, True),
+        (1, True),
+    ):
+        found = members(com, handle, limit)
+        assert found.truncated is truncated, limit
+        assert found.members == TEST_MEMBERS[:limit], limit
+        assert (found.type_kind, found.type_name) == (TKIND_DISPATCH, "ITestObj")
+    released(com, handle)
+
+
+def test_members_of_no_handle_of_the_session(com: Link) -> None:
+    handle = create(com, INPROC)
+    released(com, handle)
+    for value in (handle, 0, 0x12345):
+        answer = members_request(com, value)
+        assert answer.status == proto.E_BAD_ARGS, answer.describe()
+        assert answer.payload == b""
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"", U32.pack(1), U32.pack(1) + b"\x00" * 3, U32.pack(1) + U32.pack(0) + b"\x00"],
+    ids=["empty", "handle-only", "short", "byte-after"],
+)
+def test_members_requests_that_are_not_valid(com: Link, payload: bytes) -> None:
+    answer = com.call(proto.COM_MEMBERS, payload, ANSWER_MS)
+    assert answer.status == proto.E_BAD_ARGS, answer.describe()
+    assert answer.payload == b""
+
+
+@SERVERS
+def test_an_object_that_reports_no_type_information(com: Link, server: str) -> None:
+    """The test object loads its type information from the registered
+    type library at each call. While the registered path names no file,
+    its GetTypeInfoCount reports 0 and its GetTypeInfo fails.
+    """
+    codec = codec_of(com)
+    root = regmsg.root_value("HKCR")
+    value = regmsg.pack_reg_value_ref(root, TYPELIB_KEY, "", codec)
+    registered = com.call(proto.REG_GET, value)
+    assert registered.status == proto.OK, registered.describe()
+    value_type, data = regmsg.parse_reg_get(registered.payload)
+    handle = create(com, server)
+    assert members(com, handle).members == TEST_MEMBERS
+    nowhere = regmsg.encode_value(regmsg.REG_SZ, "C:\\NOSUCH.TLB", codec)
+    try:
+        changed = com.call(
+            proto.REG_SET,
+            regmsg.pack_reg_set(root, TYPELIB_KEY, "", regmsg.REG_SZ, nowhere, codec),
+        )
+        assert changed.status == proto.OK, changed.describe()
+        # The daemon answers for the count of 0 and does not ask further:
+        # GetTypeInfo of the object would give the HRESULT of
+        # LoadRegTypeLib.
+        assert failure(members_request(com, handle)) == (
+            E_NOTIMPL,
+            proto.COM_STEP_TYPEINFO,
+        )
+    finally:
+        restored = com.call(
+            proto.REG_SET,
+            regmsg.pack_reg_set(root, TYPELIB_KEY, "", value_type, data, codec),
+        )
+        assert restored.status == proto.OK, restored.describe()
+    assert members(com, handle).members == TEST_MEMBERS
+    released(com, handle)
+
+
+def test_the_members_of_an_object_whose_server_is_gone(com: Link) -> None:
+    # Windows 9x only, as test_a_server_that_is_ended_during_a_call.
+    need_windows_9x(com, "the HRESULTs are those of the OLE of Windows 9x")
+    handle = create(com, LOCAL)
+    (pid,) = server_pids(com)
+    killed = com.call(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99), ANSWER_MS)
+    assert killed.status == proto.OK, killed.describe()
+    # GetTypeInfoCount fails as every call to this object does, and the
+    # daemon then answers with the HRESULT of GetTypeInfo: 0x800706BA on
+    # Windows 98 SE, 0x800706BF on Windows 95 retail, at once.
+    answer = members_request(com, handle)
+    hresult, step = failure(answer)
+    assert step == proto.COM_STEP_TYPEINFO
+    assert hresult in (RPC_S_SERVER_UNAVAILABLE, RPC_S_CALL_FAILED_DNE)
+    called = invoke_failure(invoke(com, handle, "Counter"))
+    assert (called.hresult, called.step) == (hresult, proto.COM_STEP_NAME)
+    print(f"{hresult:#010x}")
+    released(com, handle)
+    assert not server_pids(com)
+
+
+def test_members_wait_until_a_server_that_rejects_calls_takes_them(com: Link) -> None:
+    need_windows_9x(com, NO_FILTER)
+    handle = create(com, LOCAL)
+    before = guest_tick(com)
+    assert call(com, handle, "Reject", commsg.i4(1500)) == commsg.empty()
+    # GetTypeInfoCount and GetTypeInfo are calls to the object: the
+    # daemon has OLE repeat them as it does a call of a member.
+    assert members(com, handle).members == TEST_MEMBERS
+    assert (guest_tick(com) - before) & 0xFFFFFFFF >= 1400
+    assert late_result(com) == NO_RESULT
+    released(com, handle)
+
+
+def test_members_that_are_rejected_until_the_deadline(com: Link) -> None:
+    need_windows_9x(com, NO_FILTER)
+    handle = create(com, LOCAL)
+    assert call(com, handle, "Reject", commsg.i4(4000)) == commsg.empty()
+    before = guest_tick(com)
+    target = com.send_request(
+        proto.COM_MEMBERS, commsg.pack_members(handle, 0), 1500
+    )
+    answer = com.recv_response(target)
+    took = (guest_tick(com) - before) & 0xFFFFFFFF
+    # As for a call of a member
+    # (test_a_call_that_is_rejected_until_its_deadline_ends_as_rejected):
+    # the rejection comes shortly before the deadline, or after it as
+    # the late result.
+    if answer.status == proto.E_TIMEOUT:
+        assert answer.payload == b""
+        result = collect(com, target, proto.COM_MEMBERS)
+        status, payload = result.status, result.payload
+        print("the rejection came after the deadline: late result")
+    else:
+        status, payload = answer.status, answer.payload
+        print("the rejection came before the deadline")
+        assert late_result(com) == NO_RESULT
+    assert 1200 <= took < 2500, f"answered after {took} ms"
+    assert status == proto.E_HRESULT
+    found = commsg.parse_failure(payload)
+    assert (found.hresult, found.step) == (
+        RPC_E_CALL_REJECTED,
+        proto.COM_STEP_TYPEINFO,
+    )
+    # The next request is repeated until the server takes calls again.
+    assert members(com, handle).members == TEST_MEMBERS
+    released(com, handle)
+
+
+def probe_runs(link: Link, pid: int) -> bool:
+    answer = link.call(proto.PROC_LIST)
+    assert answer.status == proto.OK, answer.describe()
+    return any(
+        int(str(process["pid"])) == pid
+        and ("\\" + str(process["exe"]).upper()).endswith("\\COMPROBE.EXE")
+        for process in procmsg.parse_proc_list(answer.payload, codec_of(link))
+    )
+
+
+def test_members_of_a_server_that_another_client_keeps_in_a_call(
+    com: Link, com_servers: ComServers
+) -> None:
+    """COMPROBE.EXE sleepcall 4000 creates an object of the running local
+    server and calls its Sleep(4000). The server takes no other call
+    meanwhile: the calls of COM_MEMBERS wait, the request is answered at
+    its deadline, and the list is the late result.
+    """
+    handle = create(com, LOCAL)
+    direct = members_request(com, handle)
+    assert direct.status == proto.OK, direct.describe()
+    report = com_servers.path("PROBE.TXT")
+    payload = procmsg.pack_proc_exec(
+        0,
+        0,
+        0,
+        f"{com_servers.path('COMPROBE.EXE')} {report} sleepcall 4000",
+        com_servers.directory,
+        com_servers.codec,
+    )
+    started = com.call(proto.PROC_EXEC, payload, ANSWER_MS)
+    assert started.status == proto.OK, started.describe()
+    pid = int(str(procmsg.parse_proc_exec(started.payload)["pid"]))
+    try:
+        # Until the probe is inside its call, the list comes at once.
+        at_once = 0
+        end = time.monotonic() + 15.0
+        while True:
+            assert time.monotonic() < end, "no request waited for the server"
+            target = com.send_request(
+                proto.COM_MEMBERS, commsg.pack_members(handle, 0), 500
+            )
+            answer = com.recv_response(target)
+            if answer.status == proto.OK:
+                assert answer.payload == direct.payload
+                at_once += 1
+            elif answer.status == proto.E_BUSY:
+                # The com thread had not taken the request within its
+                # deadline, while the probe started. Such a request is
+                # never run, and the client sends it again.
+                print("not started within the deadline: sent again")
+                assert answer.payload == b""
+            else:
+                break
+            time.sleep(0.1)
+        print(f"{at_once} requests were answered before the call of the probe")
+        assert answer.status == proto.E_TIMEOUT, answer.describe()
+        assert answer.payload == b""
+        assert health_counts(com) == (proto.HEALTH_COM_BUSY, 1)
+        busy = members_request(com, handle)
+        assert busy.status == proto.E_BUSY, busy.describe()
+        result = collect(com, target, proto.COM_MEMBERS)
+        assert (result.status, result.payload) == (proto.OK, direct.payload)
+        assert health_counts(com) == (0, 0)
+        # The files of the fixture are removed after the module: the
+        # probe must have ended by then.
+        end = time.monotonic() + 15.0
+        while probe_runs(com, pid):
+            assert time.monotonic() < end, "COMPROBE.EXE still runs"
+            time.sleep(0.25)
+    finally:
+        if probe_runs(com, pid):
+            com.call(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99), ANSWER_MS)
+        com.call(proto.FS_DELETE, fsmsg.pack_path(report, com_servers.codec))
+    released(com, handle)
+
+
+# In-process classes of Windows; which of them a system has is in
+# docs/TESTING.md, "Stock classes". Windows 95 retail has none.
+STOCK_CLASSES = (
+    "Scripting.Dictionary",
+    "Scripting.FileSystemObject",
+    "WScript.Shell",
+    "Shell.Application",
+)
+
+
+@pytest.mark.parametrize("progid", STOCK_CLASSES)
+def test_the_members_of_a_stock_class_are_those_that_invoke_takes(
+    com: Link, progid: str
+) -> None:
+    """GetTypeInfo of WScript.Shell and of Shell.Application of Windows
+    98 SE gives the description of the dual interface, in which every
+    function returns an HRESULT and has its result as a parameter. The
+    daemon lists the dispatch view of such a type.
+    """
+    answer = com.call(proto.COM_CREATE, create_request(progid), ANSWER_MS)
+    if answer.status == proto.E_HRESULT:
+        _, step = failure(answer)
+        if step == proto.COM_STEP_CLASS:
+            pytest.skip(f"{progid} is not registered")
+    assert answer.status == proto.OK, answer.describe()
+    (handle,) = U32.unpack(answer.payload)
+    found = members(com, handle)
+    print(f"{found.type_name}: {len(found.members)} members")
+    assert found.type_kind == TKIND_DISPATCH
+    assert not found.truncated
+    assert found.members
+    for member in found.members:
+        assert member.vt != VT_HRESULT, member
+        assert member.names[0], member
+        assert len(member.names) <= member.nparams + 1, member
+    released(com, handle)
 
 
 # ---- COM_GET_ACTIVE -------------------------------------------------------

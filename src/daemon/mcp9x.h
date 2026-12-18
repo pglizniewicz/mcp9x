@@ -297,6 +297,7 @@ void com_create(Job *job);
 void com_get_active(Job *job);
 void com_release(Job *job);
 void com_invoke(Job *job);
+void com_members(Job *job);
 void com_result(Job *job);
 /* Main thread, before the threads exist: draws the first handle values. */
 void com_init(void);

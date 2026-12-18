@@ -44,9 +44,10 @@ tools of a server built in this process. Their rules:
 
 The tests of the COM commands (test_com.py) use the fixture `com_servers`.
 It copies MODALSRV.EXE and TESTSRV.DLL from build/fixtures to the guest
-and registers them; after the last test of the module it removes the
-registration and the files. Without CAP_COM in the hello, or without the
-two files on the host (`make fixtures`), these tests are skipped.
+and registers them, and copies HANG16.EXE and COMPROBE.EXE, which some
+tests run; after the last test of the module it removes the registration
+and the files. Without CAP_COM in the hello, or without these files on
+the host (`make fixtures`), these tests are skipped.
 """
 
 from __future__ import annotations
@@ -687,8 +688,10 @@ def guest_run(
 # ---- the COM test servers ------------------------------------------------
 
 FIXTURES = Path(__file__).resolve().parents[2] / "build" / "fixtures"
-# HANG16.EXE is for the test of a COM call during a stall.
-COM_FILES = ("MODALSRV.EXE", "TESTSRV.DLL", "HANG16.EXE")
+# HANG16.EXE is for the test of a COM call during a stall. COMPROBE.EXE
+# is a second client of the local server: its `sleepcall` keeps the
+# server in a call.
+COM_FILES = ("MODALSRV.EXE", "TESTSRV.DLL", "HANG16.EXE", "COMPROBE.EXE")
 # What MODALSRV.EXE /regserver writes next to itself.
 COM_WRITTEN = ("MODALSRV.TLB",)
 COM_CHUNK = 0x4000
@@ -746,9 +749,9 @@ def com_servers(
 ) -> Iterator[ComServers]:
     """Registers MODALSRV.EXE and TESTSRV.DLL on the guest for one module.
 
-    HANG16.EXE is copied to the same directory. The fixture has a session
-    of its own while it sets up and while it cleans up, and none in
-    between: the tests open theirs.
+    HANG16.EXE and COMPROBE.EXE are copied to the same directory. The
+    fixture has a session of its own while it sets up and while it cleans
+    up, and none in between: the tests open theirs.
     """
     missing = [name for name in COM_FILES if not (FIXTURES / name).is_file()]
     if missing:

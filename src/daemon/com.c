@@ -22,8 +22,9 @@
  *
  * The calls that make, query, call and release an object
  * (CoCreateInstance, GetActiveObject, QueryInterface, GetIDsOfNames,
- * Invoke, the deferred fill-in function of an EXCEPINFO, Release, and the
- * VariantClear of a result) go through com_guarded(): an in-process
+ * Invoke, the deferred fill-in function of an EXCEPINFO, Release, the
+ * VariantClear of a result, GetTypeInfoCount, GetTypeInfo and the calls
+ * of the ITypeInfo that it gives) go through com_guarded(): an in-process
  * server runs in this process, and an exception in it must not end the
  * worker (docs/TESTING.md, M8). CLSIDFromProgID, CLSIDFromString and
  * the VariantChangeTypeEx of a result (comvar.c) go through it too,
@@ -1135,6 +1136,403 @@ void com_invoke(Job *job)
     }
     for (i = 0; i < made; i++) {
         cv_arg_free(&args[nargs - 1 - i]);
+    }
+}
+
+/* ---- COM_MEMBERS ---------------------------------------------------- */
+
+#define MEMBERS_DEFAULT 1000    /* max_items 0 */
+
+/*
+ * One walk through the type information of an object. GetTypeInfoCount
+ * and GetTypeInfo are calls to the object; the ITypeInfo that they give
+ * is code of OLE for a type library, or code of the server. Every call
+ * of either goes through com_guarded(). After an exception the walk
+ * neither reads nor frees what the call was to fill in.
+ */
+typedef struct {
+    IDispatch *disp;
+    ITypeInfo *info;
+    ITypeInfo *other;       /* the dispatch view of a dual interface */
+    UINT       infos;       /* what GetTypeInfoCount reported */
+    TYPEATTR  *attr;
+    TYPEKIND   kind;        /* these four are copied from the TYPEATTR */
+    WORD       flags;
+    WORD       nfuncs;
+    WORD       nvars;
+    BSTR       type_name;
+    UINT       index;       /* of the function, or of the variable */
+    FUNCDESC  *func;
+    VARDESC   *var;
+    MEMBERID   id;
+    BSTR      *names;
+    UINT       room;        /* elements of names */
+    UINT       asked;       /* names that GetNames may return */
+    UINT       got;         /* names that it returned */
+} Walk;
+
+static HRESULT call_info_count(void *ctx)
+{
+    Walk *w = (Walk *)ctx;
+
+    return w->disp->lpVtbl->GetTypeInfoCount(w->disp, &w->infos);
+}
+
+static HRESULT call_info(void *ctx)
+{
+    Walk *w = (Walk *)ctx;
+
+    return w->disp->lpVtbl->GetTypeInfo(w->disp, 0, LOCALE_USER_DEFAULT, &w->info);
+}
+
+static HRESULT call_attr(void *ctx)
+{
+    Walk *w = (Walk *)ctx;
+
+    return w->info->lpVtbl->GetTypeAttr(w->info, &w->attr);
+}
+
+static HRESULT call_attr_free(void *ctx)
+{
+    Walk *w = (Walk *)ctx;
+
+    w->info->lpVtbl->ReleaseTypeAttr(w->info, w->attr);
+    return S_OK;
+}
+
+/* The dispatch view of the dual interface that w->info describes: the
+   type that OLE Automation documents at the index -1 of the implemented
+   types of such an interface. */
+static HRESULT call_dual(void *ctx)
+{
+    Walk *w = (Walk *)ctx;
+    HREFTYPE ref = 0;
+    HRESULT hr;
+
+    hr = w->info->lpVtbl->GetRefTypeOfImplType(w->info, (UINT)-1, &ref);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    return w->info->lpVtbl->GetRefTypeInfo(w->info, ref, &w->other);
+}
+
+static HRESULT call_type_name(void *ctx)
+{
+    Walk *w = (Walk *)ctx;
+
+    return w->info->lpVtbl->GetDocumentation(w->info, MEMBERID_NIL, &w->type_name, NULL,
+                                             NULL, NULL);
+}
+
+static HRESULT call_func(void *ctx)
+{
+    Walk *w = (Walk *)ctx;
+
+    return w->info->lpVtbl->GetFuncDesc(w->info, w->index, &w->func);
+}
+
+static HRESULT call_func_free(void *ctx)
+{
+    Walk *w = (Walk *)ctx;
+
+    w->info->lpVtbl->ReleaseFuncDesc(w->info, w->func);
+    return S_OK;
+}
+
+static HRESULT call_var(void *ctx)
+{
+    Walk *w = (Walk *)ctx;
+
+    return w->info->lpVtbl->GetVarDesc(w->info, w->index, &w->var);
+}
+
+static HRESULT call_var_free(void *ctx)
+{
+    Walk *w = (Walk *)ctx;
+
+    w->info->lpVtbl->ReleaseVarDesc(w->info, w->var);
+    return S_OK;
+}
+
+static HRESULT call_names(void *ctx)
+{
+    Walk *w = (Walk *)ctx;
+
+    return w->info->lpVtbl->GetNames(w->info, w->id, w->names, w->asked, &w->got);
+}
+
+/* Appends a text of the type information as a `str` and frees it. */
+static void put_name(Buf *out, BSTR text)
+{
+    u32 len = text ? (u32)SysStringLen(text) * 2 : 0;
+
+    buf_str(out, (const char *)text, len > 0xFFFEUL ? 0xFFFEUL : len);
+    SysFreeString(text);
+}
+
+/* TRUE when a call of the walk failed; the response of the job is the
+   failure then. */
+static int walk_failed(Job *job, DWORD fault, HRESULT hr)
+{
+    if (!fault && SUCCEEDED(hr)) {
+        return 0;
+    }
+    fail_hresult(job, MCP9X_COM_STEP_TYPEINFO, hr, fault);
+    return 1;
+}
+
+/*
+ * Appends one member: its fields, then the names that GetNames has for
+ * its id, the name of the member and at most `nparams` names of
+ * parameters. Returns FALSE when the response of the job is a failure.
+ */
+static int put_member(Job *job, Walk *w, MEMBERID id, u16 kinds, VARTYPE vt, u16 nparams,
+                      SHORT nopt)
+{
+    UINT need = (UINT)nparams + 1;
+    HRESULT hr;
+    DWORD fault;
+    UINT i;
+
+    if (need > w->room) {
+        mem_free(w->names);
+        w->room = 0;
+        w->names = (BSTR *)mem_alloc(need * sizeof(BSTR));
+        if (!w->names) {
+            job_fail_win32(job, ERROR_NOT_ENOUGH_MEMORY);
+            return 0;
+        }
+        w->room = need;
+    }
+    mem_zero(w->names, need * sizeof(BSTR));
+    w->id = id;
+    w->asked = need;
+    w->got = 0;
+    fault = com_guarded(call_names, w, &hr);
+    if (walk_failed(job, fault, hr)) {
+        return 0;
+    }
+    if (w->got > need) {
+        w->got = need;
+    }
+    buf_u32(&job->out, (u32)id);
+    buf_u16(&job->out, kinds);
+    buf_u16(&job->out, (u16)vt);
+    buf_u16(&job->out, nparams);
+    buf_u16(&job->out, (u16)nopt);
+    buf_u16(&job->out, (u16)w->got);
+    for (i = 0; i < w->got; i++) {
+        put_name(&job->out, w->names[i]);
+    }
+    return 1;
+}
+
+/* Reads the TYPEATTR of w->info into w->kind, flags, nfuncs and nvars.
+   Returns FALSE when the response of the job is a failure. */
+static int walk_attr(Job *job, Walk *w)
+{
+    HRESULT hr = E_UNEXPECTED;
+    DWORD fault;
+
+    w->attr = NULL;
+    fault = com_guarded(call_attr, w, &hr);
+    if (walk_failed(job, fault, hr)) {
+        return 0;
+    }
+    if (!w->attr) {
+        fail_hresult(job, MCP9X_COM_STEP_TYPEINFO, E_UNEXPECTED, 0);
+        return 0;
+    }
+    w->kind = w->attr->typekind;
+    w->flags = w->attr->wTypeFlags;
+    w->nfuncs = w->attr->cFuncs;
+    w->nvars = w->attr->cVars;
+    fault = com_guarded(call_attr_free, w, &hr);
+    return !walk_failed(job, fault, hr);
+}
+
+/*
+ * The members of the type information: the functions, then the
+ * variables, without those that have the restricted flag, `limit` at
+ * most. One more member than that sets `truncated` in the response.
+ *
+ * GetTypeInfo of an object with a dual interface can give the
+ * description of the interface (TKIND_INTERFACE), in which every
+ * function returns an HRESULT and has its result as one more parameter.
+ * WScript.Shell and Shell.Application of Windows 98 SE do. The walk
+ * takes the dispatch view of such a type, which describes the members as
+ * Invoke takes them.
+ *
+ * A function or variable below the count of the TYPEATTR for which
+ * GetFuncDesc or GetVarDesc answers TYPE_E_ELEMENTNOTFOUND is left out,
+ * and the walk goes on. Wine 11.23 counts 27 functions for the type of
+ * the test servers, which has 20, and answers so for the last 7
+ * (docs/TESTING.md, "The fixtures"); Windows 95 retail and Windows 98 SE
+ * count 20. Every other failure of a call ends the walk with that
+ * failure.
+ */
+static void members(Job *job, Walk *w, u32 limit)
+{
+    HRESULT hr = E_UNEXPECTED;
+    DWORD fault;
+    u32 count = 0;
+    u32 count_at;
+    int truncated = 0;
+    int ok = 1;
+    UINT i;
+
+    fault = com_guarded(call_info_count, w, &hr);
+    if (fault) {
+        fail_hresult(job, MCP9X_COM_STEP_TYPEINFO, hr, fault);
+        return;
+    }
+    if (SUCCEEDED(hr) && w->infos == 0) {
+        fail_hresult(job, MCP9X_COM_STEP_TYPEINFO, E_NOTIMPL, 0);
+        return;
+    }
+    /* A GetTypeInfoCount that failed leaves the answer to GetTypeInfo. */
+    fault = com_guarded(call_info, w, &hr);
+    if (walk_failed(job, fault, hr)) {
+        w->info = NULL;
+        return;
+    }
+    if (!w->info) {
+        fail_hresult(job, MCP9X_COM_STEP_TYPEINFO, E_NOTIMPL, 0);
+        return;
+    }
+    if (!walk_attr(job, w)) {
+        return;
+    }
+    if (w->kind == TKIND_INTERFACE && (w->flags & TYPEFLAG_FDUAL)) {
+        fault = com_guarded(call_dual, w, &hr);
+        if (walk_failed(job, fault, hr)) {
+            w->other = NULL;
+            return;
+        }
+        if (!w->other) {
+            fail_hresult(job, MCP9X_COM_STEP_TYPEINFO, E_UNEXPECTED, 0);
+            return;
+        }
+        release(w->info);
+        w->info = w->other;
+        w->other = NULL;
+        if (!walk_attr(job, w)) {
+            return;
+        }
+    }
+    fault = com_guarded(call_type_name, w, &hr);
+    if (walk_failed(job, fault, hr)) {
+        return;
+    }
+    buf_u8(&job->out, 0);
+    buf_u16(&job->out, (u16)w->kind);
+    put_name(&job->out, w->type_name);
+    count_at = job->out.len;
+    buf_u32(&job->out, 0);
+
+    for (i = 0; ok && !truncated && i < w->nfuncs; i++) {
+        w->index = i;
+        w->func = NULL;
+        fault = com_guarded(call_func, w, &hr);
+        if (!fault && hr == TYPE_E_ELEMENTNOTFOUND) {
+            /* Counted and not described: see the comment above. */
+            continue;
+        }
+        if (walk_failed(job, fault, hr)) {
+            return;
+        }
+        if (!w->func) {
+            fail_hresult(job, MCP9X_COM_STEP_TYPEINFO, E_UNEXPECTED, 0);
+            return;
+        }
+        if (!(w->func->wFuncFlags & FUNCFLAG_FRESTRICTED)) {
+            if (count == limit) {
+                truncated = 1;
+            } else {
+                SHORT nparams = w->func->cParams;
+
+                ok = put_member(job, w, w->func->memid, (u16)w->func->invkind,
+                                w->func->elemdescFunc.tdesc.vt,
+                                (u16)(nparams > 0 ? nparams : 0), w->func->cParamsOpt);
+                count++;
+            }
+        }
+        fault = com_guarded(call_func_free, w, &hr);
+        if (ok && walk_failed(job, fault, hr)) {
+            return;
+        }
+    }
+    for (i = 0; ok && !truncated && i < w->nvars; i++) {
+        w->index = i;
+        w->var = NULL;
+        fault = com_guarded(call_var, w, &hr);
+        if (!fault && hr == TYPE_E_ELEMENTNOTFOUND) {
+            continue;
+        }
+        if (walk_failed(job, fault, hr)) {
+            return;
+        }
+        if (!w->var) {
+            fail_hresult(job, MCP9X_COM_STEP_TYPEINFO, E_UNEXPECTED, 0);
+            return;
+        }
+        if (!(w->var->wVarFlags & VARFLAG_FRESTRICTED)) {
+            if (count == limit) {
+                truncated = 1;
+            } else {
+                u16 kinds = MCP9X_COM_GET;
+
+                if (!(w->var->wVarFlags & VARFLAG_FREADONLY)) {
+                    kinds |= MCP9X_COM_PUT;
+                }
+                ok = put_member(job, w, w->var->memid, kinds, w->var->elemdescVar.tdesc.vt,
+                                0, 0);
+                count++;
+            }
+        }
+        fault = com_guarded(call_var_free, w, &hr);
+        if (ok && walk_failed(job, fault, hr)) {
+            return;
+        }
+    }
+    if (!ok) {
+        return;
+    }
+    buf_patch_u32(&job->out, count_at, count);
+    if (truncated && !job->out.failed) {
+        job->out.data[0] = 1;
+    }
+}
+
+void com_members(Job *job)
+{
+    Reader r;
+    Walk w;
+    u32 handle, limit;
+
+    rd_init(&r, job->in, job->in_len);
+    handle = rd_u32(&r);
+    limit = rd_u32(&r);
+    if (r.failed || r.left != 0) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    /* The session has ended since the request came: nobody would get
+       the answer. The object is not called. */
+    if ((u32)g_session_id != job->conn_id) {
+        job_fail(job, MCP9X_E_CANCELLED);
+        return;
+    }
+    mem_zero(&w, sizeof(w));
+    w.disp = com_handle_object(job, handle);
+    if (!w.disp) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    members(job, &w, limit ? limit : MEMBERS_DEFAULT);
+    mem_free(w.names);
+    if (w.info) {
+        release(w.info);
     }
 }
 

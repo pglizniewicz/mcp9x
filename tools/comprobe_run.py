@@ -32,6 +32,10 @@ Steps, run in the order given:
     m7        Release and a call while the server is busy
     m8        Crash in the in-process server and in the local server
     m9        type information; which stock classes have a type library
+    m9stock   the type information of the stock in-process classes that
+              are registered, each read by a COMPROBE of its own, with
+              the dispatch view where the class describes a dual
+              interface. Copies COMPROBE.EXE first and needs no `setup`.
     m10       apichk for the OLE32 and OLEAUT32 functions of Phase 3
     m11       the server process is ended during a call
     m12       when OLE unloads the in-process server, for each
@@ -139,6 +143,14 @@ STOCK_PROGIDS = (
     "Paint.Picture",
     "SoundRec",
     "MSGraph.Application",
+)
+# The stock classes that m9stock creates, in a COMPROBE and not in the
+# daemon: each has an in-process server where it is registered.
+STOCK_INPROC = (
+    "Scripting.Dictionary",
+    "Scripting.FileSystemObject",
+    "WScript.Shell",
+    "Shell.Application",
 )
 
 
@@ -643,6 +655,22 @@ async def step_m9(run: Run) -> None:
         say(f"  {progid}: {clsid} {'; '.join(facts)}")
 
 
+async def step_m9stock(run: Run) -> None:
+    # The step needs the probe alone and no registered test server.
+    data = (ROOT / "build" / "fixtures" / "COMPROBE.EXE").read_bytes()
+    await write_file(run.client, run.path("COMPROBE.EXE"), data)
+    say(f"  COMPROBE.EXE: {len(data)} bytes written")
+    for number, progid in enumerate(STOCK_INPROC):
+        clsid = await reg_default(run, f"{progid}\\CLSID")
+        if clsid is None:
+            say(f"  {progid}: not registered")
+            continue
+        if await reg_default(run, f"CLSID\\{clsid}\\InprocServer32") is None:
+            say(f"  {progid}: no in-process server")
+            continue
+        await run.probe(f"M9S{number}.TXT", f"typeinfo {progid} inproc")
+
+
 async def step_m10(run: Run) -> None:
     say("=== apichk for the OLE32 and OLEAUT32 functions")
     data = (ROOT / "build" / "apichk.exe").read_bytes()
@@ -835,6 +863,7 @@ STEPS = {
     "m7": step_m7,
     "m8": step_m8,
     "m9": step_m9,
+    "m9stock": step_m9stock,
     "m10": step_m10,
     "allowed": step_allowed,
     "m11": step_m11,

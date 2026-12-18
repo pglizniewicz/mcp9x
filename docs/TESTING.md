@@ -1381,6 +1381,10 @@ English Windows 95 OSR2, where it is not registered. `Word.Basic`,
 registered nowhere. The two guests of Windows 95 OSR2 agree in the
 table, and so do the two of Windows 98 SE.
 
+What the type information of `Scripting.Dictionary`,
+`Scripting.FileSystemObject`, `WScript.Shell` and `Shell.Application`
+says on Windows 98 SE is in "`COM_MEMBERS`".
+
 #### The unload of an in-process server (M12, M13)
 
 Measured after the rows of the table, on Windows 95 retail and Windows
@@ -2548,9 +2552,9 @@ after the creation.
 
 **Not covered.**
 
-* `COM_MEMBERS` is not in the daemon yet. `COM_GET_ACTIVE` has no test
-  with a late result; the code that keeps a result does not look at the
-  command, except for `COM_RESULT`.
+* `COM_GET_ACTIVE` has no test with a late result; the code that keeps
+  a result does not look at the command, except for `COM_RESULT`. The
+  late result of `COM_MEMBERS` has a test ("`COM_MEMBERS`").
 * A `COM_CREATE` that is answered at its deadline on Windows 9x: that
   outcome of the test occurred under Wine only.
 * A late result of the largest size (`max_response` minus
@@ -2797,3 +2801,167 @@ after the runs.
 * The test of the hold on the other five systems of the bench.
 * The deadline inside a hold of `Win16Mutex` was measured and is no
   test; the test with `DBG_PULSE_HOLD` covers the status.
+
+### `COM_MEMBERS`
+
+2026-12-18. `com_members()` of the daemon was first run as a
+measurement, with a debug build: under Wine 11.23, on Windows 95 retail
+and on Windows 98 SE. Two results changed the code before a test was
+written, and the text of `docs/PROTOCOL.md` follows the measurements.
+
+**The test object.** Both servers on all three systems: type `ITestObj`,
+kind 4 (`TKIND_DISPATCH`), 21 members in 749 bytes: the 19 functions
+that are not restricted, in the order of `g_testobj_funcs`, then `Tag`
+and `LastPut`. `Hidden` is not in the list. `GetNames` gives the three
+`Value` accessors the name of the member alone; the put functions have
+one parameter and no name for it. `max_items` 20 gives 20 members and
+`truncated` 1, 21 and 22 give 21 members and `truncated` 0.
+
+**Wine counts functions that it does not describe.** `GetTypeAttr`
+reports 27 functions for this type under Wine ("The fixtures"), and
+`GetFuncDesc(20)` answers `TYPE_E_ELEMENTNOTFOUND` (0x8002802B). The
+first build ended the list with that failure: every request for more
+than 18 members got `E_HRESULT`. The daemon now leaves such an entry
+out and goes on. Windows 95 retail and Windows 98 SE count 20.
+
+**A dual interface on Windows 98 SE.** `COMPROBE typeinfo` (step
+`m9stock` of `tools/comprobe_run.py`, record
+`records/comprobe/win98se-stock`) for the in-process stock classes:
+
+| Class | `GetTypeInfo` gives | Dispatch view (`GetRefTypeOfImplType(-1)`) | The 7 functions of `IUnknown` and `IDispatch` | The daemon lists |
+| :--- | :--- | :--- | :--- | :--- |
+| `Scripting.Dictionary` | kind 4, 22 functions | | restricted, as `_NewEnum` | `IDictionary`, 14 members |
+| `Scripting.FileSystemObject` | kind 4, 32 functions | | restricted | `IFileSystem`, 25 members |
+| `WScript.Shell` | kind 3 (`TKIND_INTERFACE`), 9 functions, type flags 0x1140 | kind 4, 16 functions | function flags 0 | `IWshShell`, 16 members |
+| `Shell.Application` | kind 3, 23 functions, type flags 0x1150 | kind 4, 30 functions | restricted | `IShellDispatch`, 23 members |
+
+In the description of kind 3 every function returns `VT_HRESULT` (25)
+and has its result as its last parameter: the first build listed
+`SpecialFolders` of `WScript.Shell` with one parameter and the names
+`SpecialFolders`, `out_pFolders`. The daemon now takes the dispatch view
+of a type of kind 3 with `TYPEFLAG_FDUAL` (0x40): `SpecialFolders` has
+no parameter and `vt` 26 there. Under Wine `GetTypeInfo` of all four
+classes gives kind 4 (`IDictionary` 14 members, `IFileSystem3` 27,
+`IWshShell3` 15, `IShellDispatch6` 39). Windows 95 retail has none of
+the four: `COM_CREATE` fails with 0x800401F3 at `COM_STEP_CLASS`.
+
+**`Invoke` calls the functions of `IUnknown` that a type lists.** On
+Windows 98 SE, `COM_INVOKE` on `WScript.Shell`: `AddRef` returned 2 and
+`Release` returned 1 (`VT_UI4`), by name and by the ids 0x60000001 and
+0x60000002; `GetTypeInfoCount` without an argument gave 0x8002000E
+(`DISP_E_BADPARAMCOUNT`). On `Scripting.Dictionary` and
+`Shell.Application` the same five requests gave 0x80020003
+(`DISP_E_MEMBERNOTFOUND`). `COM_INVOKE` calls what the client names;
+the daemon refuses none of these members. A `Release` without an
+`AddRef` before it takes the reference that the daemon holds. Whether
+the daemon should refuse the seven ids is an open question.
+
+**Waiting.** `COM_MEMBERS` of the local server:
+
+| Case | Windows 95 retail | Windows 98 SE | Wine |
+| :--- | :--- | :--- | :--- |
+| at once after `Reject(1500)`, deadline far | the list after 1570 and 1574 ms | the list after 1610 and 1593 ms | the list after 24 ms (after `Reject(3000)`): Wine does not ask the filter of the server |
+| no `Reject` | 30 ms | 19 ms | |
+| deadline 500 and 1000 ms inside `Reject(3000)` | `E_HRESULT` 0x80010001 at step 6 after 442 and 986 ms, no late result | the same after 419 and 944 ms | |
+| `COMPROBE sleepcall 6000` started 2 s before, deadline 1000 ms | `E_TIMEOUT` at the deadline; `E_BUSY` for a second request; the list as the late result 6346 ms after the start of the probe | the same, 6270 and 6197 ms | |
+| after `PROC_KILL` of the server, no call waiting | `E_HRESULT` 0x800706BF at step 6 within 4 ms | 0x800706BA within 2 ms | |
+
+After the `PROC_KILL`, `Counter` through the same handle gave the same
+`HRESULT` at `COM_STEP_NAME`, and the release was answered `OK`. After a
+call of `Quit`, and after a call of `Crash` that ended with 0x80010105,
+the object still gave its list (Windows 98 SE, 1.5 s after each call).
+
+The times are tick counts of the guest and include the two `SYS_HEALTH`
+requests that read them.
+
+**Without the type library.** With the default value of
+`TypeLib\{9ECA9FDA-676A-45AF-821E-E590E4F0B988}\1.0\0\win32` set to a
+path that names no file, both servers on all three systems gave
+`E_HRESULT` with `E_NOTIMPL` at step 6, for an object created before the
+change as for one created after it; with the value restored, the list
+again. `GetTypeInfoCount` of the test object reports 0 then, and its
+`GetTypeInfo` would return the `HRESULT` of `LoadRegTypeLib`.
+
+**The tests** (`tests/live/test_com.py`, section `COM_MEMBERS`; 20 with
+their parameters):
+
+| Test | What it checks |
+| :--- | :--- |
+| `test_the_members_of_the_test_object` (both servers) | the whole response: `truncated` 0, kind 4, `ITestObj` and the 21 members with every field; `Counter` is 1 afterwards and there is no late result |
+| `test_a_restricted_function_is_no_member` | `COM_INVOKE` calls `Hidden` by name and by id; the list has neither |
+| `test_a_read_only_variable_is_listed_without_put` | `Tag` has `COM_GET` and `COM_PUT`, `LastPut` `COM_GET` alone |
+| `test_max_items_cuts_the_list_of_members` | 22 and 21 give the 21 members and `truncated` 0; 20, 19 and 1 give that many and `truncated` 1. After the 19th member the next entry of the type is the restricted `Hidden` |
+| `test_members_of_no_handle_of_the_session` | a released handle, 0 and a number that was never a handle: `E_BAD_ARGS` |
+| `test_members_requests_that_are_not_valid` (4 payloads) | `E_BAD_ARGS` for 0, 4, 7 and 9 bytes |
+| `test_an_object_that_reports_no_type_information` (both servers) | the registry change above: `E_NOTIMPL` at step 6, and the list again after the value is restored |
+| `test_the_members_of_an_object_whose_server_is_gone` | Windows 9x. After `PROC_KILL`: `E_HRESULT` at step 6 with 0x800706BA or 0x800706BF, the `HRESULT` that `Counter` then gets at step 4 |
+| `test_members_wait_until_a_server_that_rejects_calls_takes_them` | Windows 9x. The list comes 1400 ms or more after `Reject(1500)` |
+| `test_members_that_are_rejected_until_the_deadline` | Windows 9x. Deadline 1500 ms inside `Reject(4000)`: `RPC_E_CALL_REJECTED` at step 6, as the answer or as the late result, 1200 to 2500 ms after the request; the next request gets the list |
+| `test_members_of_a_server_that_another_client_keeps_in_a_call` | `COMPROBE.EXE sleepcall 4000` is started, and the test asks with a deadline of 500 ms until a request is not answered at once. That request gets `E_TIMEOUT`; `SYS_HEALTH` has `HEALTH_COM_BUSY` and `jobs_abandoned` 1; a second request gets `E_BUSY`; the late result is byte for byte the response of a request made before the probe. The test waits for the end of the probe |
+| `test_the_members_of_a_stock_class_are_those_that_invoke_takes` (4 classes) | skipped where `COM_CREATE` fails at `COM_STEP_CLASS`. Kind 4, not truncated, no member with `vt` 25, every member has a name and at most `nparams` names of parameters |
+
+`COMPROBE.EXE` is one of the files that the fixture `com_servers`
+copies. The test with the probe was a measurement first, once on each
+system: the first request that waited was the one sent 391 ms after
+`PROC_EXEC` on Windows 98 SE and the one sent after 265 ms under Wine
+(two were answered at once before it on each), and on Windows 95 retail
+the first one, sent after 18 ms and answered `E_TIMEOUT` at 636 ms. The
+late result came 4167 to 4403 ms after the start of the probe. A request
+that the `com` thread has not started within the 500 ms gets `E_BUSY`;
+the test sends such a request again. No run had one.
+
+**Control builds.** Each is the daemon of this step with one condition
+switched off, and the 20 tests ran against it:
+
+| Build | Where | Tests that failed |
+| :--- | :--- | :--- |
+| A: restricted functions listed, read-only variables with `COM_PUT`, no limit, no `E_NOTIMPL` for a count of 0, no dispatch view | Windows 98 SE | 11. With an assertion of their own: the restricted function (id 19 in the list), the read-only variable (`LastPut` with 6), and the stock classes `WScript.Shell` and `Shell.Application` (kind 3). The other seven compare a list with the 21 members and failed there |
+| B: a `GetTypeInfoCount` that fails is answered with `E_NOTIMPL` | Windows 98 SE | 2: the server that is gone and the rejection until the deadline, both with `E_NOTIMPL` in place of the `HRESULT` of the call |
+| C: no skip of an entry that is not found | Wine | 8: every test that lists the test object |
+| D: no limit, alone | Windows 98 SE | 1: `test_max_items_cuts_the_list_of_members`, at the limit 20 |
+| E: no `E_NOTIMPL` for a count of 0, alone | Windows 98 SE | 2: `test_an_object_that_reports_no_type_information` for both servers, with 0x80029C4A (`TYPE_E_CANTLOADLIBRARY`) |
+
+The skip of build C runs under Wine only, and the dispatch view of
+build A only where a class describes a dual interface: on Windows 98 SE
+in the minimal test set.
+
+**The results**, with the daemon of the commit that adds this section:
+
+| Check | Result |
+| :--- | :--- |
+| `make`, `make hosttest`, `make check-proto`, `make cppcheck`, `make analyze`, `make lint` | passed |
+| `bridge/tests` | 935 passed |
+| `make fixsmoke` | passed |
+| The 20 tests alone, debug build | Windows 95 retail 16 passed, 4 skipped (the stock classes); Windows 98 SE 20 passed; Wine 17 passed, 3 skipped |
+| `tests/live` on Windows 95 retail, debug build | 250 passed, 6 skipped |
+| `tests/live` on Windows 98 SE, debug build | 254 passed, 2 skipped |
+| `tests/live` under Wine, debug build | 228 passed, 28 skipped, no heap message |
+| `tests/live` under Wine, release build | 201 passed, 55 skipped, no heap message |
+
+One run of each. The stock classes in the full runs: `IDictionary` 14
+members, `IFileSystem` 25, `IWshShell` 16 and `IShellDispatch` 23 on
+Windows 98 SE; `IDictionary` 14, `IFileSystem3` 27, `IWshShell3` 15 and
+`IShellDispatch6` 39 under Wine. The rejection came before the deadline
+on both guests.
+
+**Not covered.**
+
+* A restricted variable, and a function with `cParamsOpt` -1: the test
+  object has neither, and no stock class that was listed has one. The
+  daemon passes `cParamsOpt` on as `nopt`.
+* The failures inside the walk: a `GetTypeInfo` that succeeds and gives
+  no description, a failed `GetRefTypeOfImplType` or `GetRefTypeInfo`
+  for a dual interface, a failed `GetTypeAttr`, `GetDocumentation` or
+  `GetNames`, and an exception in any of these calls. No object at hand
+  fails there.
+* A type that is neither a dispatch interface nor a dual interface: the
+  daemon lists it as it is described, and no object at hand has one.
+* A request of a session that has ended before the worker starts it
+  (`E_CANCELLED`, the object is not called): no client sees that answer.
+* A list that does not fit a response (`E_TOO_LARGE`).
+* The stock classes on the five other systems of the bench, and a local
+  server with a dual interface (`InternetExplorer.Application`): no
+  object of it was created.
+* What a `COM_INVOKE` of `Release` or `QueryInterface` does to an object
+  beyond the two calls above.
+* The tool `com_members` of the bridge against this daemon.
