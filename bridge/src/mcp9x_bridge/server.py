@@ -2,11 +2,10 @@
 
 The tools are in the modules `tools_fs`, `tools_reg`, `tools_proc`,
 `tools_ui`, `tools_buttons`, `tools_controls`, `tools_tabs`, `tools_toolbar`,
-`tools_input`, `tools_hw` and `tools_sys` (sys_reset); this file has
-sys_ping, sys_health and sys_info.
-The session
-with the daemon is opened at the first tool call, so the server starts and
-lists its tools while the guest is down.
+`tools_input`, `tools_com`, `tools_hw` and `tools_sys` (sys_reset); this
+file has sys_ping, sys_health and sys_info. The session with the daemon is
+opened at the first tool call, so the server starts and lists its tools
+while the guest is down.
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ from . import (
     __version__,
     health,
     tools_buttons,
+    tools_com,
     tools_controls,
     tools_fs,
     tools_hw,
@@ -47,16 +47,20 @@ SERVER_NAME = "mcp9x-bridge"
 
 INSTRUCTIONS = (
     "Bridge to the MCP9X daemon of a Windows 9x guest: files (fs_*), registry "
-    "(reg_*), processes (proc_*), windows, controls, keyboard and mouse (ui_*) "
-    "and, on Windows 9x, I/O ports and disk sectors (hw_*). When a tool "
-    "fails, or before a long task, call sys_health: it names the state of the "
-    "guest (ok, ui_stalled, worker_down, worker_hung, unreachable, rejected) "
-    "and the way to recover. Text of the guest is in its ANSI code page; a "
-    "character that the code page lacks cannot be sent. A window is named by "
-    "its handle (hwnd), a number from ui_get_window_tree or ui_find_window; "
-    "handles change when a program restarts. A tool that changes the guest "
-    "needs its write class on the bridge and on the daemon; sys_info lists "
-    "the classes in effect."
+    "(reg_*), processes (proc_*), windows, controls, keyboard and mouse (ui_*), "
+    "COM objects through IDispatch (com_*) and, on Windows 9x, I/O ports and "
+    "disk sectors (hw_*). When a tool fails, or before a long task, call "
+    "sys_health: it names the state of the guest (ok, ui_stalled, worker_down, "
+    "worker_hung, unreachable, rejected) and the way to recover. Text of the "
+    "guest is in its ANSI code page; a character that the code page lacks "
+    "cannot be sent. The text of the com_* tools is UTF-16 and has no such "
+    "limit. A window is named by its handle (hwnd), a number from "
+    "ui_get_window_tree or ui_find_window; handles change when a program "
+    "restarts. A COM object is named by a handle from com_create, com_attach "
+    "or a result; a com_* tool that returns `pending` leaves its call running, "
+    "and com_result returns the result. A tool that changes the guest needs "
+    "its write class on the bridge and on the daemon; sys_info lists the "
+    "classes in effect."
 )
 
 
@@ -178,6 +182,7 @@ def build_server(
     tools_tabs.register(server, bridge)
     tools_toolbar.register(server, bridge)
     tools_input.register(server, bridge)
+    tools_com.register(server, bridge)
     tools_hw.register(server, bridge)
     tools_sys.register(server, bridge)
     forbid_unknown_arguments(server)

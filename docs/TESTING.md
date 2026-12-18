@@ -1957,6 +1957,82 @@ one with the option `--long-tests`, the fault of M13, and `Crash` in
 the local server. `make smoke` reported no Wine heap message. The host
 test has 1257 checks, and the tests of the bridge (`bridge/tests`) 621.
 
+### The COM tools of the bridge
+
+The bridge has eight tools for the COM commands
+(`bridge/src/mcp9x_bridge/tools_com.py`): `com_create`, `com_attach`,
+`com_release`, `com_call`, `com_get`, `com_set`, `com_members` and
+`com_result`. `comjson.py` has the JSON form of the values. The checks
+of this section were made on 2026-12-18.
+
+**What the tests run against.** `bridge/tests/fakecom.py` is the model
+of the six COM commands in the fake daemon: classes, objects with
+members, the table of handles, one worker, the deadline rules and the
+late result. It reads and writes values with `commsg.py`; the layouts
+around the values are written in it from `docs/PROTOCOL.md`, with
+`struct` and the `Cursor` of `text.py` and without the other builders and
+parsers of `commsg.py`. `test_tools_com.py` (83 tests) calls the tools
+through the MCP server, and `test_comjson.py` (225 tests) checks the
+JSON form, with the 62 vectors of `tests/vectors/comvalues.txt` among
+its inputs. No tool was called against the real daemon: the daemon of
+commit `504fdbe` has no `COM_MEMBERS`, no `COM_RESULT` and no deadline
+rules for the COM commands.
+
+**The handles.** The bridge keeps the handles that the open session
+received and refuses every other handle without a request; the
+docstring of `tools_com.py` has the rule. A request with a handle is
+checked and written in one step of the event loop and is never sent a
+second time (`Guest.request_once` in `runtime.py`,
+`GuestClient.submit_nowait` in `client.py`), so it cannot reach a
+session other than the one whose handles were checked.
+
+**The arguments of the tools.**
+
+* `flags` takes only the masks of the tool's kind of call: `com_call`
+  takes `METHOD` or `METHOD | GET`, `com_get` takes `GET` or
+  `GET | METHOD`, and `com_set` takes `PUT`, `PUTREF` or both. A call
+  through `com_get` is therefore never a put.
+* `com_set` takes the new value as the last element of `args`, not as an
+  argument of its own. The MCP SDK (`pre_parse_json` in
+  `mcp/server/mcpserver/utilities/func_metadata.py`) parses a string
+  argument as JSON when the annotation of the parameter is not `str`,
+  and takes the result when it is a list, an object or `null`. A text
+  such as `null` or `[1, 2]` would not arrive as a text. Inside a list
+  such a text arrives as a text
+  (`test_a_text_that_looks_like_json_stays_a_text`).
+* `reg_set_value` has such a parameter (`value: str | int | list[str]`).
+  A probe against the fake daemon showed that with the type `REG_SZ` the
+  texts `null`, `[1, 2]`, `["a", "b"]` and `{"a": 1}` are refused, and
+  that `true`, `5` and `plain` are stored as text. The tool was not
+  changed.
+* A request that is answered with `E_TIMEOUT` is no tool error: the
+  result is `{pending, call, hint}`, and its audit record has the status
+  `E_TIMEOUT` and the detail `pending, call N`.
+* A `timeout_ms` other than 0 is refused when the deadline of the
+  request would exceed 600000 ms. That is `MAX_TIMEOUT_MS` of
+  `src/daemon/mcp9x.h`; `proto/mcp9x.def` and `docs/PROTOCOL.md` do not
+  have the number, and `runtime.py` has a copy of it.
+
+**The results.** `uv run --project bridge pytest bridge/tests`: 933
+passed. `ruff check bridge/` reports nothing.
+
+**`E_TOO_LARGE` for a request that was not run.** `route()` in
+`src/daemon/net.c` answers `E_TOO_LARGE` when the daemon has no memory
+for the job of a request, and the request is not run. The COM section of
+`docs/PROTOCOL.md` has `E_BUSY` and `E_UI_STALLED` for a request that
+did not start and `E_TOO_LARGE` only for a call that was made, so this
+answer does not follow the protocol for a COM command. The payload is
+empty in both cases. The bridge therefore removes the
+handle of a `com_release` that got this answer from its set, although
+the daemon still has the object; the daemon releases it when the session
+ends. No test covers this case.
+
+**Not covered.** No test reads a late result of `COM_GET_ACTIVE` (it
+shares its branch with `COM_CREATE`) or one of a command that the
+bridge does not know. When the MCP client gives up a tool call while
+its COM request waits, the bridge does not record the handles of the
+response: the objects stay in the daemon until the session ends.
+
 ### The imports of the daemon and `uuid.lib`
 
 Both builds import the same 191 functions, which are the 191 names of

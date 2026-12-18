@@ -37,6 +37,8 @@ READ_ONLY = {
     "ui_header_get",
     "ui_toolbar_get",
     "ui_button_get",
+    "com_members",
+    "com_result",
 }
 # Tools that add or change state without the loss of data.
 CHANGES = {
@@ -51,6 +53,11 @@ CHANGES = {
     "ui_combo_select",
     "ui_tab_select",
     "ui_button_set_check",
+    # A property read and a release run code of the server.
+    "com_create",
+    "com_attach",
+    "com_get",
+    "com_release",
 }
 DESTRUCTIVE = {
     "fs_write",
@@ -74,7 +81,13 @@ DESTRUCTIVE = {
     "ui_type_text",
     "sys_reset",
     "ui_toolbar_press",
+    "com_call",
+    "com_set",
 }
+# Tools that change the guest and check no write class: the daemon checks
+# none for COM_RELEASE, and without W_GENERAL no handle exists that the
+# tool could take (docs/PROTOCOL.md, "Common rules of the tool commands").
+NO_WRITE_CLASS = {"com_release"}
 
 
 async def test_every_tool_has_the_annotations_of_its_kind(guest: FakeGuest) -> None:
@@ -82,7 +95,7 @@ async def test_every_tool_has_the_annotations_of_its_kind(guest: FakeGuest) -> N
         listing = await mcp_client.list_tools()
     tools = {tool.name: tool for tool in listing.tools}
     assert set(tools) == READ_ONLY | CHANGES | DESTRUCTIVE
-    assert len(listing.tools) == len(tools) == 58
+    assert len(listing.tools) == len(tools) == 66
     for name, tool in tools.items():
         hints = tool.annotations
         assert hints is not None, name
@@ -95,7 +108,9 @@ async def test_every_tool_has_the_annotations_of_its_kind(guest: FakeGuest) -> N
         assert tool.description, name
         assert tool.description.isascii(), name
         # A tool that changes the guest names its write class.
-        if name not in READ_ONLY:
+        if name in NO_WRITE_CLASS:
+            assert "Needs no write class" in tool.description, name
+        elif name not in READ_ONLY:
             assert "Needs the write class" in tool.description, name
     # Listing the tools needs no session with the daemon.
     assert guest.connections == 0
@@ -111,6 +126,21 @@ async def test_tool_arguments_are_typed(guest: FakeGuest) -> None:
     assert schemas["ui_invoke_menu"]["required"] == ["hwnd"]
     assert schemas["ui_treeview_select"]["required"] == ["hwnd", "path"]
     assert schemas["proc_write_memory"]["required"] == ["pid", "address", "data_hex"]
+    assert schemas["com_create"]["required"] == ["class_name"]
+    assert schemas["com_create"]["properties"]["context"]["default"] == "any"
+    # A member is named by `member` or by `dispid`, so neither is required.
+    for name in ("com_call", "com_get", "com_release", "com_members"):
+        assert schemas[name]["required"] == ["handle"], name
+        assert schemas[name]["properties"]["timeout_ms"]["default"] == 0, name
+    assert schemas["com_set"]["required"] == ["handle", "args"]
+    assert schemas["com_call"]["properties"]["args"]["anyOf"][0] == {
+        "items": {},
+        "type": "array",
+    }
+    assert schemas["com_call"]["properties"]["member"]["type"] == "string"
+    assert schemas["com_members"]["properties"]["max_items"]["default"] == 1000
+    assert "required" not in schemas["com_result"]
+    assert schemas["com_result"]["properties"]["call"]["default"] == 0
 
 
 def sample_value(schema: dict[str, Any]) -> object:
@@ -133,12 +163,12 @@ ALL_CLASSES = proto.W_GENERAL | proto.W_PORT | proto.W_SECTOR | proto.W_PROCMEM
 
 
 async def refusals(guest: FakeGuest, bridge_classes: int) -> dict[str, str]:
-    """Calls every tool that is not read-only; returns the error of each."""
+    """Calls every tool that needs a write class; returns the error of each."""
     config = config_for(guest, write_classes=bridge_classes)
     texts: dict[str, str] = {}
     async with Client(server.build_server(config)) as mcp_client:
         for tool in (await mcp_client.list_tools()).tools:
-            if tool.name in READ_ONLY:
+            if tool.name in READ_ONLY | NO_WRITE_CLASS:
                 continue
             schema = tool.input_schema
             arguments = {
@@ -157,7 +187,7 @@ async def test_no_tool_changes_the_guest_without_its_write_class(
     # The daemon checks no write class for the UI commands (PLAN.md,
     # section 10, item 17): for those the check of the bridge is the only
     # one, so it is tested for every tool that is not read-only.
-    changing = CHANGES | DESTRUCTIVE
+    changing = (CHANGES | DESTRUCTIVE) - NO_WRITE_CLASS
 
     # The classes are off in the configuration of the bridge.
     off_here = await refusals(guest, 0)
@@ -183,12 +213,24 @@ async def test_no_tool_changes_the_guest_without_its_write_class(
     }
 
 
+async def test_com_release_needs_no_write_class(guest: FakeGuest) -> None:
+    # The class is off on both sides. The tool is refused for its handle,
+    # which the session does not hold, and not for a class.
+    guest.write_classes = 0
+    config = config_for(guest, write_classes=0)
+    async with Client(server.build_server(config)) as mcp_client:
+        text = error_text(await mcp_client.call_tool("com_release", {"handle": 1}))
+    assert "1 is no handle of the session with the daemon" in text
+    assert "write class" not in text
+    assert all(cmd < 0x100 for cmd, _req in guest.requests)
+
+
 async def test_every_tool_refuses_an_unknown_argument(guest: FakeGuest) -> None:
     # server.forbid_unknown_arguments uses internals of the SDK. This test
     # fails when a later SDK ignores what that function sets.
     async with Client(server.build_server(config_for(guest))) as mcp_client:
         listing = await mcp_client.list_tools()
-        assert len(listing.tools) == 58
+        assert len(listing.tools) == 66
         for tool in listing.tools:
             schema = tool.input_schema
             assert schema["additionalProperties"] is False, tool.name

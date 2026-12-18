@@ -3,7 +3,9 @@
 FakeGuest is an asyncio TCP server that follows the session rules of
 docs/PROTOCOL.md and implements SYS_HELLO, SYS_AUTH, SYS_PING,
 SYS_HEALTH, SYS_SYSINFO, SYS_CANCEL, SYS_SUBSCRIBE, SYS_RESET and the
-debug commands. Attributes switch misbehaviours on (see the class).
+debug commands. The tool commands are answered by three models: fakewin.py
+(FS, REG, PROC, UI), fakehw.py (HW) and fakecom.py (COM). Attributes switch
+misbehaviours on (see the class).
 
 DBG_EXIT, DBG_CRASH and DBG_HANG_NET end the "worker": the fake resets its
 connections, does not listen for `restart_delay` seconds and then serves
@@ -40,6 +42,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Self
 
+from fakecom import FakeCom
 from fakehw import FakeHardware, HwRefused
 from fakewin import FakeWindows, Refused
 from mcp9x_bridge import proto
@@ -67,6 +70,7 @@ DEFAULT_CAPS = (
     | proto.CAP_REG
     | proto.CAP_PROC
     | proto.CAP_FS
+    | proto.CAP_COM
     | proto.CAP_HW_PORT
     | proto.CAP_HW_VOLUME
 )
@@ -244,6 +248,8 @@ class FakeGuest:
         # Files, registry, processes and windows of the guest.
         self.win = FakeWindows(self)
         self.hw = FakeHardware(self)
+        # COM classes and objects, and the com worker.
+        self.com = FakeCom(self, self._respond)
 
     # -- life cycle ----------------------------------------------------
 
@@ -268,6 +274,7 @@ class FakeGuest:
         self._pulse_timers = []
         for conn in list(self._conns):
             self._close(conn)
+        await self.com.close()
         for conn in list(self._half_open):
             conn.writer.transport.abort()
         if server is not None:
@@ -295,6 +302,11 @@ class FakeGuest:
     def half_open(self) -> int:
         """Connections ended with `half_close` that the client still holds."""
         return len(self._half_open)
+
+    @property
+    def listening(self) -> bool:
+        """True while the fake accepts connections."""
+        return self._server is not None
 
     @property
     def session_open(self) -> bool:
@@ -455,8 +467,10 @@ class FakeGuest:
         if conn.closed:
             return
         conn.closed = True
-        # The daemon releases the volume locks of a session that ends.
+        # The daemon releases the volume locks of a session that ends, and
+        # its COM objects.
         self.hw.release(id(conn))
+        self.com.session_ended(conn)
         for job in conn.jobs.values():
             # The daemon abandons the requests of a connection that ends;
             # a worker goes on with the one it runs.
@@ -620,6 +634,10 @@ class FakeGuest:
 
         Returns False when the model has no such command.
         """
+        if proto.COM_CREATE <= req.cmd_id <= proto.COM_RESULT:
+            # The model answers at once, or later from its worker.
+            self.com.handle(conn, req)
+            return True
         # The HW commands are answered also during a ui stall.
         try:
             answer = self.hw.handle(id(conn), req.cmd_id, req.payload)
@@ -738,6 +756,8 @@ class FakeGuest:
             (proto.HEALTH_UI_STALLED if self.ui_stalled else 0)
             | (proto.HEALTH_UI_BUSY if busy[0] else 0)
             | (proto.HEALTH_IO_BUSY if busy[1] else 0)
+            | (proto.HEALTH_COM_BUSY if self.com.busy else 0)
+            | (proto.HEALTH_COM_RESULT if self.com.late_unread else 0)
         )
         rate = self.clock_rate * 1000
         tick = self.tick_base_ms + int((now - self._booted) * rate)
@@ -752,8 +772,8 @@ class FakeGuest:
             "<9I",
             tick - started_tick + self.uptime_offset_ms,
             self._stall_ms(),
-            len(conn.jobs),
-            sum(busy),
+            len(conn.jobs) + self.com.waiting(conn),
+            sum(busy) + self.com.busy,
             self.restarts,
             flags,
             self.sessions,
@@ -794,7 +814,8 @@ class FakeGuest:
         if job is not None:
             self._abandon(job)
             self._respond(conn, job.req, status=proto.E_CANCELLED)
-        self._respond(conn, req, _U32.pack(1 if job is not None else 0))
+        found = job is not None or self.com.cancel(conn, target)
+        self._respond(conn, req, _U32.pack(1 if found else 0))
 
     def _subscribe(self, conn: _Conn, req: _Request) -> None:
         if len(req.payload) != _U32.size:
@@ -897,6 +918,7 @@ class FakeGuest:
         self._hung = False
         self._ui_stalled_since = None
         self._busy_until.clear()
+        self.com.restart()
         self._session = None
         self.sessions = 0
         self.restarts += 1

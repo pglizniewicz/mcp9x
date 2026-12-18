@@ -17,6 +17,10 @@ Rules of the requests of a tool:
 A tool can add a sentence to a failure that it does not handle itself, with
 `add_note` of the exception: `Bridge.run` puts the notes behind the text of
 the tool error and into the `detail` of the audit record.
+
+A tool whose result is not the end of its request (a COM call that still
+runs on the guest) sets `audit_status` and `audit_detail` of its `Guest`:
+the audit record of the call has them in place of OK.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import asyncio
 import hashlib
 import struct
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from typing import TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -69,6 +74,10 @@ DESTRUCTIVE = ToolAnnotations(
 # Audit status of a call that the MCP client gave up while it ran.
 STATUS_CANCELLED = "cancelled"
 
+# The longest deadline of a request: the daemon cuts a longer one to this
+# (MAX_TIMEOUT_MS of src/daemon/mcp9x.h; proto/mcp9x.def does not have it).
+MAX_TIMEOUT_MS = 600000
+
 # Limit of one window message when a tool gives none, in milliseconds.
 MESSAGE_TIMEOUT_MS = 1000
 MESSAGE_TIMEOUT_MAX = 30000
@@ -87,6 +96,11 @@ _CAPABILITY_TEXT = {
     proto.CAP_REG: "the daemon has no registry commands (CAP_REG)",
     proto.CAP_PROC: "the daemon has no process commands (CAP_PROC)",
     proto.CAP_UI: "the daemon has no window commands (CAP_UI)",
+    proto.CAP_COM: (
+        "the daemon has no COM commands (CAP_COM): it is a build from before "
+        "these commands, or COM did not start in it, and its log then has "
+        "the reason"
+    ),
     proto.CAP_WIN9X: (
         "the tool passes a structure to a control of another process through "
         "a memory arena that has one address in all processes; that arena "
@@ -221,6 +235,20 @@ def explain(exc: GuestError, hints: dict[int, str] | None = None) -> str:
     return f"{text} {hint}" if hint else text
 
 
+@dataclass(frozen=True)
+class Answer:
+    """The response to a request that `Guest.request_once` sent.
+
+    `session` is the number of the session that got the request (`connects`
+    of the client), `req_id` the id of the request on the wire.
+    """
+
+    session: int
+    req_id: int
+    status: int
+    payload: bytes
+
+
 class Guest:
     """The session of one tool call."""
 
@@ -231,6 +259,10 @@ class Guest:
         # how many of them the daemon answered (with any status).
         self.requests_sent = 0
         self.requests_answered = 0
+        # Status and detail of the audit record when the call returns a
+        # result.
+        self.audit_status = STATUS_OK
+        self.audit_detail: str | None = None
 
     @property
     def session(self) -> SessionInfo:
@@ -291,6 +323,56 @@ class Guest:
             else:
                 self.requests_answered += 1
                 return answer
+        raise ConnectionLost("the connection ended twice before the request was sent")
+
+    async def request_once(
+        self,
+        cmd_id: int,
+        payload: bytes = b"",
+        *,
+        timeout_ms: int | None = None,
+        changes: bool = False,
+        check: Callable[[int], None] | None = None,
+    ) -> Answer:
+        """Sends one request once and returns its response with any status.
+
+        Unlike `request`, the request is never sent a second time, also not
+        after a lost connection, and a status other than OK is returned,
+        not raised. That is for commands whose arguments are valid in one
+        session of the daemon only, such as the handle of a COM object.
+
+        `check` is called with the number of the open session (`connects`
+        of the client) in the step of the event loop that writes the
+        request: there is no await between the two, so the request goes to
+        the session that `check` saw. When `check` raises, the request is
+        not sent.
+
+        A connection that ends before the response raises OutcomeUnknown
+        for a request that changes the guest (`changes`), and
+        ConnectionLost or RequestTimeout otherwise.
+        """
+        client = self.bridge.client
+        for _attempt in (0, 1):
+            await client.connect()
+            if not client.connected:
+                # The session ended while connect() restored the event mask.
+                continue
+            session = client.connects
+            if check is not None:
+                check(session)
+            try:
+                pending = client.submit_nowait(cmd_id, payload, timeout_ms)
+            except ValueError as exc:
+                raise Refusal(f"The request is too large: {exc}.") from exc
+            self.requests_sent += 1
+            try:
+                frame = await pending.frame()
+            except (ConnectionLost, RequestTimeout) as exc:
+                if changes:
+                    raise OutcomeUnknown(str(exc)) from exc
+                raise
+            self.requests_answered += 1
+            return Answer(session, pending.req_id, frame.status, frame.payload)
         raise ConnectionLost("the connection ended twice before the request was sent")
 
     def _batches(self, entries: Sequence[bytes]) -> list[list[bytes]]:
@@ -418,7 +500,8 @@ class Bridge:
         body runs: the class in the configuration of the bridge and in the
         hello of the daemon, the capabilities in the hello. `hints` gives
         a sentence for a status code of the daemon, in place of the
-        general one.
+        general one. The record of a call that returns a result has
+        `audit_status` and `audit_detail` of its `Guest`.
         """
         logged = audit_arguments(arguments)
         guest: Guest | None = None
@@ -439,6 +522,7 @@ class Bridge:
             self.check_session(session, write_class, caps)
             guest = Guest(self, session)
             result = await body(guest)
+            status, audit_detail = guest.audit_status, guest.audit_detail
         except asyncio.CancelledError:
             # The MCP client gave the call up. A request that was sent
             # still runs on the guest, so the call is recorded.
@@ -507,7 +591,9 @@ class Bridge:
                 f"The bridge cannot use the data: {exc}.",
                 detail="PayloadError",
             ) from exc
-        self.audit.record(tool, logged, STATUS_OK, destructive=changes)
+        self.audit.record(
+            tool, logged, status, destructive=changes, detail=audit_detail
+        )
         return result
 
     async def run_read(

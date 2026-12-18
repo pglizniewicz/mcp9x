@@ -19,7 +19,9 @@ from mcp9x_bridge import health, proto, server
 from mcp9x_bridge.audit import AuditLog
 from mcp9x_bridge.client import GuestClient
 from mcp9x_bridge.config import ENV_CONFIG, Config
-from mcp9x_bridge.runtime import Bridge, Guest
+from mcp9x_bridge.errors import ConnectionLost
+from mcp9x_bridge.runtime import Answer, Bridge, Guest, OutcomeUnknown, Refusal
+from mcp9x_bridge.text import pack_u32
 from support import audit_lines, sent, wait_until
 
 TOOL_NAMES = ["sys_health", "sys_info", "sys_ping"]
@@ -247,6 +249,65 @@ async def test_call_that_the_client_gives_up_is_written_to_the_audit_log(
     ]
     assert lines[0]["arguments"] == arguments
     assert bridge.audit.counters()["by_status"] == {"cancelled": 2}
+
+
+async def test_request_once_returns_the_response_with_its_session_and_status(
+    guest: FakeGuest,
+) -> None:
+    bridge = Bridge(config_for(guest))
+    seen: list[int] = []
+    try:
+        session = Guest(bridge, await bridge.client.connect())
+        ok = await session.request_once(proto.SYS_PING, b"abc", check=seen.append)
+        assert ok == Answer(1, ok.req_id, proto.OK, b"abc")
+        assert (proto.SYS_PING, ok.req_id) in guest.requests
+        # A status other than OK is returned, not raised: the session
+        # holds no COM handle 5.
+        refused = await session.request_once(proto.COM_RELEASE, pack_u32(5))
+        assert (refused.session, refused.status) == (1, proto.E_BAD_ARGS)
+        assert refused.req_id != ok.req_id
+        assert (session.requests_sent, session.requests_answered) == (2, 2)
+
+        # An exception of `check` leaves the request unsent.
+        def refuse(_session: int) -> None:
+            raise Refusal("not this one")
+
+        with pytest.raises(Refusal, match="not this one"):
+            await session.request_once(proto.SYS_PING, b"unsent", check=refuse)
+        assert sent(guest, proto.SYS_PING) == 1
+        assert session.requests_sent == 2
+
+        # After the session ended, the request goes to the next one, and
+        # `check` is called with its number.
+        guest.drop_session()
+        await wait_until(lambda: not bridge.client.connected)
+        again = await session.request_once(proto.SYS_PING, b"next", check=seen.append)
+        assert (again.session, again.payload) == (2, b"next")
+        assert seen == [1, 2]
+    finally:
+        await bridge.close()
+
+
+async def test_request_once_is_not_sent_again_when_its_session_ends(
+    guest: FakeGuest,
+) -> None:
+    bridge = Bridge(config_for(guest))
+    try:
+        session = Guest(bridge, await bridge.client.connect())
+        guest.delay = 5.0
+        steps = ((1, False, ConnectionLost), (2, True, OutcomeUnknown))
+        for count, changes, error in steps:
+            call = asyncio.create_task(
+                session.request_once(proto.SYS_PING, b"x", changes=changes)
+            )
+            await wait_until(lambda n=count: sent(guest, proto.SYS_PING) == n)
+            guest.drop_session()
+            with pytest.raises(error):
+                await call
+            assert sent(guest, proto.SYS_PING) == count
+        assert (session.requests_sent, session.requests_answered) == (2, 0)
+    finally:
+        await bridge.close()
 
 
 async def test_unknown_tool_argument_types_are_refused(guest: FakeGuest) -> None:

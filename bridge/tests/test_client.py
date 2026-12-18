@@ -54,6 +54,7 @@ async def test_connect_returns_the_session_data(
         "CAP_REG",
         "CAP_PROC",
         "CAP_FS",
+        "CAP_COM",
         "CAP_HW_PORT",
         "CAP_HW_VOLUME",
     ]
@@ -255,6 +256,29 @@ async def test_cancel_ends_a_pending_request_with_e_cancelled(
         await pending.result()
     assert caught.value.status == proto.E_CANCELLED
     assert client.connected
+
+
+async def test_submit_nowait_sends_on_the_open_session_and_opens_none(
+    client: GuestClient, guest: FakeGuest
+) -> None:
+    with pytest.raises(ConnectionLost, match="no session is open"):
+        client.submit_nowait(proto.SYS_PING, b"early")
+    assert guest.connections == 0
+    await client.connect()
+    session = client.connects
+    # No await lies between the read of `connects` and the write.
+    pending = client.submit_nowait(proto.SYS_PING, b"abc")
+    assert (await pending.frame()).payload == b"abc"
+    assert (proto.SYS_PING, pending.req_id) in guest.requests
+    with pytest.raises(ValueError, match="exceeds the frame cap"):
+        client.submit_nowait(proto.SYS_PING, bytes(proto.MAX_PAYLOAD + 1))
+    # After the session ended the method raises; `submit` opens the next one.
+    guest.drop_session()
+    await wait_until(lambda: not client.connected)
+    with pytest.raises(ConnectionLost, match="no session is open"):
+        client.submit_nowait(proto.SYS_PING, b"late")
+    assert (client.connects, session) == (1, 1)
+    assert guest.connections == 1
 
 
 async def test_subscribe_returns_the_mask_of_the_daemon(client: GuestClient) -> None:

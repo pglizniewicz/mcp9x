@@ -596,6 +596,21 @@ class GuestClient:
             raise ConnectionLost("the connection ended before the request was sent")
         return self._send(conn, cmd_id, payload, timeout_ms)
 
+    def submit_nowait(
+        self, cmd_id: int, payload: bytes = b"", timeout_ms: int | None = None
+    ) -> PendingRequest:
+        """Sends a request on the open session, without an await.
+
+        Opens no session: raises ConnectionLost when none is open. A caller
+        that reads `connects`, the number of the open session, and calls
+        this method without an await in between knows which session got
+        the request. `timeout_ms` is as in `submit`.
+        """
+        conn = self._conn
+        if conn is None:
+            raise ConnectionLost("no session is open")
+        return self._send(conn, cmd_id, payload, timeout_ms)
+
     async def request(
         self, cmd_id: int, payload: bytes = b"", timeout_ms: int | None = None
     ) -> bytes:

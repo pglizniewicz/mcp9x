@@ -196,7 +196,7 @@ def _tag_name(tag: int) -> str:
 def _integer(value: Value, low: int, high: int) -> int:
     number = value.value
     if isinstance(number, bool) or not isinstance(number, int):
-        raise ValueError(f"{_tag_name(value.tag)} needs an integer, not {number!r}")
+        raise TypeError(f"{_tag_name(value.tag)} needs an integer, not {number!r}")
     if not low <= number <= high:
         raise ValueError(f"{number} is outside the range of {_tag_name(value.tag)}")
     return number
@@ -205,19 +205,19 @@ def _integer(value: Value, low: int, high: int) -> int:
 def _real(value: Value) -> float:
     number = value.value
     if isinstance(number, bool) or not isinstance(number, (int, float)):
-        raise ValueError(f"{_tag_name(value.tag)} needs a number, not {number!r}")
+        raise TypeError(f"{_tag_name(value.tag)} needs a number, not {number!r}")
     return float(number)
 
 
 def _text(value: Value) -> bytes:
     if not isinstance(value.value, str):
-        raise ValueError(f"{_tag_name(value.tag)} needs text, not {value.value!r}")
+        raise TypeError(f"{_tag_name(value.tag)} needs text, not {value.value!r}")
     return encode16(value.value)
 
 
 def _pack_array(content: object, request: bool, depth: int) -> bytes:
     if not isinstance(content, Array):
-        raise ValueError(f"ARRAY needs an Array, not {content!r}")
+        raise TypeError(f"ARRAY needs an Array, not {content!r}")
     if depth > proto.COM_MAX_DEPTH:
         raise ValueError(
             f"arrays inside arrays: more than {proto.COM_MAX_DEPTH} levels"
@@ -247,7 +247,7 @@ def _pack_array(content: object, request: bool, depth: int) -> bytes:
     return b"".join(out)
 
 
-def _pack(value: Value, request: bool, depth: int) -> bytes:  # noqa: PLR0911, PLR0912
+def _pack(value: Value, request: bool, depth: int) -> bytes:
     tag = value.tag
     if tag not in TAG_NAMES:
         raise ValueError(f"no value has the tag {tag:#04x}")
@@ -279,7 +279,7 @@ def _pack(value: Value, request: bool, depth: int) -> bytes:  # noqa: PLR0911, P
         return head + pack_u32(_integer(value, 0, 0xFFFFFFFF))
     if tag == proto.COM_V_BOOL:
         if not isinstance(value.value, bool):
-            raise ValueError(f"BOOL needs true or false, not {value.value!r}")
+            raise TypeError(f"BOOL needs true or false, not {value.value!r}")
         return head + bytes([1 if value.value else 0])
     if tag == proto.COM_V_UI1:
         return head + bytes([_integer(value, 0, 0xFF)])
@@ -295,7 +295,8 @@ def pack_value(value: Value, *, request: bool = True) -> bytes:
     response (what a daemon sends).
 
     Raises ValueError when the value cannot be sent on that side or does
-    not fit its type.
+    not fit its type, and TypeError when its content is of another Python
+    type than the tag takes.
     """
     return _pack(value, request, 1)
 
@@ -313,14 +314,14 @@ def _parse_array(cursor: Cursor, request: bool, depth: int) -> Array:
     for _ in range(dims):
         lower, count = cursor.i32(), cursor.u32()
         if request and count and lower + count - 1 > 0x7FFFFFFF:
-            raise PayloadError("the last index of an array dimension is above 2147483647")
+            raise PayloadError(
+                "the last index of an array dimension is above 2147483647"
+            )
         bounds.append((lower, count))
         total *= count
     # Every element has at least its tag.
     if total > cursor.remaining:
-        raise PayloadError(
-            f"an array of {total} elements in {cursor.remaining} bytes"
-        )
+        raise PayloadError(f"an array of {total} elements in {cursor.remaining} bytes")
     items = []
     for _ in range(total):
         item = _parse(cursor, request, depth + 1)
@@ -330,7 +331,7 @@ def _parse_array(cursor: Cursor, request: bool, depth: int) -> Array:
     return Array(tuple(bounds), tuple(items))
 
 
-def _parse(cursor: Cursor, request: bool, depth: int) -> Value:  # noqa: PLR0911, PLR0912
+def _parse(cursor: Cursor, request: bool, depth: int) -> Value:
     tag = cursor.u8()
     if tag not in TAG_NAMES:
         raise PayloadError(f"no value has the tag {tag:#04x}")

@@ -24,8 +24,11 @@ States, as the agent reads them:
 
 * ok, ui_stalled - the daemon answers; SYS_HEALTH data and FLAG_UI_STALLED
   tell the two apart. A worker that is busy with a request that timed out
-  (HEALTH_UI_BUSY, HEALTH_IO_BUSY, HEALTH_EXEC_FULL) is not a stall: the
-  state stays ok and the detail of the report names the worker
+  (HEALTH_UI_BUSY, HEALTH_IO_BUSY, HEALTH_EXEC_FULL, HEALTH_COM_BUSY) is not
+  a stall: the state stays ok and the detail of the report names the worker.
+  The detail also says what to do about an occupied com worker and about a
+  late result of a COM call that no com_result has returned
+  (HEALTH_COM_RESULT)
 * worker_down    - refused: the guest system is alive, the daemon does not listen
 * worker_hung    - silent: the net thread of the daemon is stuck
 * unreachable    - no TCP answer at all
@@ -53,6 +56,8 @@ from .errors import (
 from .frame import FrameError, decode_header, request, status_name
 from .proto import (
     HEADER_SIZE,
+    HEALTH_COM_BUSY,
+    HEALTH_COM_RESULT,
     HEALTH_EXEC_FULL,
     HEALTH_IO_BUSY,
     HEALTH_UI_BUSY,
@@ -88,7 +93,7 @@ HINTS = {
         "modal dialog): dismiss or terminate that target. Until the worker "
         "returns from that request, further commands for the same worker fail "
         "with E_BUSY and the health flags name the worker (UI_BUSY, IO_BUSY, "
-        "EXEC_FULL); every other command works."
+        "EXEC_FULL, COM_BUSY); every other command works."
     ),
     STATE_UI_STALLED: (
         "USER calls on the guest do not return, typically because a hung 16-bit "
@@ -324,18 +329,45 @@ _BUSY_TEXT = {
     HEALTH_UI_BUSY: "the ui worker still runs a request that timed out",
     HEALTH_IO_BUSY: "the io worker still runs a request that timed out",
     HEALTH_EXEC_FULL: "every exec thread is occupied",
+    HEALTH_COM_BUSY: (
+        "the com worker still runs a COM call whose tool returned `pending`, or "
+        "releases the objects of an ended session"
+    ),
 }
+# What to do about the two COM flags (docs/PROTOCOL.md, COM, "Deadlines and
+# the late result" and "What a call can wait for").
+_COM_BUSY_ADVICE = (
+    "To free the com worker, look at the windows of the guest "
+    "(ui_get_window_tree) and close the dialog of the server that the call "
+    "waits for; end a local server that does not return with proc_kill; an "
+    "in-process server that does not return needs sys_reset"
+)
+_COM_RESULT_ADVICE = (
+    "The daemon keeps a late result of a COM call that no com_result has "
+    "returned: call com_result before the next com_* tool, because the next "
+    "late result replaces it"
+)
 
 
 def _busy_detail(health: dict[str, object]) -> str:
-    """Names the occupied workers of a SYS_HEALTH response."""
+    """Names the occupied workers of a SYS_HEALTH response.
+
+    For the two COM flags the text also says what to do.
+    """
     flags = health.get("flags", 0)
     if not isinstance(flags, int):
         return ""
+    parts = []
     busy = [text for flag, text in _BUSY_TEXT.items() if flags & flag]
-    if not busy:
-        return ""
-    return "; ".join(busy) + ": commands for these workers answer E_BUSY meanwhile"
+    if busy:
+        parts.append(
+            "; ".join(busy) + ": commands for these workers answer E_BUSY meanwhile"
+        )
+    if flags & HEALTH_COM_BUSY:
+        parts.append(_COM_BUSY_ADVICE)
+    if flags & HEALTH_COM_RESULT:
+        parts.append(_COM_RESULT_ADVICE)
+    return ". ".join(parts)
 
 
 def _report_answered(

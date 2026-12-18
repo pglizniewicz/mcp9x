@@ -20,7 +20,7 @@ def raw(tag: int, value: Value) -> str:
     return commsg.pack_value(value, request=False)[1:].hex()
 
 
-def notation(value: Value) -> str:  # noqa: PLR0911
+def notation(value: Value) -> str:
     """The value in the notation of tests/vectors/comvalues.txt."""
     tag = value.tag
     name = commsg.TAG_NAMES[tag]
@@ -50,7 +50,13 @@ def notation(value: Value) -> str:  # noqa: PLR0911
 
 def vectors() -> list[tuple[str, bool, bool, bytes, str]]:
     return [
-        (name, req == "ok", resp == "ok", bytes.fromhex("" if hexa == "-" else hexa), text)
+        (
+            name,
+            req == "ok",
+            resp == "ok",
+            bytes.fromhex("" if hexa == "-" else hexa),
+            text,
+        )
         for name, req, resp, hexa, text in vector_lines("comvalues.txt")
     ]
 
@@ -103,12 +109,7 @@ def test_value_vectors(
         commsg.error(0x100000000),
         commsg.cy(1 << 63),
         commsg.r4(1e300),
-        commsg.i4(True),
-        commsg.boolean(1),  # type: ignore[arg-type]
-        commsg.bstr(5),  # type: ignore[arg-type]
-        commsg.r8("1"),  # type: ignore[arg-type]
         Value(0x0C),
-        Value(proto.COM_V_ARRAY, [commsg.i4(1)]),
         Value(proto.COM_V_ARRAY, Array(((0, 2),), (commsg.i4(1),))),
         Value(proto.COM_V_ARRAY, Array((), ())),
         Value(proto.COM_V_ARRAY, Array(((0, 0), (0, 0), (0, 0)), ())),
@@ -119,6 +120,21 @@ def test_value_vectors(
 )
 def test_values_that_the_encoder_refuses(value: Value) -> None:
     with pytest.raises(ValueError):
+        commsg.pack_value(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        commsg.i4(True),
+        commsg.boolean(1),  # type: ignore[arg-type]
+        commsg.bstr(5),  # type: ignore[arg-type]
+        commsg.r8("1"),  # type: ignore[arg-type]
+        Value(proto.COM_V_ARRAY, [commsg.i4(1)]),
+    ],
+)
+def test_content_of_another_python_type(value: Value) -> None:
+    with pytest.raises(TypeError):
         commsg.pack_value(value)
 
 
@@ -133,7 +149,10 @@ def test_array_levels() -> None:
 
 def test_array_of_two_dimensions_goes_row_by_row() -> None:
     value = commsg.array2(
-        [[commsg.i4(11), commsg.i4(12), commsg.i4(13)], [commsg.i4(21), commsg.i4(22), commsg.i4(23)]],
+        [
+            [commsg.i4(11), commsg.i4(12), commsg.i4(13)],
+            [commsg.i4(21), commsg.i4(22), commsg.i4(23)],
+        ],
         lower=(1, 1),
     )
     content = value.value
@@ -177,7 +196,8 @@ def test_invoke_request_by_name() -> None:
         "0100"  # flags
         "09040000"  # lcid
         "00000000"  # dispid, not read with a name
-        "0800" "4500630068006f00"  # name
+        "0800"
+        "4500630068006f00"  # name
         "0200"  # nargs
         "0307000000"
         "80"
@@ -186,7 +206,7 @@ def test_invoke_request_by_name() -> None:
 
 def test_invoke_request_by_dispid() -> None:
     payload = commsg.pack_invoke(5, proto.COM_GET | proto.COM_METHOD, -4)
-    assert payload == bytes.fromhex("05000000" "0300" "00000000" "fcffffff" "0000" "0000")
+    assert payload == bytes.fromhex("05000000030000000000fcffffff00000000")
 
 
 def test_invoke_request_limits() -> None:
@@ -201,12 +221,12 @@ def test_invoke_request_limits() -> None:
 
 
 def test_invoke_response() -> None:
-    dispid, value = commsg.parse_invoke(bytes.fromhex("fdffffff" "0b01"))
+    dispid, value = commsg.parse_invoke(bytes.fromhex("fdffffff0b01"))
     assert (dispid, value) == (-3, commsg.boolean(True))
     with pytest.raises(PayloadError):
-        commsg.parse_invoke(bytes.fromhex("fdffffff" "0b0100"))
+        commsg.parse_invoke(bytes.fromhex("fdffffff0b0100"))
     with pytest.raises(PayloadError):
-        commsg.parse_invoke(bytes.fromhex("fdffffff" "80"))
+        commsg.parse_invoke(bytes.fromhex("fdffffff80"))
 
 
 def blob16(text: str) -> bytes:
