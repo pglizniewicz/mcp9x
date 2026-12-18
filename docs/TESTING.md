@@ -2009,23 +2009,11 @@ session other than the one whose handles were checked.
   result is `{pending, call, hint}`, and its audit record has the status
   `E_TIMEOUT` and the detail `pending, call N`.
 * A `timeout_ms` other than 0 is refused when the deadline of the
-  request would exceed 600000 ms. That is `MAX_TIMEOUT_MS` of
-  `src/daemon/mcp9x.h`; `proto/mcp9x.def` and `docs/PROTOCOL.md` do not
-  have the number, and `runtime.py` has a copy of it.
+  request would exceed 600000 ms, the `MAX_TIMEOUT_MS` of
+  `proto/mcp9x.def`.
 
 **The results.** `uv run --project bridge pytest bridge/tests`: 933
 passed. `ruff check bridge/` reports nothing.
-
-**`E_TOO_LARGE` for a request that was not run.** `route()` in
-`src/daemon/net.c` answers `E_TOO_LARGE` when the daemon has no memory
-for the job of a request, and the request is not run. The COM section of
-`docs/PROTOCOL.md` has `E_BUSY` and `E_UI_STALLED` for a request that
-did not start and `E_TOO_LARGE` only for a call that was made, so this
-answer does not follow the protocol for a COM command. The payload is
-empty in both cases. The bridge therefore removes the
-handle of a `com_release` that got this answer from its set, although
-the daemon still has the object; the daemon releases it when the session
-ends. No test covers this case.
 
 **Not covered.** No test reads a late result of `COM_GET_ACTIVE` (it
 shares its branch with `COM_CREATE`) or one of a command that the
@@ -2067,3 +2055,122 @@ multiple of 4. The gate takes a hit as a jump table only inside a run
 of aligned dwords that point into the code, so it reports a table at
 such an address. The link maps of both builds have neither `math387`
 nor `fltused`.
+
+### A request whose worker has returned when its deadline is checked
+
+The checks of this section were made on 2026-12-18. They belong to a
+change of `src/daemon/jobs.c` and `net.c` that concerns every worker,
+the `ui`, `io` and `exec` workers of the earlier phases too.
+
+**What the daemon of commit `a7c7538` did.** In one pass of its loop the
+`net` thread sends the responses of the jobs that the workers have
+finished (`collect_done()`), then reads and answers the frames of the
+connections, and then checks the deadlines (`check_deadlines()`) against
+the tick count that it read when the pass began. A job that its worker
+finished after the first of these steps, and whose deadline was not
+later than the beginning of the pass, was answered with `E_TIMEOUT`,
+and the response of the worker was dropped. `SYS_CANCEL` answered a job
+that had finished and was not answered yet with `E_CANCELLED`, and
+dropped the response as well. A worker read the flag `abandoned` of a
+job without the lock under which the `net` thread sets it.
+
+**What the daemon does now.** A job has three flags, `started`,
+`finished` and `abandoned`, and they change under one lock. A worker
+runs a job only when the job is not abandoned at that moment
+(`jobs_start()`). `jobs_abandon()` tells the `net` thread whether the
+job waits, runs or has finished, and `jobs_finish()` tells the worker
+whether the job was abandoned. At a deadline and at a `SYS_CANCEL` the
+`net` thread sends the response of a job that has finished. In every
+other case a request of the `ui`, `io` and `exec` workers gets the
+status that it got before. The `com` worker starts its jobs through
+`jobs_start()` too; the status rules of the `COM` section of
+`docs/PROTOCOL.md` for a request at its deadline, and the late result,
+are not in the daemon yet.
+
+Three more things changed with it. When the daemon has no memory for
+the job of a request, a `COM` request is answered with `E_BUSY`, the
+status of a `COM` request that was not run; the other requests are
+answered with `E_TOO_LARGE` as before. `MAX_TIMEOUT_MS` (600000) is a
+constant of `proto/mcp9x.def`, and the bridge takes it from there. The
+debug build has the commands `DBG_NET_HOLD` and `DBG_JOB_NOMEM`
+(`docs/PROTOCOL.md`, "Debug commands").
+
+**The tests.** `tests/live/test_jobs.py` has 11 tests, and
+`test_com.py` has one more.
+
+* *The deadline.* One write sends 34 frames: `SYS_HEALTH`, an echo
+  request (`DBG_UI_ECHO` or `DBG_IO_ECHO`) with 700 ms of work and a
+  deadline of 300 ms, `DBG_NET_HOLD` of 500 ms, 29 `SYS_PING`, a second
+  `DBG_NET_HOLD` of 500 ms and `SYS_HEALTH`. The `net` thread reads 32
+  frames of a connection in one pass, so the second hold runs in the
+  next pass. That pass begins after the deadline and before the worker
+  returns, and it checks the deadlines after the worker has returned.
+  The test checks the numbers of the two passes (they follow each
+  other), the second `SYS_HEALTH` (one request pending, at least 800 ms
+  of the guest clock after the first), and that the echo is answered
+  last, with `OK` and its bytes. After that `SYS_HEALTH` reports no
+  pending and no abandoned job and no busy worker.
+* *`SYS_CANCEL`.* One write sends an echo request without a delay,
+  `DBG_NET_HOLD` of 300 ms and the `SYS_CANCEL` of the echo. The answers
+  arrive in the order hold, echo, `SYS_CANCEL`; the echo has `OK` and
+  its bytes, and `found` is 1.
+* *The same moment.* 24 echo requests for each of the two workers, each
+  with a deadline of 300 ms and a delay of 250, 280, 300, 320 or 350 ms
+  (12 of them with 300 ms). While a request waits, the test sends a
+  `SYS_PING` every 5 ms, so that the `net` thread checks the deadlines
+  that often. Each request gets one answer, `OK` with its bytes or
+  `E_TIMEOUT`; after `OK` the daemon reports no pending job, no
+  abandoned job and no busy worker at once, and after `E_TIMEOUT` when
+  the worker has returned.
+* *No memory.* After `DBG_JOB_NOMEM` an echo request with 1500 ms of
+  work is answered with `E_TOO_LARGE`, and the next echo request of the
+  same worker is answered within a second of the first. In
+  `test_com.py`: after `DBG_JOB_NOMEM` the `COM_RELEASE` of a handle is
+  answered with `E_BUSY`, the next `COM_RELEASE` of the handle with
+  `OK`, and the one after that with `E_BAD_ARGS`.
+* `DBG_NET_HOLD` refuses a request without the `u32`, with more bytes,
+  and with more than 1000 ms.
+
+`bridge/tests/test_live_suite.py` does not run `test_jobs.py` against
+the fake daemon of the bridge tests, which has no such loop.
+
+**The control build.** The tests were also run against a control build:
+the source of commit `a7c7538` with the two debug commands added and
+nothing else changed, built in a directory outside the repository. Of
+the 12 tests, 5 failed on it and 7 passed, on Windows 95 retail, on
+Windows 98 SE and under Wine alike. The answers that differ:
+
+| Test | Control build | The build of this state of the source |
+| :--- | :--- | :--- |
+| the deadline, `ui` and `io` | `E_TIMEOUT`, no payload | `OK` and the bytes of the echo |
+| `SYS_CANCEL`, `ui` and `io` | `E_CANCELLED`, no payload; `found` 1 | `OK` and the bytes of the echo; `found` 1 |
+| `COM_RELEASE` after `DBG_JOB_NOMEM` | `E_TOO_LARGE` | `E_BUSY` |
+
+The test of the same moment passed on both builds. Its counts in the
+14 runs of 24 requests on the two builds and the three systems (7 runs
+for each worker):
+
+| Delay of the echo (deadline 300 ms) | `OK` | `E_TIMEOUT` |
+| :--- | :--- | :--- |
+| 250 ms, 280 ms | 3 of 3 each | 0 |
+| 300 ms | 11 in 10 runs, 12 in 4 runs | 1 in 10 runs, 0 in 4 runs |
+| 320 ms, 350 ms | 0 | 3 of 3 each |
+
+**The results** with the debug build of this state of the source:
+
+| System | `tests/live`, all tests |
+| :--- | :--- |
+| Windows 95 retail | 192 passed, 2 skipped, 124 s |
+| Windows 98 SE | 192 passed, 2 skipped, 130 s |
+| Wine (`tools/headless.sh tools/wine-smoke.sh`) | 180 passed, 14 skipped, 108 s |
+
+The skipped tests are the same as in the section "Values and
+`COM_INVOKE`".
+On Windows 95 retail the run was made twice. The first one was started
+together with `tools/deploy.py`, which may still have been at work on
+the guest; it gave 192 passed and 2 skipped in 122 s as well. The Wine
+run reported no heap message. Both guests reached the screen "It's now
+safe to turn off your computer" at the first `vmctl.py VM shutdown`.
+`make hosttest` has 1257 checks, and `bridge/tests` 933 tests; both
+passed, as did `make check-proto`, `make cppcheck`, `make analyze` and
+`make lint`.

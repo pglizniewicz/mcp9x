@@ -12,13 +12,26 @@ UTF-16LE; PLAN.md 5.2).
 ## Frames
 
 * A request has `kind = REQUEST`, `status = 0`, a `req_id` chosen by the
-  client (not 0) and `timeout_ms` (0 = `DEFAULT_TIMEOUT_MS`).
+  client (not 0) and `timeout_ms` (0 = `DEFAULT_TIMEOUT_MS`; a value
+  above `MAX_TIMEOUT_MS`, 600000, counts as `MAX_TIMEOUT_MS`).
 * A response has `kind = RESPONSE`, the `cmd_id` and `req_id` of its
   request and `timeout_ms = 0`.
 * A response with a status other than `OK` has an empty payload, except
   `E_WIN32` (payload begins with the `u32` `GetLastError` value) and
   `E_HRESULT` (payload begins with the `u32` `HRESULT`; section COM,
   "Errors", has the rest).
+* A request that the daemon hands to one of its workers gets one
+  answer: the response of the worker, or a status that the daemon sends
+  when the deadline of the request passes first (`E_TIMEOUT`, or
+  `E_UI_STALLED` during a ui stall, see below) or when a `SYS_CANCEL`
+  names the request (`E_CANCELLED`). A worker that has returned has made
+  the answer. Its response is sent also when the deadline has passed by
+  the time the daemon sends it, so a request whose work was done is not
+  answered with `E_TIMEOUT`.
+* When the daemon has no memory to hand a request to a worker, the
+  request is not run and is answered with `E_TOO_LARGE`. A COM request
+  is answered with `E_BUSY` then (section COM, "Deadlines and the late
+  result").
 * An event has `kind = EVENT` and `req_id = 0`.
 * The daemon sets `FLAG_UI_STALLED` on every response and event it sends
   during a ui stall (see below).
@@ -35,12 +48,13 @@ older than one second is a ui stall. During a stall:
   `exec` thread, and `FS_DRIVES`, is answered with `E_UI_STALLED` at
   once and is not run;
 * a request of these commands that a thread already holds is answered
-  with `E_UI_STALLED` when its deadline passes. A `ui` request that had
-  not started is then never run. A process launch that had started
-  completes when the stall ends. A COM request that had started is
-  answered with `E_TIMEOUT`, not with `E_UI_STALLED`, and its call
-  completes when the stall ends (section COM, "Deadlines and the late
-  result");
+  with `E_UI_STALLED` when its deadline passes, unless its worker has
+  returned by then: such a request is answered with the response of the
+  worker (section "Frames"). A `ui` request that had not started is
+  then never run. A process launch that had started completes when the
+  stall ends. A COM request that had started is answered with
+  `E_TIMEOUT`, not with `E_UI_STALLED`, and its call completes when the
+  stall ends (section COM, "Deadlines and the late result");
 * the other commands of the `io` worker (registry, files, process list,
   process memory, sectors, volume locks) and the port commands are run
   and answered as at any other time (`docs/TESTING.md`).
@@ -186,9 +200,13 @@ Request: empty. Response: values read once when the worker started.
 
 Request: `u32 req_id`. Response: `u32 found` (1 when a pending request had
 that id). The cancelled request is answered with `E_CANCELLED`. A call
-that a worker has started goes on. A COM request that has started is
-answered with `E_TIMEOUT` in place of `E_CANCELLED`, and the result of
-its call is kept (section COM, "Deadlines and the late result").
+that a worker has started goes on. A request whose worker has returned,
+and which the daemon has not answered yet, cannot be cancelled any more:
+it is answered with the response of the worker, which is sent before the
+response of `SYS_CANCEL`, and `found` is 1. A COM request that has
+started is answered with `E_TIMEOUT` in place of `E_CANCELLED`, and the
+result of its call is kept (section COM, "Deadlines and the late
+result").
 
 ### `SYS_SUBSCRIBE` (0x0007)
 
@@ -757,10 +775,11 @@ workers:
   with `E_BUSY` or, during a ui stall, with `E_UI_STALLED`. It is never
   run afterwards: no call was made, and the handle of a `COM_RELEASE` is
   still valid. A request gets this answer at once while the `com` worker
-  is occupied or a ui stall lasts, and at its deadline when it waited
-  until then behind another request of the session. A request that
-  `SYS_CANCEL` names before it has started is answered with
-  `E_CANCELLED` and is not run either.
+  is occupied or a ui stall lasts, or when the daemon has no memory for
+  it (`E_BUSY`), and at its deadline when it waited until then behind
+  another request of the session. A request that `SYS_CANCEL` names
+  before it has started is answered with `E_CANCELLED` and is not run
+  either.
 * **Started.** A request that has started when its deadline passes is
   answered with `E_TIMEOUT`, during a ui stall too. `SYS_CANCEL` of a
   request that has started ends the wait in the same way: the answer is
@@ -1088,8 +1107,18 @@ after every request of the `io` worker and at least once a second.
 | `DBG_PULSE_HOLD` (0x00F5) | `u32 ms` | empty response; the `pulse` thread sleeps `ms` before its next call, so the daemon sees a ui stall of about that length |
 | `DBG_BIG` (0x00F6) | `u32 n` | the `net` thread answers with `n` bytes, byte `i` being `i mod 251`; `n` may be `max_response + 1`, which gives `E_TOO_LARGE` |
 | `DBG_NET_DOWN` (0x00F7) | empty | empty response; on its next pass the `net` thread treats its sockets as failed: it resets every connection, closes the listener and opens it again |
+| `DBG_NET_HOLD` (0x00F8) | `u32 ms`, at most 1000 | the `net` thread sleeps `ms` and then answers with `u32 pass`, the number of the pass of its loop in which it read the command |
+| `DBG_JOB_NOMEM` (0x00F9) | empty | empty response; the daemon then treats the next request for a worker as one that it has no memory to hand over |
 
 In a release build these commands answer `E_UNSUPPORTED`.
+
+`DBG_NET_HOLD` is for the tests of the deadlines. In one pass of its
+loop the `net` thread sends the responses of the workers that have
+returned, then reads at most 32 frames of each connection and answers
+them, and then checks the deadlines against the time at which the pass
+began. A hold therefore lets a worker return after the first of these
+steps and before the last, and two holds with numbers that follow each
+other ran in two passes with no other pass between them.
 
 ## Events
 

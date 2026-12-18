@@ -373,8 +373,8 @@ static void com_idle(void)
 
 static void run(Job *job)
 {
-    /* A job that was answered with a timeout before it started is not run. */
-    if (!job->abandoned) {
+    /* A job that the net thread answered before it started is not run. */
+    if (jobs_start(job)) {
         job->fn(job);
         /* MCP9X_COM_RESULT_OVERHEAD: docs/PROTOCOL.md, "Deadlines and the
            late result". */

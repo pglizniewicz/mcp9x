@@ -9,8 +9,8 @@
 
 static void run(Job *job)
 {
-    /* A job that was answered with a timeout before it started is not run. */
-    if (!job->abandoned) {
+    /* A job that the net thread answered before it started is not run. */
+    if (jobs_start(job)) {
         job->fn(job);
         if (job->out.failed) {
             job_fail(job, MCP9X_E_TOO_LARGE);

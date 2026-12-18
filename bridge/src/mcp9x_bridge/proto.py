@@ -17,6 +17,7 @@ MAX_RESPONSE = 0x400000  # default ceiling of one whole response
 NONCE_SIZE = 16  # SYS_HELLO nonce
 MAC_SIZE = 32  # SYS_AUTH proof (HMAC-SHA-256)
 DEFAULT_TIMEOUT_MS = 5000  # deadline of a request with timeout_ms = 0
+MAX_TIMEOUT_MS = 600000  # longest deadline; a larger timeout_ms counts as this
 DAEMON_VERSION = 0x0001  # high byte major, low byte minor
 
 KIND_REQUEST = 1
@@ -206,6 +207,8 @@ DBG_IO_ECHO = 0x00F4  # echo through the io worker
 DBG_PULSE_HOLD = 0x00F5  # the pulse thread sleeps: the daemon sees a ui stall
 DBG_BIG = 0x00F6  # the net thread answers with the given number of bytes
 DBG_NET_DOWN = 0x00F7  # the net thread treats its sockets as failed and opens them again
+DBG_NET_HOLD = 0x00F8  # the net thread sleeps inside the pass of its loop that reads the command
+DBG_JOB_NOMEM = 0x00F9  # the net thread finds no memory for the next job
 EVT_UI_STALL = 0x0501  # the ui stall began or ended
 
 STATUS_NAMES = {
@@ -284,6 +287,8 @@ CMD_NAMES = {
     0x00F5: "DBG_PULSE_HOLD",
     0x00F6: "DBG_BIG",
     0x00F7: "DBG_NET_DOWN",
+    0x00F8: "DBG_NET_HOLD",
+    0x00F9: "DBG_JOB_NOMEM",
     0x0501: "EVT_UI_STALL",
 }
 

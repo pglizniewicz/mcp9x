@@ -74,10 +74,6 @@ DESTRUCTIVE = ToolAnnotations(
 # Audit status of a call that the MCP client gave up while it ran.
 STATUS_CANCELLED = "cancelled"
 
-# The longest deadline of a request: the daemon cuts a longer one to this
-# (MAX_TIMEOUT_MS of src/daemon/mcp9x.h; proto/mcp9x.def does not have it).
-MAX_TIMEOUT_MS = 600000
-
 # Limit of one window message when a tool gives none, in milliseconds.
 MESSAGE_TIMEOUT_MS = 1000
 MESSAGE_TIMEOUT_MAX = 30000

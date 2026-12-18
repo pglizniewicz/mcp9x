@@ -4,8 +4,26 @@
  * The net thread makes a Job, hands it to the queue of a worker and keeps
  * it on its pending list. The worker runs the handler and puts the job on
  * the done queue; the net thread then sends the response. A job whose
- * deadline passed is answered by the net thread at once and marked
- * abandoned; the worker still finishes it.
+ * deadline passed, or which SYS_CANCEL names, is answered by the net
+ * thread at once and marked abandoned; the worker still finishes it.
+ *
+ * Every request gets one answer: the response that its worker made, or
+ * the status that the net thread chose. Three flags of the job decide
+ * which, and they change only under s_done_lock (jobs_start(),
+ * jobs_finish(), jobs_abandon()):
+ *
+ *   started    a worker has begun the handler. A job that is abandoned
+ *              before that never runs.
+ *   finished   the worker has returned and the job is on the done queue.
+ *              From then on the response of the job is the answer, also
+ *              when its deadline passes or a SYS_CANCEL comes before the
+ *              net thread has taken the job from the queue.
+ *   abandoned  the net thread has taken the answer over: collect_done()
+ *              of net.c sends nothing for the job.
+ *
+ * So the worker learns from jobs_finish() whether its response is the
+ * answer, and the net thread learns from jobs_abandon() whether the
+ * handler ran, runs, or will never run.
  *
  * A job has two references. One belongs to the pending list of the net
  * thread. The other belongs to the worker queue, then to the worker, then
@@ -37,6 +55,7 @@ static volatile LONG    s_released;     /* of them, released by the com thread *
 #ifdef MCP9X_DEBUG
 volatile LONG g_dbg_pulse_hold;
 volatile LONG g_dbg_net_down;
+volatile LONG g_dbg_job_nomem;
 #endif
 
 void pulse_stamp(void)
@@ -80,8 +99,14 @@ int jobs_init(void)
 Job *job_new(u32 conn_id, u32 req_id, u16 cmd, int worker, JobHandler fn,
              u8 *in, u32 in_len, DWORD deadline)
 {
-    Job *job = (Job *)mem_alloc(sizeof(Job));
+    Job *job;
 
+#ifdef MCP9X_DEBUG
+    if (InterlockedExchange((LONG *)&g_dbg_job_nomem, 0)) {
+        return NULL;
+    }
+#endif
+    job = (Job *)mem_alloc(sizeof(Job));
     if (!job) {
         return NULL;
     }
@@ -154,16 +179,31 @@ Job *jobs_wait(int worker, DWORD timeout_ms)
     }
 }
 
-void jobs_finish(Job *job)
+int jobs_start(Job *job)
 {
-    Queue *q = &s_queue[job->worker];
+    int run;
 
     EnterCriticalSection(&s_done_lock);
-    /* Under the lock, so that the net thread, which sets "abandoned" under
-       the same lock, and this thread agree on who counts the job. */
+    run = !job->abandoned;
+    if (run) {
+        job->started = 1;
+    }
+    LeaveCriticalSection(&s_done_lock);
+    return run;
+}
+
+int jobs_finish(Job *job)
+{
+    Queue *q = &s_queue[job->worker];
+    int abandoned;
+
+    EnterCriticalSection(&s_done_lock);
+    /* The answer is read here and returned by value: once the job is on
+       the done queue, the net thread can free it. */
+    abandoned = job->abandoned != 0;
     job->finished = 1;
     InterlockedDecrement((LONG *)&q->running);
-    if (job->abandoned) {
+    if (abandoned) {
         InterlockedDecrement((LONG *)&q->running_abandoned);
     }
     job->next = NULL;
@@ -175,6 +215,7 @@ void jobs_finish(Job *job)
     s_done_tail = job;
     LeaveCriticalSection(&s_done_lock);
     net_wake();
+    return abandoned;
 }
 
 Job *jobs_take_done(void)
@@ -193,22 +234,28 @@ Job *jobs_take_done(void)
     return job;
 }
 
-/* Net thread: the job gets no response from its worker any more. Returns
-   1 when the worker has not finished it yet. */
+/*
+ * Net thread, once for a job, when the job has left the pending list.
+ * A job that has not finished counts as an abandoned job of its worker
+ * until the worker passes it to jobs_finish(), also a job that never
+ * starts: the worker is occupied for that time (jobs_worker_busy()).
+ */
 int jobs_abandon(Job *job)
 {
-    int still_running = 0;
+    int state;
 
     EnterCriticalSection(&s_done_lock);
-    if (!job->abandoned) {
-        job->abandoned = 1;
-        if (!job->finished) {
+    if (job->finished) {
+        state = JOB_FINISHED;
+    } else {
+        state = job->started ? JOB_RUNNING : JOB_WAITING;
+        if (!job->abandoned) {
             InterlockedIncrement((LONG *)&s_queue[job->worker].running_abandoned);
-            still_running = 1;
         }
     }
+    job->abandoned = 1;
     LeaveCriticalSection(&s_done_lock);
-    return still_running;
+    return state;
 }
 
 int jobs_worker_busy(int worker)

@@ -82,8 +82,6 @@ VT_UI2 = 18
 VT_VOID = 24
 TKIND_DISPATCH = 4
 
-# The longest deadline of a request (MAX_TIMEOUT_MS of src/daemon/mcp9x.h).
-MAX_TIMEOUT_MS = 600000
 MAX_CLASS = 127
 NO_ARG = 0xFFFFFFFF
 INDEX_BITS = 10
@@ -723,7 +721,7 @@ class FakeCom:
             self._respond(conn, req, b"", proto.E_BUSY)
             return
         job = _Job(conn, req)
-        timeout = min(req.timeout_ms or proto.DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
+        timeout = min(req.timeout_ms or proto.DEFAULT_TIMEOUT_MS, proto.MAX_TIMEOUT_MS)
         loop = asyncio.get_running_loop()
         job.timer = loop.call_later(timeout / 1000, self._deadline, job)
         self._queue.append(job)

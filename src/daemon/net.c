@@ -5,7 +5,10 @@
  * This thread never waits for another thread and never calls a function
  * that waits for Win16Mutex. Commands it cannot answer itself go to a
  * worker as a Job; it answers them when the worker is done or when their
- * deadline passes, whichever comes first.
+ * deadline passes, whichever comes first. Which came first is what
+ * jobs_abandon() returns, not what this thread has seen so far: a worker
+ * can finish a job after collect_done() of a pass and before the deadline
+ * check of the same pass, and such a job is answered with its response.
  */
 #include "auth.h"
 #include "mcp9x.h"
@@ -237,6 +240,17 @@ static int link_of(u32 conn_id)
     return -1;
 }
 
+/* Sends the response that the worker of the job made. Only for a job
+   that has finished. */
+static void respond_job(Job *job)
+{
+    int link = link_of(job->conn_id);
+
+    if (link >= 0) {
+        respond(link, job->cmd, job->req_id, job->status, job->out.data, job->out.len);
+    }
+}
+
 /*
  * Abandons every pending job whose session is gone. conn_drop() only sets
  * s_orphans; the loop calls this between its steps, so that no function
@@ -406,13 +420,16 @@ static void do_cancel(int link, const u8 *payload, u32 len)
         Job *job = *pp;
 
         if (job->conn_id == conn_id && job->req_id == target) {
-            u16 cmd = job->cmd;
-
             *pp = job->pend_next;
-            jobs_abandon(job);
-            job_release(job);
+            /* A job that has finished cannot be cancelled any more: its
+               response is the answer (docs/PROTOCOL.md, SYS_CANCEL). */
+            if (jobs_abandon(job) == JOB_FINISHED) {
+                respond_job(job);
+            } else {
+                respond_status(link, job->cmd, target, MCP9X_E_CANCELLED);
+            }
+            job_release(job);       /* the reference of the pending list */
             put_u32(found, 1);
-            respond_status(link, cmd, target, MCP9X_E_CANCELLED);
             break;
         }
         pp = &job->pend_next;
@@ -439,8 +456,8 @@ static void route(int link, const Route *rt)
     u32 timeout = c->hdr.timeout_ms ? c->hdr.timeout_ms : MCP9X_DEFAULT_TIMEOUT_MS;
     Job *job;
 
-    if (timeout > MAX_TIMEOUT_MS) {
-        timeout = MAX_TIMEOUT_MS;
+    if (timeout > MCP9X_MAX_TIMEOUT_MS) {
+        timeout = MCP9X_MAX_TIMEOUT_MS;
     }
     /* Without the com thread this run of the daemon has no COM commands
        (com_start()). */
@@ -462,7 +479,12 @@ static void route(int link, const Route *rt)
     job = job_new(c->id, c->hdr.req_id, c->hdr.cmd_id, rt->worker, rt->fn, c->payload,
                   c->hdr.payload_len, GetTickCount() + timeout);
     if (!job) {
-        respond_status(link, c->hdr.cmd_id, c->hdr.req_id, MCP9X_E_TOO_LARGE);
+        /* No memory for the job: the request is not run. A COM request
+           that was not run is answered with MCP9X_E_BUSY; every other
+           status but MCP9X_E_UI_STALLED tells its client that the call
+           was made (docs/PROTOCOL.md, "Deadlines and the late result"). */
+        respond_status(link, c->hdr.cmd_id, c->hdr.req_id,
+                       (u16)(rt->worker == WORKER_COM ? MCP9X_E_BUSY : MCP9X_E_TOO_LARGE));
         return;
     }
     c->payload = NULL;              /* the job owns it now */
@@ -742,15 +764,11 @@ static void collect_done(void)
     Job *job;
 
     while ((job = jobs_take_done()) != NULL) {
-        /* An abandoned job left the pending list when it was abandoned. */
+        /* An abandoned job left the pending list when it was abandoned,
+           and it has its answer, or its session is gone. */
         if (!job->abandoned) {
-            int link = link_of(job->conn_id);
-
             unlink_pending(job);
-            if (link >= 0) {
-                respond(link, job->cmd, job->req_id, job->status, job->out.data,
-                        job->out.len);
-            }
+            respond_job(job);
             job_release(job);       /* the reference of the pending list */
         }
         job_release(job);           /* the reference of the done queue */
@@ -766,18 +784,23 @@ static void check_deadlines(DWORD now)
         Job *job = *pp;
 
         if ((LONG)(now - job->deadline) >= 0) {
-            int link = link_of(job->conn_id);
-            u16 status = MCP9X_E_TIMEOUT;
-
-            if (s_stalled && waits_for_win16mutex(job->worker, job->cmd)) {
-                status = MCP9X_E_UI_STALLED;
-            }
             *pp = job->pend_next;
-            jobs_abandon(job);
-            if (link >= 0) {
-                respond_status(link, job->cmd, job->req_id, status);
+            /* A worker that returned since collect_done() of this pass
+               has made the answer: the request does not time out. */
+            if (jobs_abandon(job) == JOB_FINISHED) {
+                respond_job(job);
+            } else {
+                int link = link_of(job->conn_id);
+                u16 status = MCP9X_E_TIMEOUT;
+
+                if (s_stalled && waits_for_win16mutex(job->worker, job->cmd)) {
+                    status = MCP9X_E_UI_STALLED;
+                }
+                if (link >= 0) {
+                    respond_status(link, job->cmd, job->req_id, status);
+                }
             }
-            job_release(job);
+            job_release(job);       /* the reference of the pending list */
         } else {
             pp = &job->pend_next;
         }

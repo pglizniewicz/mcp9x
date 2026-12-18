@@ -20,11 +20,6 @@ When a handle enters and leaves the set:
 * The handle of COM_RELEASE leaves with every answer but E_BUSY,
   E_UI_STALLED and E_CANCELLED, the statuses of a request that did not
   start. After E_TIMEOUT and E_HRESULT the daemon has taken the handle.
-  The daemon also answers E_TOO_LARGE when it has no memory for the job
-  of a request, which it then does not run (route() in src/daemon/net.c;
-  docs/PROTOCOL.md does not have this case). The bridge cannot tell that
-  answer from the E_TOO_LARGE of a call that was made, and drops the
-  handle.
 * All handles leave when the session that received them is not the open
   one.
 
@@ -46,7 +41,6 @@ from .errors import ConnectionLost, GuestError, RequestTimeout
 from .runtime import (
     CHANGES,
     DESTRUCTIVE,
-    MAX_TIMEOUT_MS,
     READ_ONLY,
     Answer,
     Bridge,
@@ -615,12 +609,12 @@ def arguments_checked(args: Sequence[object] | None) -> list[Value]:
 
 def deadline(guest: Guest, timeout_ms: int) -> int:
     """The deadline of a request that allows `timeout_ms` for the call."""
-    most = max(0, MAX_TIMEOUT_MS - guest.deadline(0))
+    most = max(0, proto.MAX_TIMEOUT_MS - guest.deadline(0))
     if timeout_ms < 0 or (timeout_ms and timeout_ms > most):
         raise Refusal(
             f"timeout_ms must be from 0 to {most}: with the request timeout of "
             f"the bridge ({guest.deadline(0)} ms) the daemon takes a deadline of "
-            f"at most {MAX_TIMEOUT_MS} ms; timeout_ms is {timeout_ms}."
+            f"at most {proto.MAX_TIMEOUT_MS} ms; timeout_ms is {timeout_ms}."
         )
     return guest.deadline(timeout_ms)
 

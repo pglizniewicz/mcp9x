@@ -34,7 +34,6 @@
 #define PULSE_MS         250    /* period of the pulse thread */
 #define HANDSHAKE_MS     10000  /* accept to SYS_AUTH */
 #define PREAUTH_PAYLOAD  64     /* frame cap before SYS_AUTH succeeds */
-#define MAX_TIMEOUT_MS   600000UL
 #define EXEC_THREADS     4
 
 /* ---- config.c ---------------------------------------------------- */
@@ -134,6 +133,9 @@ struct Job {
     u32           in_len;
     Buf           out;          /* response payload */
     u16           status;
+    /* The three flags change under one lock of jobs.c, so that the worker
+       and the net thread agree on who answers the request. */
+    volatile LONG started;      /* a worker has begun the handler */
     volatile LONG abandoned;    /* the net thread has answered already */
     volatile LONG finished;     /* the worker has returned */
     Job          *next;         /* worker queue, then done queue */
@@ -164,8 +166,13 @@ void jobs_sessions_released(LONG n);
 void pulse_stamp(void);
 /* Number of milliseconds since the last stamp of the pulse thread. */
 u32  pulse_age(void);
-/* Net thread: the worker's answer to this job will not be sent. Returns 1
-   when the worker has not finished the job yet. */
+/* What jobs_abandon() found. */
+#define JOB_WAITING  0      /* no worker has begun it, and none will run it */
+#define JOB_RUNNING  1      /* a worker is in its handler */
+#define JOB_FINISHED 2      /* the worker has returned: the job has its response */
+/* Net thread: collect_done() will not answer this job; the caller answers
+   it, or its session is gone. Returns JOB_*. After JOB_FINISHED the caller
+   may read the status and the payload of the job. */
 int  jobs_abandon(Job *job);
 /* Abandoned jobs that a worker has not finished yet. */
 u32  jobs_abandoned_running(void);
@@ -174,7 +181,14 @@ u32  jobs_abandoned_running(void);
 /* The event that is set when the queue of the worker gets a job. */
 HANDLE jobs_event(int worker);
 Job *jobs_wait(int worker, DWORD timeout_ms);
-void jobs_finish(Job *job);
+/* Before the handler. Returns 0 for a job that the net thread has
+   abandoned: its handler is not run, and jobs_finish() follows at once. */
+int  jobs_start(Job *job);
+/* After the handler: the job goes to the net thread, and the worker must
+   not touch it any more. Returns 1 when the job was abandoned by then
+   (the net thread does not send its response), and 0 when the response of
+   the job answers the request, if its session still exists. */
+int  jobs_finish(Job *job);
 
 /* Helpers for handlers. */
 void job_fail(Job *job, u16 status);
@@ -285,6 +299,8 @@ extern volatile LONG g_dbg_pulse_hold;
 /* Set by DBG_NET_DOWN, taken by the net thread: it treats its sockets as
    failed. */
 extern volatile LONG g_dbg_net_down;
+/* Set by DBG_JOB_NOMEM, taken by the next job_new(), which returns NULL. */
+extern volatile LONG g_dbg_job_nomem;
 /* Net thread. Returns 1 when cmd was a debug command it handled. */
 int  dbg_net_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status,
                      u32 *exit_code);

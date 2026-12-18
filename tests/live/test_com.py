@@ -407,6 +407,23 @@ def test_a_handle_of_an_earlier_worker_is_no_handle(
     released(link, new)
 
 
+def test_a_release_without_memory_for_its_job_keeps_the_handle(com: Link) -> None:
+    assert com.hello is not None
+    if not com.hello.caps & proto.CAP_DEBUG:
+        pytest.skip("the daemon is not a debug build (no CAP_DEBUG)")
+    handle = create(com, INPROC)
+    assert com.call(proto.DBG_JOB_NOMEM).status == proto.OK
+    # The status of a COM request that was not run: the client keeps the
+    # handle. E_TOO_LARGE, which the other workers answer here, would say
+    # that the release was made.
+    refused = release(com, handle)
+    assert refused.status == proto.E_BUSY, refused.describe()
+    assert refused.payload == b""
+    assert not health_flags(com) & proto.HEALTH_COM_BUSY
+    released(com, handle)
+    assert release(com, handle).status == proto.E_BAD_ARGS
+
+
 # ---- in-process servers leave the worker ---------------------------------
 
 

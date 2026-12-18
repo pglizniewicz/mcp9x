@@ -6,6 +6,8 @@
 
 #ifdef MCP9X_DEBUG
 
+#define DBG_HOLD_MAX_MS 1000
+
 int dbg_net_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status,
                     u32 *exit_code)
 {
@@ -38,6 +40,26 @@ int dbg_net_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status,
         return 1;
     case MCP9X_DBG_NET_DOWN:
         InterlockedExchange((LONG *)&g_dbg_net_down, 1);
+        return 1;
+    case MCP9X_DBG_NET_HOLD: {
+        u32 ms;
+
+        /* The limit keeps the hold below the smallest HangSeconds, 2 s
+           (config.c): the supervisor ends a worker whose net thread has
+           not begun a pass for that long. */
+        if (len != 4 || (ms = get_u32(payload)) > DBG_HOLD_MAX_MS) {
+            *status = MCP9X_E_BAD_ARGS;
+            return 1;
+        }
+        Sleep(ms);
+        /* The counter of the passes of the net loop: two commands with
+           the same number ran in one pass, between one collect_done()
+           and the check_deadlines() after it. */
+        buf_u32(out, (u32)g_shared->net_counter);
+        return 1;
+    }
+    case MCP9X_DBG_JOB_NOMEM:
+        InterlockedExchange((LONG *)&g_dbg_job_nomem, 1);
         return 1;
     case MCP9X_DBG_BIG: {
         u32 n, i = 0;

@@ -25,6 +25,7 @@
 #define MCP9X_NONCE_SIZE           16            /* SYS_HELLO nonce */
 #define MCP9X_MAC_SIZE             32            /* SYS_AUTH proof (HMAC-SHA-256) */
 #define MCP9X_DEFAULT_TIMEOUT_MS   5000          /* deadline of a request with timeout_ms = 0 */
+#define MCP9X_MAX_TIMEOUT_MS       600000UL      /* longest deadline; a larger timeout_ms counts as this */
 #define MCP9X_DAEMON_VERSION       0x0001        /* high byte major, low byte minor */
 
 #define MCP9X_KIND_REQUEST         1
@@ -214,6 +215,8 @@
 #define MCP9X_DBG_PULSE_HOLD       0x00F5        /* the pulse thread sleeps: the daemon sees a ui stall */
 #define MCP9X_DBG_BIG              0x00F6        /* the net thread answers with the given number of bytes */
 #define MCP9X_DBG_NET_DOWN         0x00F7        /* the net thread treats its sockets as failed and opens them again */
+#define MCP9X_DBG_NET_HOLD         0x00F8        /* the net thread sleeps inside the pass of its loop that reads the command */
+#define MCP9X_DBG_JOB_NOMEM        0x00F9        /* the net thread finds no memory for the next job */
 #define MCP9X_EVT_UI_STALL         0x0501        /* the ui stall began or ended */
 
 /* Bytes 'M','C','9','X' on the wire. */
