@@ -1,16 +1,18 @@
 /*
  * test_core.c - host tests of the plain C modules of the daemon:
- * sha256.c, auth.c, frame.c, ini.c, buf.c.
+ * sha256.c, auth.c, frame.c, ini.c, buf.c, comwire.c.
  *
  * Usage: test_core VECTOR_DIR      (tests/vectors)
  * Built with gcc -fsanitize=address,undefined by "make hosttest".
  */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "auth.h"
 #include "buf.h"
+#include "comwire.h"
 #include "frame.h"
 #include "ini.h"
 #include "sha256.h"
@@ -333,6 +335,238 @@ static void test_ini(void)
     CHECK(!parse_ipv4("a.b.c.d", ip));
 }
 
+/* ---- comwire.c -------------------------------------------------------- */
+
+/* The text of the value at r in the notation of comvalues.txt, appended
+   to out at *n. Returns 0 when the bytes are no value. */
+static int note_value(Reader *r, char *out, size_t size, size_t *n)
+{
+    static const char *const names[] = {
+        "EMPTY", "NULL", "I2", "I4", "R4", "R8", "CY", "DATE", "BSTR",
+        "DISPATCH", "ERROR", "BOOL"
+    };
+    CwValue v;
+    u32 i;
+
+#define NOTE(...) \
+    do { \
+        if (*n < size) { \
+            *n += (size_t)snprintf(out + *n, size - *n, __VA_ARGS__); \
+        } \
+    } while (0)
+
+    if (!cw_read(r, &v)) {
+        return 0;
+    }
+    switch (v.tag) {
+    case MCP9X_COM_V_EMPTY:
+    case MCP9X_COM_V_NULL:
+        NOTE("%s", names[v.tag]);
+        break;
+    case MCP9X_COM_V_MISSING:
+        NOTE("MISSING");
+        break;
+    case MCP9X_COM_V_I2:
+    case MCP9X_COM_V_I4:
+        NOTE("%s:%ld", names[v.tag], (long)(int32_t)v.num);
+        break;
+    case MCP9X_COM_V_UI1:
+        NOTE("UI1:%lu", (unsigned long)v.num);
+        break;
+    case MCP9X_COM_V_BOOL:
+    case MCP9X_COM_V_DISPATCH:
+        NOTE("%s:%lu", names[v.tag], (unsigned long)v.num);
+        break;
+    case MCP9X_COM_V_ERROR:
+        NOTE("ERROR:%08lx", (unsigned long)v.num);
+        break;
+    case MCP9X_COM_V_COERCED:
+    case MCP9X_COM_V_UNSUPPORTED:
+        NOTE("%s:%u", v.tag == MCP9X_COM_V_COERCED ? "COERCED" : "UNSUPPORTED", (unsigned)v.vt);
+        if (v.tag == MCP9X_COM_V_UNSUPPORTED) {
+            break;
+        }
+        NOTE(":");
+        /* fall through */
+    case MCP9X_COM_V_R4:
+    case MCP9X_COM_V_R8:
+    case MCP9X_COM_V_CY:
+    case MCP9X_COM_V_DATE:
+    case MCP9X_COM_V_BSTR:
+        if (v.tag != MCP9X_COM_V_COERCED) {
+            NOTE("%s:", names[v.tag]);
+        }
+        for (i = 0; i < v.len; i++) {
+            NOTE("%02x", v.bytes[i]);
+        }
+        if (v.len == 0) {
+            NOTE("-");
+        }
+        break;
+    case MCP9X_COM_V_ARRAY:
+        NOTE("ARRAY[");
+        for (i = 0; i < v.dims; i++) {
+            NOTE("%s%ld,%lu", i ? ";" : "", (long)(int32_t)v.lower[i], (unsigned long)v.count[i]);
+        }
+        NOTE("](");
+        for (i = 0; i < v.elements; i++) {
+            if (i) {
+                NOTE(",");
+            }
+            if (!note_value(r, out, size, n)) {
+                return 0;
+            }
+        }
+        NOTE(")");
+        break;
+    default:
+        return 0;
+    }
+#undef NOTE
+    return 1;
+}
+
+/* Reads the value at r with cw_read() and appends it to b with
+   cw_write(), the elements of an array too. */
+static int copy_value(Reader *r, Buf *b)
+{
+    CwValue v;
+    u32 i;
+
+    if (!cw_read(r, &v)) {
+        return 0;
+    }
+    cw_write(b, &v);
+    for (i = 0; i < v.elements; i++) {
+        if (!copy_value(r, b)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* A copy in a block of exactly len bytes, so that the sanitizer sees a
+   read past the end. */
+static u8 *exact(const u8 *data, u32 len)
+{
+    u8 *copy = malloc(len ? len : 1);
+
+    memcpy(copy, data, len);
+    return len ? copy : (free(copy), (u8 *)NULL);
+}
+
+static int one_value(const u8 *data, u32 len, int side)
+{
+    u8 *copy = exact(data, len);
+    u32 used = 0;
+    int ok = cw_check(copy, len, 1, side, &used) && used == len;
+
+    free(copy);
+    return ok;
+}
+
+static void test_comvalues(const char *dir)
+{
+    FILE *f = open_vectors(dir, "comvalues.txt");
+    char line[8192], name[256], req[16], resp[16], hex[4096], text[4096];
+    int cases = 0, arrays = 0;
+
+    while (fgets(line, sizeof(line), f)) {
+        int ok[2];
+        int side;
+        u8 *data;
+        u32 len;
+
+        if (line[0] == '#' ||
+            sscanf(line, "%255s %15s %15s %4095s %4095s", name, req, resp, hex, text) != 5) {
+            continue;
+        }
+        data = unhex(hex, &len);
+        ok[CW_REQUEST] = strcmp(req, "ok") == 0;
+        ok[CW_RESPONSE] = strcmp(resp, "ok") == 0;
+        for (side = CW_REQUEST; side <= CW_RESPONSE; side++) {
+            u32 cut;
+
+            if (one_value(data, len, side) != ok[side]) {
+                s_checks++;
+                s_failed++;
+                printf("FAILED comvalues %s: side %d is not %s\n", name, side,
+                       ok[side] ? "ok" : "bad");
+                continue;
+            }
+            s_checks++;
+            /* No shorter input is a value. */
+            for (cut = 0; ok[side] && cut < len; cut++) {
+                CHECK(!one_value(data, cut, side));
+            }
+        }
+        if (ok[CW_REQUEST] || ok[CW_RESPONSE]) {
+            char noted[4096];
+            size_t n = 0;
+            u8 *copy = exact(data, len);
+            Reader r;
+            Buf b;
+
+            noted[0] = '\0';
+            rd_init(&r, copy, len);
+            CHECK(note_value(&r, noted, sizeof(noted), &n) && r.left == 0);
+            if (strcmp(noted, text) != 0) {
+                s_failed++;
+                printf("FAILED comvalues %s: read as %s\n", name, noted);
+            }
+            s_checks++;
+            buf_init(&b);
+            rd_init(&r, copy, len);
+            CHECK(copy_value(&r, &b) && !b.failed);
+            CHECK(b.len == len && memcmp(b.data, copy, len) == 0);
+            buf_free(&b);
+            free(copy);
+            if (data[0] == MCP9X_COM_V_ARRAY) {
+                arrays++;
+            }
+        } else {
+            CHECK(strcmp(text, "-") == 0);
+        }
+        free(data);
+        cases++;
+    }
+    fclose(f);
+    CHECK(cases >= 60 && arrays >= 10);
+}
+
+static void test_comwire(void)
+{
+    /* I4 7, MISSING, BSTR "a", then one byte that is part of no value. */
+    static const u8 args[] = {
+        0x03, 0x07, 0x00, 0x00, 0x00, 0x80, 0x08, 0x02, 0x00, 0x00, 0x00, 0x61, 0x00, 0xEE
+    };
+    /* A count of 0xFFFFFFFF in each of two dimensions. */
+    static const u8 wide[] = {
+        0x83, 0x02, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0
+    };
+    CwValue v;
+    Reader r;
+    u32 used = 99;
+
+    CHECK(cw_check(args, sizeof(args), 3, CW_REQUEST, &used) && used == sizeof(args) - 1);
+    CHECK(cw_check(args, sizeof(args), 0, CW_REQUEST, &used) && used == 0);
+    CHECK(cw_check(args, sizeof(args), 1, CW_RESPONSE, &used) && used == 5);
+    CHECK(!cw_check(args, sizeof(args), 2, CW_RESPONSE, &used) && used == 0);
+    CHECK(!cw_check(args, sizeof(args), 4, CW_REQUEST, &used));
+    CHECK(!cw_check(args, sizeof(args) - 2, 3, CW_REQUEST, &used));
+    CHECK(!cw_check(NULL, 0, 1, CW_REQUEST, &used));
+    CHECK(cw_check(NULL, 0, 0, CW_REQUEST, &used) && used == 0);
+    CHECK(!cw_check(wide, sizeof(wide), 1, CW_RESPONSE, &used));
+
+    rd_init(&r, args, sizeof(args));
+    CHECK(cw_read(&r, &v) && v.tag == MCP9X_COM_V_I4 && v.num == 7);
+    CHECK(cw_read(&r, &v) && v.tag == MCP9X_COM_V_MISSING);
+    CHECK(cw_read(&r, &v) && v.tag == MCP9X_COM_V_BSTR && v.len == 2 && v.bytes == args + 11);
+    CHECK(!cw_read(&r, &v) && r.failed && v.bytes == NULL && v.len == 0);
+    /* After a failure every read fails. */
+    CHECK(!cw_read(&r, &v));
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : "tests/vectors";
@@ -344,6 +578,8 @@ int main(int argc, char **argv)
     test_reader();
     test_buf();
     test_ini();
+    test_comvalues(dir);
+    test_comwire();
     printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;
 }

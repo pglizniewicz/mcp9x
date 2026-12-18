@@ -1763,16 +1763,209 @@ server after the server had left `PROC_LIST` made an object (13 runs
 each). Under Wine `COM_CREATE` gave 0x800706BA at `COM_STEP_CREATE` in
 every try, one per second, for the 12 s of each of 4 runs.
 `test_get_active_attaches_to_a_running_server` ends its server with
-`PROC_KILL`, because the daemon has no command that calls `Quit`, and
-is the last test of the file for that reason: under Wine no test could
-create the local server after it.
+`Quit` through `COM_INVOKE` ("Values and `COM_INVOKE`"). When the test
+fails before that call, its cleanup ends the server with `PROC_KILL`,
+and the test is the last of the file for that reason: under Wine no
+test could create the local server after a `PROC_KILL`.
+
+### Values and `COM_INVOKE`
+
+The daemon has `COM_INVOKE` (`src/daemon/com.c`), the conversion between
+a `VARIANT` and the bytes of a value (`comvar.c`), and the grammar of
+those bytes (`comwire.c`). `comwire.c` calls no Windows function and is
+one of the modules of `make hosttest`. The checks of this section were
+made on 2026-12-18.
+
+**The vectors.** `tests/vectors/comvalues.txt` has 62 values, each as
+bytes and as text, with one mark for a request and one for a response
+that says whether the bytes are a valid value there. Two programs read
+the file: `tests/host/test_core.c` with the functions of `comwire.c`,
+and `bridge/tests/test_commsg.py` with the codec of the bridge
+(`commsg.py`). Each checks for every line that the bytes are taken or
+refused on each side as marked. For a side that takes them it also
+checks that no shorter input is taken, that the bytes read give the
+text of the line, and that the value written again gives the same
+bytes. Besides one value or more of every type the file has: a `BOOL`
+of 2, a `BSTR` of an odd length, a tag that the table does not have,
+`MISSING` in a response and inside an array, `COERCED` and
+`UNSUPPORTED` in a request, arrays of one and of two dimensions, of no
+element (one dimension, two dimensions with no rows, and two with no
+columns), of four levels (valid) and of five (not valid), a count that
+the bytes left cannot hold, two counts whose product does not fit 32
+bits, and a dimension whose last index is above 2147483647 (not valid in
+a request).
+
+**The measurement.** Before the expected values of the tests were
+written, the step `values` of `tools/comprobe_run.py` made the calls
+below through the daemon: on the two guests (labels `win95rtm-values`
+and `win98se-values`) and under Wine 11.23 (`wine-values`). The kinds
+1, 2 and 3 of `Exotic` return a `VT_UI2`, a `VT_UI4` and a `VT_I1`,
+which the table of values does not have:
+
+| `Exotic(1)`, `(2)`, `(3)` | Windows 95 retail | Windows 98 SE and Wine |
+| :--- | :--- | :--- |
+| in-process server | `UNSUPPORTED` with the type | `COERCED` with the type and the text `65535`, `4000000000`, `-5` |
+| local server | `E_HRESULT` with `DISP_E_BADVARTYPE` (0x80020008), `COM_STEP_INVOKE` | `COERCED` as in-process |
+
+So on Windows 95 retail the daemon got no text for these types from
+`VariantChangeTypeEx`; it does not record whether the function failed
+or raised an exception. `Invoke` of a local server returned
+`DISP_E_BADVARTYPE` there to `MODALCLI` too ("The fixtures"). The other
+calls gave the same on the two guests, from both servers, and under
+Wine except where noted:
+
+* `Exotic(4)`, a `VT_UNKNOWN` whose object has `IDispatch`: a handle,
+  and `Counter` of it returns a value. `Exotic(5)`, an object with
+  `IUnknown` only: `UNSUPPORTED` with the type 13. `Exotic(6)` and
+  `Exotic(7)`, a
+  `VT_UNKNOWN` and a `VT_DISPATCH` without an object: `DISPATCH` 0.
+  `Exotic(10)`: `E_HRESULT` with `E_INVALIDARG` and no argument named.
+* `Exotic(8)` and `Exotic(9)`, in-process only: `UNSUPPORTED` with the
+  types 0x4003 (`VT_BYREF | VT_I4`) and 29.
+* `Raise(code, text)`: `E_HRESULT` with `DISP_E_EXCEPTION`, `has_info`
+  1, `code` 0, the `scode` of the argument, the source `MCP9X.TestObj`,
+  the text, the help file `mcp9x.hlp` and the context 42. With
+  `deferred` true the same fields came from both servers on the guests.
+  Under Wine the step makes that call in-process only ("The fixtures":
+  from the local server Wine gives the client the address that the
+  fill-in function has in the server process, and the daemon would call
+  it).
+* `Raise` with the text `abc` as its `code`: `DISP_E_TYPEMISMATCH` with
+  `arg` 0. `Raise(1, MISSING)`: `DISP_E_TYPEMISMATCH` with `arg` 1.
+* `Crash()` in the in-process server: `RPC_E_SERVERFAULT` with `fault`
+  0xC0000005. In the local server, on the guests: `RPC_E_SERVERFAULT`
+  with `fault` 0. In both cases `Counter` of the same object returned a
+  value in the next request. The step does not call `Crash` in the
+  local server under Wine: what Wine does there was not measured (M8
+  ran on the guests).
+* The object of one server as the argument of `Echo` of the other: the
+  result is a new handle, and `ProcessId` of it is the process of the
+  object, not the process of the server that returned it.
+
+The outputs are `win95rtm-values.log`, `win98se-values.log` and
+`wine-values.log` in `records/comprobe/`, which is not part of the
+repository.
+
+**The tests** of `COM_INVOKE` in `tests/live/test_com.py` send frames,
+with the values packed by `commsg.py`. Each test with a server runs
+once with the local server and once with the in-process server, unless
+noted:
+
+* `Echo` returns a value of every type of the table with the bytes that
+  were sent: `EMPTY`, `NULL`, `I2`, `I4`, `R4` and `R8` (an infinity and
+  a NaN among them), `CY`, `DATE`, `ERROR`, `BOOL`, `UI1`, and `BSTR`
+  with no character, with a character 0 inside, with characters outside
+  the code page of the guest, with a surrogate that has no partner, and
+  with 20000 characters. `MISSING` arrives as the `VT_ERROR`
+  `DISP_E_PARAMNOTFOUND`.
+* A member is called by its name, by its name in another case, by the
+  id that the first response gave, as a method, as a property and with
+  both flags, and with the locale 0x0409. With a name the `dispid` of
+  the request is not read. A name that the object does not have gives
+  `COM_STEP_NAME` with `DISP_E_UNKNOWNNAME`, an id that it does not have
+  `COM_STEP_INVOKE` with `DISP_E_MEMBERNOTFOUND`.
+* `Opt` reports which of its two arguments were left out, for the five
+  forms of the request; this shows the order of the arguments.
+* The argument that `Invoke` names as wrong has the position of the
+  request, for the first and for the second argument.
+* `Value` is put by value and by reference, and `LastPut` tells the
+  two. A put by reference of a number is refused by the object with
+  `DISP_E_TYPEMISMATCH`. A request with only `COM_PUT` or `COM_PUTREF`
+  is answered with `EMPTY`. The handle of an object that was put stays
+  valid, and the property returns the object under another handle.
+* An object in a result gets a handle of its own (`Child`), is called
+  after the release of its parent, and holds the process of the local
+  server until its own release.
+* An object as an argument: `Echo` returns a second handle of it, and
+  both handles count on one object. `DISPATCH` 0 goes there and back. A
+  value that is no handle of the session, a released handle included,
+  gives `E_BAD_ARGS`.
+* An object of one server as the argument of the other, as in the
+  measurement (one test, both directions).
+* `Raise` with and without `deferred` gives the fields of the
+  `EXCEPINFO`. Without `CAP_WIN9X`, which is the case under Wine, the
+  deferred call is made in-process only.
+* `Crash` gives the results of the measurement, and then the same
+  object and a new one can be called. The test with the local server
+  is skipped without `CAP_WIN9X`.
+* `Exotic(4)` to `(7)` give the results of the measurement; `Exotic(8)`
+  and `(9)` are called in-process only.
+* `Exotic(1)` to `(3)`: the test accepts each of the two results of
+  the table above, requires that the three types give the same kind of
+  result, and compares with the table for Windows 95 retail (4.0 build
+  950), Windows 98 SE (4.10 build 2222) and Wine. On another system it
+  requires only that the result is one of the two.
+* 18 requests that are not valid give `E_BAD_ARGS`, and the object can
+  be called afterwards (in-process): no flag, an unknown flag (two
+  requests), a name of an odd length, a name with a character 0, a
+  count of arguments above and one below the values that follow, a byte
+  after the values, a value that is cut, an unknown tag, a `BOOL` of 2,
+  a `BSTR` of an odd length, a tag of a response, `MISSING` inside an
+  array, an array with a count that the bytes left cannot hold, 33
+  arguments, and `COM_PUT` and `COM_PUTREF` without a value. Every
+  proper prefix of a valid request gives `E_BAD_ARGS` too (in-process).
+* A `handle` in the request that is no handle of the session gives
+  `E_BAD_ARGS`: 0, a handle with another index, one with another
+  generation, 0xFFFFFFFF, and a released handle (in-process).
+* A request with 32 arguments reaches the object (in-process).
+* The 1025th object: with 1024 handles in the session, a `Child` call
+  and `COM_CREATE` give `E_TOO_LARGE`, a held object can be called, and
+  after one release the next `Child` gets a handle (in-process).
+* The last test of the file calls `Counter`, `ProcessId` and `Quit` of
+  the active object of `MODALSRV.EXE /active`; the server ends after
+  `Quit` and the release of the last handle. The cleanup of the test
+  sends `PROC_KILL`, which ends the server when the test failed before
+  `Quit`; after a pass the process has ended before it.
+
+No test here lets a deadline pass, and none calls `ShowModal`, `Sleep`
+or `Reject`.
+
+**Not implemented in the daemon.**
+
+* Arrays: an `ARRAY` argument that passes the grammar gives
+  `E_UNSUPPORTED`, and an array in a result is sent as `UNSUPPORTED`
+  with its type (0x200C for the array of `MakeArray`). One test checks
+  this state.
+* The deadline rules and the late result, as for the commands of the
+  section above. For `COM_INVOKE` this means: when the request is
+  answered at its deadline while the member runs, the member runs to
+  its end, its result is dropped, and an object in the result stays
+  under a handle that no response names until the session ends.
+
+**Under Wine.** In the first run of the step `values` the call
+`Exotic(8)` to the local server left a line in `build/wine/heap.log`
+(`warn:heap:unsafe_block_from_ptr ... invalid ptr alignment`), from a
+thread whose id follows the process id of `MODALSRV.EXE`, with a block
+address inside the image of an EXE. The output of that run was not
+kept. The value of that call is a `VT_BYREF | VT_I4` that points to a
+variable of the server. `make smoke` fails on such a line, and the step
+and the tests call the kinds 8 and 9 in-process only, as `MODALCLI`
+does. With that, the step ran without a line (`wine-values.log`).
+
+**The results** of 2026-12-18, with the debug build of this state of the
+source:
+
+| System | `tests/live`, all tests | `tests/live/test_com.py` |
+| :--- | :--- | :--- |
+| Windows 95 retail | 180 passed, 2 skipped, 99 s | 92 passed, 1 skipped |
+| Windows 98 SE | 180 passed, 2 skipped, 93 s | 92 passed, 1 skipped |
+| Wine (`make smoke`) | 168 passed, 14 skipped, 89 s | 90 passed, 3 skipped |
+
+The two skipped tests on the guests are the ones of the table of the
+section above. Under Wine three tests of `test_com.py` are skipped: the
+one with the option `--long-tests`, the fault of M13, and `Crash` in
+the local server. `make smoke` reported no Wine heap message. The host
+test has 1257 checks, and the tests of the bridge (`bridge/tests`) 621.
 
 ### The imports of the daemon and `uuid.lib`
 
-Both builds import the same 186 functions, which are the 186 names of
-`tools/allowed-imports.txt`. Eight of them came with the `com` thread:
-seven OLE functions and `KERNEL32!RtlUnwind`, the import of the
-`_except` block. `apichk.exe` on Windows 95 retail resolved all 186
+Both builds import the same 191 functions, which are the 191 names of
+`tools/allowed-imports.txt`. Thirteen of them were added for the `COM`
+commands: seven OLE functions and `KERNEL32!RtlUnwind`, the import of
+the `_except` block, with the `com` thread, and five functions of
+OLEAUT32 with `COM_INVOKE` (`SysAllocStringLen`, `SysFreeString`,
+`SysStringLen`, `VariantChangeTypeEx`, `VariantClear`). `apichk.exe` on
+Windows 95 retail resolved all 191 on 2026-12-18
 (`tools/comprobe_run.py`, step `allowed`; the result is
 `tools/apichk-win95rtm.txt`).
 
@@ -1785,3 +1978,16 @@ without it. The difference is the 1970 ids of 16 bytes that the link
 map lists only for the program with the reference.
 `tools/check_imports.py` reports 16 instructions that an 80486 does not
 have in that program and none in the program without the reference.
+
+`comvar.c` copies the numbers of the types `R4`, `R8`, `DATE` and `CY`
+as bytes and names no `float` or `double` member of the `VARIANT`. A
+module that takes the address of such a member refers to `_fltused_`,
+and the linker adds `math387r.lib(ldcvt.c)` to the daemon. In a build
+of 2026-12-18 with such a module the import gate failed the debug
+build with `non-486 instruction: fcmovu`; the output of that build was
+not kept. The bytes that `objdump` had decoded as that instruction were
+a jump table of a `switch` in `ldcvt.c` at an address that is no
+multiple of 4. The gate takes a hit as a jump table only inside a run
+of aligned dwords that point into the code, so it reports a table at
+such an address. The link maps of both builds have neither `math387`
+nor `fltused`.

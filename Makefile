@@ -77,7 +77,7 @@ KIT      = build/mcp9x-kit.iso
 NET_MODS   = net transport_tcp frame auth sha256 nonce buf mem jobs log sys \
              dbg_net globals hw_port
 OTHER_MODS = main super worker config ini sysinfo threads routes dbg \
-             fs reg proc ui uiinput hw_vol com
+             fs reg proc ui uiinput hw_vol com comvar comwire
 MODS       = $(NET_MODS) $(OTHER_MODS)
 
 EXE      = build/MCP9X.EXE
@@ -204,7 +204,7 @@ HOSTCC     ?= gcc
 HOSTSAN    ?= -fsanitize=address,undefined -fno-sanitize-recover=all \
               -fno-omit-frame-pointer
 HOSTCFLAGS  = -std=c99 -Wall -Wextra -Werror -g $(HOSTSAN) -Iinclude -Isrc/daemon
-HOSTMODS    = sha256 auth frame ini buf
+HOSTMODS    = sha256 auth frame ini buf comwire
 HOSTSRCS    = $(HOSTMODS:%=src/daemon/%.c)
 export ASAN_OPTIONS ?= fast_unwind_on_malloc=0
 

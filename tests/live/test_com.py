@@ -7,6 +7,9 @@ object) and MCP9X.TestSrv (TESTSRV.DLL, an in-process server).
 
 No test here lets a deadline pass or stalls the ui. The statuses of a COM
 request at its deadline are tested with the late result.
+
+The members of the test object are described at the top of
+src/fixtures/testobj.c.
 """
 
 from __future__ import annotations
@@ -18,13 +21,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 from conftest import LinkClosed
-from mcp9x_bridge import fsmsg, procmsg, proto, regmsg, sysmsg
+from mcp9x_bridge import commsg, fsmsg, procmsg, proto, regmsg, sysmsg
 from mcp9x_bridge.text import codec_for_codepage
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from conftest import ComServers, Link, NextWorker, OpenLink
+    from mcp9x_bridge.commsg import Value
     from mcp9x_bridge.frame import Frame
 
 LOCAL = "MCP9X.ModalSrv"
@@ -32,6 +36,22 @@ INPROC = "MCP9X.TestSrv"
 INPROC_CLSID = "{C62DC525-ECFC-4EBB-86B5-8D6F8E9D09FD}"
 
 MK_E_UNAVAILABLE = 0x800401E3
+E_INVALIDARG = 0x80070057
+RPC_E_SERVERFAULT = 0x80010105
+DISP_E_MEMBERNOTFOUND = 0x80020003
+DISP_E_PARAMNOTFOUND = 0x80020004
+DISP_E_TYPEMISMATCH = 0x80020005
+DISP_E_UNKNOWNNAME = 0x80020006
+DISP_E_BADVARTYPE = 0x80020008
+DISP_E_EXCEPTION = 0x80020009
+ACCESS_VIOLATION = 0xC0000005
+VT_I1 = 16
+VT_UI2 = 18
+VT_UI4 = 19
+VT_UNKNOWN = 13
+VT_USERDEFINED = 29
+VT_BYREF_I4 = 0x4003
+VT_ARRAY_VARIANT = 0x200C
 # Exit code of a worker that an unhandled exception ended (src/daemon/mcp9x.h).
 EXIT_FAULT = 81
 
@@ -715,6 +735,529 @@ def test_a_session_end_during_the_unload_for_an_earlier_end_is_handled(
             time.sleep(0.05)
 
 
+# ---- COM_INVOKE ---------------------------------------------------------
+
+
+def invoke(
+    link: Link,
+    handle: int,
+    member: str | int,
+    *args: Value,
+    flags: int = proto.COM_METHOD,
+    lcid: int = 0,
+) -> Frame:
+    payload = commsg.pack_invoke(handle, flags, member, args, lcid)
+    return link.call(proto.COM_INVOKE, payload, ANSWER_MS)
+
+
+def call(
+    link: Link, handle: int, member: str | int, *args: Value, flags: int = proto.COM_METHOD
+) -> Value:
+    """COM_INVOKE that must succeed; returns the result of the member."""
+    answer = invoke(link, handle, member, *args, flags=flags)
+    assert answer.status == proto.OK, answer.describe()
+    return commsg.parse_invoke(answer.payload)[1]
+
+
+def get(link: Link, handle: int, member: str) -> Value:
+    return call(link, handle, member, flags=proto.COM_GET)
+
+
+def invoke_failure(answer: Frame) -> commsg.Failure:
+    assert answer.status == proto.E_HRESULT, answer.describe()
+    return commsg.parse_failure(answer.payload)
+
+
+def same_bytes(left: Value, right: Value) -> bool:
+    """Whether two values have the same wire form; a NaN equals itself
+    here."""
+    return commsg.pack_value(left, request=False) == commsg.pack_value(
+        right, request=False
+    )
+
+
+def object_handle(value: Value) -> int:
+    assert value.tag == proto.COM_V_DISPATCH, value
+    assert isinstance(value.value, int)
+    assert value.value != 0
+    return value.value
+
+
+def on_windows_9x(link: Link) -> bool:
+    assert link.hello is not None
+    return bool(link.hello.caps & proto.CAP_WIN9X)
+
+
+SERVERS = pytest.mark.parametrize("server", [LOCAL, INPROC], ids=["local", "in-process"])
+
+ECHOED = [
+    commsg.empty(),
+    commsg.null(),
+    commsg.i2(-5),
+    commsg.i2(32767),
+    commsg.i4(123456789),
+    commsg.i4(-0x80000000),
+    commsg.r4(1.5),
+    commsg.r4(float("-inf")),
+    commsg.r8(3.141592653589793),
+    commsg.r8(-1e300),
+    commsg.r8(float("nan")),
+    commsg.cy(123456),
+    commsg.cy(-123456789012345),
+    commsg.date(36526.75),
+    commsg.date(-1.25),
+    commsg.bstr(""),
+    commsg.bstr("hi"),
+    commsg.bstr("a\x00b"),
+    commsg.bstr("za\u017c\u00f3\u0142\u0107 g\u0119\u015bl\u0105 ja\u017a\u0144"),
+    commsg.bstr("\U0001f600 \ud800"),
+    commsg.bstr("x" * 20000),
+    commsg.error(0x800A000D),
+    commsg.error(0),
+    commsg.boolean(True),
+    commsg.boolean(False),
+    commsg.ui1(0),
+    commsg.ui1(255),
+]
+
+
+@SERVERS
+def test_echo_returns_a_value_of_each_type(com: Link, server: str) -> None:
+    handle = create(com, server)
+    for value in ECHOED:
+        got = call(com, handle, "Echo", value)
+        assert same_bytes(got, value), f"{value!r} was returned as {got!r}"
+    # An argument that is left out reaches the member as the VT_ERROR
+    # that stands for it.
+    assert call(com, handle, "Echo", commsg.missing()) == commsg.error(
+        DISP_E_PARAMNOTFOUND
+    )
+    released(com, handle)
+
+
+@SERVERS
+def test_a_member_is_called_by_name_or_by_id(com: Link, server: str) -> None:
+    handle = create(com, server)
+    answer = invoke(com, handle, "Counter")
+    assert answer.status == proto.OK, answer.describe()
+    dispid, value = commsg.parse_invoke(answer.payload)
+    assert value == commsg.i4(1)
+    # The same member as a property, by its id, with both flags, in
+    # another case of the letters, and with a locale.
+    assert get(com, handle, "Counter") == commsg.i4(2)
+    assert call(com, handle, dispid) == commsg.i4(3)
+    both = proto.COM_METHOD | proto.COM_GET
+    assert call(com, handle, "counter", flags=both) == commsg.i4(4)
+    answer = invoke(com, handle, "COUNTER", lcid=0x0409)
+    assert commsg.parse_invoke(answer.payload) == (dispid, commsg.i4(5))
+    # The id is read only without a name.
+    payload = bytearray(commsg.pack_invoke(handle, proto.COM_METHOD, "Counter"))
+    struct.pack_into("<i", payload, 10, 0x7FFF0000)
+    answer = com.call(proto.COM_INVOKE, bytes(payload), ANSWER_MS)
+    assert commsg.parse_invoke(answer.payload) == (dispid, commsg.i4(6))
+    released(com, handle)
+
+
+@SERVERS
+def test_a_member_that_the_object_does_not_have(com: Link, server: str) -> None:
+    handle = create(com, server)
+    failure = invoke_failure(invoke(com, handle, "NoSuchMember"))
+    assert (failure.hresult, failure.step) == (DISP_E_UNKNOWNNAME, proto.COM_STEP_NAME)
+    assert (failure.fault, failure.arg, failure.info) == (0, None, None)
+    failure = invoke_failure(invoke(com, handle, 0x7FFF0000))
+    assert (failure.hresult, failure.step) == (
+        DISP_E_MEMBERNOTFOUND,
+        proto.COM_STEP_INVOKE,
+    )
+    # The object is called as before.
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+@SERVERS
+def test_the_arguments_arrive_in_the_order_of_the_request(com: Link, server: str) -> None:
+    handle = create(com, server)
+    one, two, none = commsg.i4(1), commsg.i4(2), commsg.missing()
+    # Opt(a, [b]): bit 0 when a is left out, bit 1 when b is.
+    assert call(com, handle, "Opt", one, two) == commsg.i4(0)
+    assert call(com, handle, "Opt", none, two) == commsg.i4(1)
+    assert call(com, handle, "Opt", one, none) == commsg.i4(2)
+    assert call(com, handle, "Opt", one) == commsg.i4(2)
+    assert call(com, handle, "Opt", none, none) == commsg.i4(3)
+    released(com, handle)
+
+
+@SERVERS
+def test_the_argument_that_invoke_names_as_wrong(com: Link, server: str) -> None:
+    handle = create(com, server)
+    text = commsg.bstr("text")
+    # Raise(code, text, [deferred]) converts code to a number and text
+    # to a string.
+    failure = invoke_failure(invoke(com, handle, "Raise", commsg.bstr("abc"), text))
+    assert (failure.hresult, failure.step) == (
+        DISP_E_TYPEMISMATCH,
+        proto.COM_STEP_INVOKE,
+    )
+    assert (failure.fault, failure.arg, failure.info) == (0, 0, None)
+    failure = invoke_failure(invoke(com, handle, "Raise", commsg.missing(), text))
+    assert (failure.hresult, failure.arg) == (DISP_E_PARAMNOTFOUND, 0)
+    failure = invoke_failure(invoke(com, handle, "Raise", commsg.i4(1), commsg.missing()))
+    assert (failure.hresult, failure.arg) == (DISP_E_TYPEMISMATCH, 1)
+    # A failure of another kind names no argument.
+    failure = invoke_failure(invoke(com, handle, "Exotic", commsg.i4(10)))
+    assert (failure.hresult, failure.step) == (E_INVALIDARG, proto.COM_STEP_INVOKE)
+    assert (failure.fault, failure.arg, failure.info) == (0, None, None)
+    released(com, handle)
+
+
+@SERVERS
+def test_a_property_is_put_by_value_and_by_reference(com: Link, server: str) -> None:
+    handle = create(com, server)
+    assert get(com, handle, "Value") == commsg.empty()
+    assert get(com, handle, "LastPut") == commsg.i4(0)
+
+    assert call(com, handle, "Value", commsg.i4(5), flags=proto.COM_PUT) == commsg.empty()
+    assert get(com, handle, "LastPut") == commsg.i4(1)
+    assert get(com, handle, "Value") == commsg.i4(5)
+    text = commsg.bstr("kept")
+    assert call(com, handle, "Value", text, flags=proto.COM_PUT) == commsg.empty()
+    assert get(com, handle, "Value") == text
+
+    child = object_handle(call(com, handle, "Child"))
+    assert call(com, child, "Counter") == commsg.i4(1)
+    put = call(com, handle, "Value", commsg.dispatch(child), flags=proto.COM_PUTREF)
+    assert put == commsg.empty()
+    assert get(com, handle, "LastPut") == commsg.i4(2)
+    # The handle of the argument stays valid, and the property returns
+    # the same object under a handle of its own.
+    kept = object_handle(get(com, handle, "Value"))
+    assert kept != child
+    assert call(com, kept, "Counter") == commsg.i4(2)
+    assert call(com, child, "Counter") == commsg.i4(3)
+
+    # A value that is no object is refused by the object for a put by
+    # reference; with both flags the fixture puts by value.
+    failure = invoke_failure(
+        invoke(com, handle, "Value", commsg.i4(6), flags=proto.COM_PUTREF)
+    )
+    assert (failure.hresult, failure.step) == (
+        DISP_E_TYPEMISMATCH,
+        proto.COM_STEP_INVOKE,
+    )
+    assert failure.arg == 0
+    both = proto.COM_PUT | proto.COM_PUTREF
+    assert call(com, handle, "Value", commsg.i4(7), flags=both) == commsg.empty()
+    assert get(com, handle, "LastPut") == commsg.i4(1)
+    assert get(com, handle, "Value") == commsg.i4(7)
+
+    # Tag is a variable of the type information.
+    assert call(com, handle, "Tag", commsg.bstr("t"), flags=proto.COM_PUT) == commsg.empty()
+    assert get(com, handle, "Tag") == commsg.bstr("t")
+    for used in (kept, child, handle):
+        released(com, used)
+
+
+@SERVERS
+def test_an_object_in_a_result_gets_a_handle(com: Link, server: str) -> None:
+    parent = create(com, server)
+    child = object_handle(call(com, parent, "Child"))
+    other = object_handle(call(com, parent, "Child"))
+    assert len({parent, child, other}) == 3
+    # Each child counts for itself.
+    assert call(com, child, "Counter") == commsg.i4(1)
+    assert call(com, child, "Counter") == commsg.i4(2)
+    assert call(com, other, "Counter") == commsg.i4(1)
+    released(com, parent)
+    assert invoke(com, parent, "Counter").status == proto.E_BAD_ARGS
+    # A child keeps the process of the local server running.
+    if server == LOCAL:
+        assert len(server_pids(com)) == 1
+    assert call(com, child, "Counter") == commsg.i4(3)
+    released(com, child)
+    released(com, other)
+
+
+@SERVERS
+def test_an_object_as_an_argument(com: Link, server: str) -> None:
+    handle = create(com, server)
+    child = object_handle(call(com, handle, "Child"))
+    # Echo returns the object: a second handle of it.
+    again = object_handle(call(com, handle, "Echo", commsg.dispatch(child)))
+    assert again != child
+    assert call(com, child, "Counter") == commsg.i4(1)
+    assert call(com, again, "Counter") == commsg.i4(2)
+    # No object, as an argument and as a result.
+    assert call(com, handle, "Echo", commsg.dispatch(0)) == commsg.dispatch(0)
+    # A value that is no handle of the session: the member is not called.
+    for bad in (child ^ 0x400, 0xFFFFFFFF):
+        answer = invoke(com, handle, "Echo", commsg.dispatch(bad))
+        assert answer.status == proto.E_BAD_ARGS, answer.describe()
+    released(com, again)
+    answer = invoke(com, handle, "Echo", commsg.dispatch(again))
+    assert answer.status == proto.E_BAD_ARGS, answer.describe()
+    assert call(com, child, "Counter") == commsg.i4(3)
+    released(com, child)
+    released(com, handle)
+
+
+def test_an_object_of_one_server_as_an_argument_of_the_other(com: Link) -> None:
+    local = create(com, LOCAL)
+    inproc = create(com, INPROC)
+    local_pid = get(com, local, "ProcessId")
+    inproc_pid = get(com, inproc, "ProcessId")
+    assert local_pid != inproc_pid
+    seen_by_local = object_handle(call(com, local, "Echo", commsg.dispatch(inproc)))
+    assert get(com, seen_by_local, "ProcessId") == inproc_pid
+    seen_by_inproc = object_handle(call(com, inproc, "Echo", commsg.dispatch(local)))
+    assert get(com, seen_by_inproc, "ProcessId") == local_pid
+    for handle in (seen_by_local, seen_by_inproc, local, inproc):
+        released(com, handle)
+
+
+@SERVERS
+def test_an_exception_of_a_member_comes_with_its_excepinfo(com: Link, server: str) -> None:
+    handle = create(com, server)
+    wanted = commsg.ExcepInfo(0, 0x800A03EC, "MCP9X.TestObj", "what failed", "mcp9x.hlp", 42)
+    code = commsg.i4(0x800A03EC - 0x100000000)
+    text = commsg.bstr("what failed")
+    failure = invoke_failure(invoke(com, handle, "Raise", code, text))
+    assert (failure.hresult, failure.step) == (DISP_E_EXCEPTION, proto.COM_STEP_INVOKE)
+    assert (failure.fault, failure.arg) == (0, None)
+    assert failure.info == wanted
+    # With a function that fills the EXCEPINFO in later. Wine gives the
+    # client of a local server the address that the function has in the
+    # server process (docs/TESTING.md); the daemon would call it.
+    if server == INPROC or on_windows_9x(com):
+        failure = invoke_failure(
+            invoke(com, handle, "Raise", code, text, commsg.boolean(True))
+        )
+        assert (failure.hresult, failure.fault, failure.arg) == (DISP_E_EXCEPTION, 0, None)
+        assert failure.info == wanted
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+@SERVERS
+def test_a_fault_in_a_member(com: Link, server: str) -> None:
+    if server == LOCAL and not on_windows_9x(com):
+        pytest.skip("no Windows 9x: a fault in the local server was not measured there")
+    handle = create(com, server)
+    failure = invoke_failure(invoke(com, handle, "Crash"))
+    assert (failure.hresult, failure.step) == (RPC_E_SERVERFAULT, proto.COM_STEP_INVOKE)
+    # The daemon caught the exception of the in-process server; that of
+    # the local server stayed in its process.
+    assert failure.fault == (ACCESS_VIOLATION if server == INPROC else 0)
+    assert (failure.arg, failure.info) == (None, None)
+    # The object can be called again (M8), and so can a new one.
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    child = object_handle(call(com, handle, "Child"))
+    assert call(com, child, "Counter") == commsg.i4(1)
+    released(com, child)
+    released(com, handle)
+
+
+@SERVERS
+def test_an_iunknown_in_a_result(com: Link, server: str) -> None:
+    handle = create(com, server)
+    # Exotic(4): VT_UNKNOWN with an object that has IDispatch.
+    found = object_handle(call(com, handle, "Exotic", commsg.i4(4)))
+    assert call(com, found, "Counter") == commsg.i4(1)
+    released(com, found)
+    # Exotic(5): an object with IUnknown only. The daemon releases it:
+    # the fixture `com` finds no server process after the test.
+    assert call(com, handle, "Exotic", commsg.i4(5)) == commsg.unsupported(VT_UNKNOWN)
+    # Exotic(6) and Exotic(7): VT_UNKNOWN and VT_DISPATCH without an
+    # object.
+    assert call(com, handle, "Exotic", commsg.i4(6)) == commsg.dispatch(0)
+    assert call(com, handle, "Exotic", commsg.i4(7)) == commsg.dispatch(0)
+    released(com, handle)
+
+
+# Exotic(kind): the type of its result and the text of the value.
+OTHER_TYPES = [(1, VT_UI2, "65535"), (2, VT_UI4, "4000000000"), (3, VT_I1, "-5")]
+
+
+def converts_other_types(link: Link) -> bool | None:
+    """Whether the OLE of the system converts VT_UI2, VT_UI4 and VT_I1, as
+    measured (docs/TESTING.md); None for a system that was not measured."""
+    assert link.hello is not None
+    if not on_windows_9x(link):
+        return True  # Wine
+    return {(0, 950): False, (10, 2222): True}.get(
+        (link.hello.os_minor, link.hello.os_build)
+    )
+
+
+@SERVERS
+def test_a_value_of_a_type_outside_the_table(com: Link, server: str) -> None:
+    handle = create(com, server)
+    converted = []
+    for kind, vt, text in OTHER_TYPES:
+        answer = invoke(com, handle, "Exotic", commsg.i4(kind))
+        if answer.status != proto.OK:
+            # The OLE of the system does not send the type from one
+            # process to another.
+            failure = invoke_failure(answer)
+            assert server == LOCAL
+            assert (failure.hresult, failure.step) == (
+                DISP_E_BADVARTYPE,
+                proto.COM_STEP_INVOKE,
+            )
+            assert (failure.fault, failure.arg, failure.info) == (0, None, None)
+            converted.append(False)
+            continue
+        value = commsg.parse_invoke(answer.payload)[1]
+        if server == INPROC and value == commsg.unsupported(vt):
+            # The OLE of the system does not convert the type to text.
+            converted.append(False)
+        else:
+            assert value == commsg.coerced(vt, text)
+            converted.append(True)
+    # The three types give the same kind of result on one system.
+    assert len(set(converted)) == 1, converted
+    measured = converts_other_types(com)
+    if measured is not None:
+        assert converted[0] == measured
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+def test_values_that_cannot_be_sent(com: Link) -> None:
+    # In-process only, as in MODALCLI: Exotic(8) is a VT_BYREF | VT_I4 that
+    # points into the server, Exotic(9) has a type number that OLE does
+    # not convert.
+    handle = create(com, INPROC)
+    assert call(com, handle, "Exotic", commsg.i4(8)) == commsg.unsupported(VT_BYREF_I4)
+    assert call(com, handle, "Exotic", commsg.i4(9)) == commsg.unsupported(VT_USERDEFINED)
+    # The daemon does not convert arrays.
+    made = call(com, handle, "MakeArray", commsg.i4(2), commsg.i4(0))
+    assert made == commsg.unsupported(VT_ARRAY_VARIANT)
+    answer = invoke(com, handle, "Echo", commsg.array([commsg.i4(1)]))
+    assert answer.status == proto.E_UNSUPPORTED, answer.describe()
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+def name16(name: str) -> bytes:
+    data = name.encode("utf-16-le")
+    return struct.pack("<H", len(data)) + data
+
+
+def raw_invoke(handle: int, flags: int, name: bytes, nargs: int, values: bytes) -> bytes:
+    return struct.pack("<IHIi", handle, flags, 0, 0) + name + struct.pack("<H", nargs) + values
+
+
+I4_ONE = bytes.fromhex("0301000000")
+
+
+@pytest.mark.parametrize(
+    ("flags", "name", "nargs", "values"),
+    [
+        (0, name16("Echo"), 1, I4_ONE),
+        (0x10, name16("Echo"), 1, I4_ONE),
+        (proto.COM_METHOD | 0x8000, name16("Echo"), 1, I4_ONE),
+        (proto.COM_METHOD, b"\x03\x00E\x00c", 1, I4_ONE),
+        (proto.COM_METHOD, name16("Ec\x00ho"), 1, I4_ONE),
+        (proto.COM_METHOD, name16("Echo"), 2, I4_ONE),
+        (proto.COM_METHOD, name16("Echo"), 0, I4_ONE),
+        (proto.COM_METHOD, name16("Echo"), 1, I4_ONE + b"\x00"),
+        (proto.COM_METHOD, name16("Echo"), 1, I4_ONE[:-1]),
+        (proto.COM_METHOD, name16("Echo"), 1, bytes.fromhex("0c")),
+        (proto.COM_METHOD, name16("Echo"), 1, bytes.fromhex("0b02")),
+        (proto.COM_METHOD, name16("Echo"), 1, bytes.fromhex("080300000061006200")),
+        (proto.COM_METHOD, name16("Echo"), 1, bytes.fromhex("821d00")),
+        (proto.COM_METHOD, name16("Echo"), 1, bytes.fromhex("8301000000000100000080")),
+        (proto.COM_METHOD, name16("Echo"), 1, bytes.fromhex("830100000000ffffffff")),
+        (proto.COM_METHOD, name16("Echo"), proto.COM_MAX_ARGS + 1, b"\x00" * 33),
+        (proto.COM_PUT, name16("Value"), 0, b""),
+        (proto.COM_PUTREF, name16("Value"), 0, b""),
+    ],
+    ids=[
+        "no-flag",
+        "unknown-flag",
+        "high-flag",
+        "odd-name",
+        "zero-in-name",
+        "fewer-values",
+        "more-values",
+        "byte-after",
+        "value-cut",
+        "unknown-tag",
+        "bool-2",
+        "odd-text",
+        "response-only-tag",
+        "missing-in-array",
+        "array-count",
+        "33-arguments",
+        "put-without-value",
+        "putref-without-value",
+    ],
+)
+def test_invoke_requests_that_are_not_valid(
+    com: Link, flags: int, name: bytes, nargs: int, values: bytes
+) -> None:
+    handle = create(com, INPROC)
+    answer = com.call(
+        proto.COM_INVOKE, raw_invoke(handle, flags, name, nargs, values), ANSWER_MS
+    )
+    assert answer.status == proto.E_BAD_ARGS, answer.describe()
+    # The object can be called afterwards.
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+def test_invoke_requests_that_end_early(com: Link) -> None:
+    handle = create(com, INPROC)
+    whole = commsg.pack_invoke(handle, proto.COM_METHOD, "Counter")
+    for cut in range(len(whole)):
+        answer = com.call(proto.COM_INVOKE, whole[:cut], ANSWER_MS)
+        assert answer.status == proto.E_BAD_ARGS, f"{cut} bytes: {answer.describe()}"
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+def test_invoke_with_a_value_that_is_no_handle(com: Link) -> None:
+    handle = create(com, INPROC)
+    for bad in (0, handle ^ 0x400, handle ^ 1, 0xFFFFFFFF):
+        answer = invoke(com, bad, "Counter")
+        assert answer.status == proto.E_BAD_ARGS, answer.describe()
+    released(com, handle)
+    assert invoke(com, handle, "Counter").status == proto.E_BAD_ARGS
+
+
+def test_a_call_with_the_most_arguments(com: Link) -> None:
+    handle = create(com, INPROC)
+    # Echo takes one argument: with 32 the object returns a failure, and
+    # the step of that failure shows that the call reached the object.
+    args = [commsg.i4(n) for n in range(proto.COM_MAX_ARGS)]
+    answer = invoke(com, handle, "Echo", *args)
+    failure = invoke_failure(answer)
+    assert failure.step == proto.COM_STEP_INVOKE
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+def test_a_session_holds_at_most_1024_objects(com: Link) -> None:
+    parent = create(com, INPROC)
+    children = [
+        object_handle(call(com, parent, "Child"))
+        for _ in range(proto.COM_MAX_HANDLES - 1)
+    ]
+    assert len({parent, *children}) == proto.COM_MAX_HANDLES
+    # The call is made, and its object is released: the response cannot
+    # carry it.
+    answer = invoke(com, parent, "Child")
+    assert answer.status == proto.E_TOO_LARGE, answer.describe()
+    answer = com.call(proto.COM_CREATE, create_request(INPROC), ANSWER_MS)
+    assert answer.status == proto.E_TOO_LARGE, answer.describe()
+    # A held object is called as before.
+    assert call(com, children[-1], "Counter") == commsg.i4(1)
+    released(com, children.pop())
+    children.append(object_handle(call(com, parent, "Child")))
+    assert invoke(com, parent, "Child").status == proto.E_TOO_LARGE
+    # The end of the session releases the 1024 objects.
+
+
 # ---- COM_GET_ACTIVE -------------------------------------------------------
 
 
@@ -745,14 +1288,14 @@ def test_get_active_attaches_to_a_running_server(
     com: Link, com_servers: ComServers
 ) -> None:
     # MODALSRV.EXE /active makes one object, registers it as the active
-    # object of its class and runs until a client calls Quit. The daemon
-    # has no command that calls a method, so PROC_KILL ends the server.
-    # Under Wine the class of a server that was ended that way could not
-    # be created in the 12 s that a check tried (0x800706BA); on Windows
-    # 95 retail and Windows 98 SE the next COM_CREATE made an object. This
-    # is the last test of the file, so that no test creates the local
-    # server after it (docs/TESTING.md, "The unload of in-process servers
-    # by the worker").
+    # object of its class and runs until a client calls Quit. When the
+    # test fails before that call, PROC_KILL ends the server. Under Wine
+    # the class of a server that was ended that way could not be created
+    # in the 12 s that a check tried (0x800706BA); on Windows 95 retail
+    # and Windows 98 SE the next COM_CREATE made an object. This is the
+    # last test of the file, so that no test creates the local server
+    # after it (docs/TESTING.md, "The unload of in-process servers by the
+    # worker").
     payload = procmsg.pack_proc_exec(
         0,
         0,
@@ -780,10 +1323,22 @@ def test_get_active_attaches_to_a_running_server(
         assert answer.status == proto.OK, answer.describe()
         (again,) = U32.unpack(answer.payload)
         assert again not in (0, handle)
+        # Both handles are the one object of the server, in its process.
+        assert call(com, handle, "Counter") == commsg.i4(1)
+        assert call(com, again, "Counter") == commsg.i4(2)
+        # A process id of Windows 9x has its highest bit set, and the
+        # member returns it as a VT_I4.
+        assert get(com, handle, "ProcessId") == commsg.i4(
+            pid - 0x100000000 if pid & 0x80000000 else pid
+        )
         released(com, handle)
-        released(com, again)
-        # The server holds its object itself: it runs on.
+        # The server holds its object itself and still runs.
         assert server_pids(com) == [pid]
+        # After Quit the server ends with the last object of a client.
+        assert call(com, again, "Quit") == commsg.empty()
+        assert server_pids(com) == [pid]
+        released(com, again)
+        assert wait_for_no_server(com), "MODALSRV.EXE /active still runs after Quit"
     finally:
         com.call(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99), ANSWER_MS)
         wait_for_no_server(com)

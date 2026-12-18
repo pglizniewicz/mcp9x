@@ -11,27 +11,28 @@
  * Only the com thread uses the table of handles, so the table needs no
  * lock; com_init() fills in the generations before the thread exists.
  *
- * The calls that make, query and release an object (CoCreateInstance,
- * GetActiveObject, QueryInterface, Release) go through guarded(): an
- * in-process server runs in this process, and an exception in it must
- * not end the worker (docs/TESTING.md, M8). CoFreeUnusedLibraries,
- * PeekMessageA, DispatchMessageA and CoUninitialize are called without
- * it; an exception in code that a server runs there ends the worker,
- * and the supervisor starts the next one (unload_unused() has the
- * reason for CoFreeUnusedLibraries).
+ * The calls that make, query, call and release an object
+ * (CoCreateInstance, GetActiveObject, QueryInterface, GetIDsOfNames,
+ * Invoke, the deferred fill-in function of an EXCEPINFO, Release, and the
+ * VariantClear of a result) go through com_guarded(): an in-process
+ * server runs in this process, and an exception in it must not end the
+ * worker (docs/TESTING.md, M8). CLSIDFromProgID, CLSIDFromString and
+ * the VariantChangeTypeEx of a result (comvar.c) go through it too,
+ * although they call no server. CoFreeUnusedLibraries, PeekMessageA,
+ * DispatchMessageA and CoUninitialize are called without it; an
+ * exception in code that a server runs there ends the worker, and the
+ * supervisor starts the next one (unload_unused() has the reason for
+ * CoFreeUnusedLibraries).
  *
- * guarded() surrounds the call on the com thread. On Windows 98 SE the
+ * com_guarded() surrounds the call on the com thread. On Windows 98 SE the
  * object of a server with the ThreadingModel "Free" ran on another
  * thread of the process (M12); what an exception in such an object does
  * was not measured.
  */
+#include "com.h"
+
 #include <process.h>
 #include <excpt.h>
-
-#include "mcp9x.h"
-
-#include <ole2.h>
-#include <oleauto.h>
 
 /* The type-description structures of OLE have their layout only when an
    enumeration is an int (Makefile, -ei; docs/TESTING.md). */
@@ -65,8 +66,11 @@ typedef char com_index_fits[MCP9X_COM_MAX_HANDLES == (1L << INDEX_BITS) ? 1 : -1
    80486 does not have (docs/TESTING.md). */
 static const GUID s_iid_unknown =
     { 0x00000000, 0x0000, 0x0000, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
-static const GUID s_iid_dispatch =
+const GUID g_iid_dispatch =
     { 0x00020400, 0x0000, 0x0000, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+/* IID_NULL, the `riid` of GetIDsOfNames and Invoke. */
+static const GUID s_iid_null =
+    { 0x00000000, 0x0000, 0x0000, { 0, 0, 0, 0, 0, 0, 0, 0 } };
 
 #define NO_ARG       0xFFFFFFFFUL
 #define MAX_CLASS    127            /* characters of a ProgID or CLSID string */
@@ -115,16 +119,12 @@ static HRESULT       s_init_hr;
  * when the _except block has run (found with COMPROBE, docs/TESTING.md).
  * seh_regs() is one NOP that the compiler takes to change these
  * registers, so that the function saves and restores them itself.
- * guarded() is the only function of the daemon with _try.
+ * com_guarded() is the only function of the daemon with _try.
  */
 extern void seh_regs(void);
 #pragma aux seh_regs = "nop" modify [ebx ecx edx esi edi];
 
-typedef HRESULT (*Call)(void *ctx);
-
-/* Runs call(ctx). Returns 0 and its result in *hr, or the code of the
-   exception that the call raised. */
-static DWORD guarded(Call call, void *ctx, HRESULT *hr)
+DWORD com_guarded(ComCall call, void *ctx, HRESULT *hr)
 {
     DWORD fault = 0;
 
@@ -155,7 +155,7 @@ static DWORD release(void *unk)
     HRESULT hr;
 
     s_released = 1;
-    return guarded(call_release, unk, &hr);
+    return com_guarded(call_release, unk, &hr);
 }
 
 /*
@@ -214,7 +214,7 @@ static DWORD unload_wait(void)
 /* ---- the E_HRESULT payload ------------------------------------------ */
 
 /* The response of a call that failed in OLE or in the object, without
-   EXCEPINFO. fault is the exception code that guarded() returned. */
+   EXCEPINFO. fault is the exception code that com_guarded() returned. */
 static void fail_hresult(Job *job, u8 step, HRESULT hr, DWORD fault)
 {
     job->status = MCP9X_E_HRESULT;
@@ -224,6 +224,23 @@ static void fail_hresult(Job *job, u8 step, HRESULT hr, DWORD fault)
     buf_u32(&job->out, fault);
     buf_u32(&job->out, NO_ARG);
     buf_u8(&job->out, 0);
+}
+
+/* The response of an Invoke that returned a failure. arg is the argument
+   that it named, in the order of the request, or NO_ARG. The fields of
+   the EXCEPINFO follow when info is not NULL; its strings are freed. */
+static void fail_invoke(Job *job, HRESULT hr, DWORD fault, u32 arg, EXCEPINFO *info)
+{
+    job->status = MCP9X_E_HRESULT;
+    job->out.len = 0;
+    buf_u32(&job->out, (u32)hr);
+    buf_u8(&job->out, MCP9X_COM_STEP_INVOKE);
+    buf_u32(&job->out, fault);
+    buf_u32(&job->out, arg);
+    buf_u8(&job->out, info ? 1 : 0);
+    if (info) {
+        cv_excepinfo(&job->out, info);
+    }
 }
 
 /* ---- handles -------------------------------------------------------- */
@@ -242,6 +259,13 @@ static Entry *entry_find(const Job *job, u32 handle)
         return NULL;
     }
     return e;
+}
+
+IDispatch *com_handle_object(const Job *job, u32 handle)
+{
+    Entry *e = entry_find(job, handle);
+
+    return e ? e->obj : NULL;
 }
 
 /* Ends the entry; the caller releases the object. The next object in
@@ -287,6 +311,11 @@ static u32 entry_new(const Job *job, IDispatch *obj)
     }
     release(obj);
     return 0;
+}
+
+u32 com_handle_new(const Job *job, IDispatch *obj)
+{
+    return entry_new(job, obj);
 }
 
 /* After a job: its new handles become handles of the session, or the
@@ -522,7 +551,7 @@ static HRESULT call_query(void *ctx)
 {
     Creation *c = (Creation *)ctx;
 
-    return c->unk->lpVtbl->QueryInterface(c->unk, &s_iid_dispatch, (void **)&c->disp);
+    return c->unk->lpVtbl->QueryInterface(c->unk, &g_iid_dispatch, (void **)&c->disp);
 }
 
 /* Reads the `str class` of a request. Returns 0 when it is not valid. */
@@ -547,7 +576,7 @@ static int read_class(Reader *r, WCHAR *name)
 
 /* The steps that COM_CREATE and COM_GET_ACTIVE share: the class, the
    object from `make`, its IDispatch, the handle. */
-static void obtain(Job *job, Creation *c, Call make)
+static void obtain(Job *job, Creation *c, ComCall make)
 {
     HRESULT hr = E_UNEXPECTED;
     DWORD fault;
@@ -562,19 +591,19 @@ static void obtain(Job *job, Creation *c, Call make)
         job_fail(job, MCP9X_E_CANCELLED);
         return;
     }
-    fault = guarded(call_clsid, c, &hr);
+    fault = com_guarded(call_clsid, c, &hr);
     if (fault || FAILED(hr)) {
         fail_hresult(job, MCP9X_COM_STEP_CLASS, hr, fault);
         return;
     }
     c->unk = NULL;
-    fault = guarded(make, c, &hr);
+    fault = com_guarded(make, c, &hr);
     if (fault || FAILED(hr) || !c->unk) {
         fail_hresult(job, MCP9X_COM_STEP_CREATE, FAILED(hr) ? hr : E_UNEXPECTED, fault);
         return;
     }
     c->disp = NULL;
-    fault = guarded(call_query, c, &hr);
+    fault = com_guarded(call_query, c, &hr);
     release(c->unk);
     if (fault || FAILED(hr) || !c->disp) {
         fail_hresult(job, MCP9X_COM_STEP_QUERY, FAILED(hr) ? hr : E_NOINTERFACE, fault);
@@ -648,5 +677,203 @@ void com_release(Job *job)
     fault = release(entry_take(e));
     if (fault) {
         fail_hresult(job, MCP9X_COM_STEP_RELEASE, E_UNEXPECTED, fault);
+    }
+}
+
+/* ---- COM_INVOKE ----------------------------------------------------- */
+
+typedef struct {
+    IDispatch  *disp;
+    OLECHAR    *name;
+    LCID        lcid;
+    DISPID      id;
+    WORD        flags;
+    DISPPARAMS  params;
+    VARIANT    *result;     /* NULL for a call that only puts a property */
+    EXCEPINFO   info;
+    UINT        arg_err;
+} Invocation;
+
+static HRESULT call_ids(void *ctx)
+{
+    Invocation *c = (Invocation *)ctx;
+
+    return c->disp->lpVtbl->GetIDsOfNames(c->disp, &s_iid_null, &c->name, 1, c->lcid, &c->id);
+}
+
+static HRESULT call_invoke(void *ctx)
+{
+    Invocation *c = (Invocation *)ctx;
+
+    return c->disp->lpVtbl->Invoke(c->disp, c->id, &s_iid_null, c->lcid, c->flags,
+                                   &c->params, c->result, &c->info, &c->arg_err);
+}
+
+static HRESULT call_fill(void *ctx)
+{
+    Invocation *c = (Invocation *)ctx;
+
+    return c->info.pfnDeferredFillIn(&c->info);
+}
+
+/* The name of the member as a terminated string from the heap, or NULL
+   without memory. The caller has checked the bytes. */
+static OLECHAR *copy_name(const u8 *p, u32 len)
+{
+    OLECHAR *name = (OLECHAR *)mem_alloc(len + sizeof(OLECHAR));
+
+    if (name) {
+        mem_copy(name, p, len);
+        name[len / sizeof(OLECHAR)] = 0;
+    }
+    return name;
+}
+
+/* Calls the member and writes the response. The arguments are already
+   converted. */
+static void invoke(Job *job, Invocation *c, u32 nargs)
+{
+    HRESULT hr = E_UNEXPECTED;
+    VARIANT result;
+    CvFailure why;
+    DWORD fault;
+    u16 status;
+
+    if (c->name) {
+        fault = com_guarded(call_ids, c, &hr);
+        if (fault || FAILED(hr)) {
+            fail_hresult(job, MCP9X_COM_STEP_NAME, hr, fault);
+            return;
+        }
+    }
+    mem_zero(&result, sizeof(result));
+    V_VT(&result) = VT_EMPTY;
+    mem_zero(&c->info, sizeof(c->info));
+    c->arg_err = (UINT)NO_ARG;
+    c->result = (c->flags & (DISPATCH_METHOD | DISPATCH_PROPERTYGET)) ? &result : NULL;
+    fault = com_guarded(call_invoke, c, &hr);
+    if (fault) {
+        /* The result and the EXCEPINFO are in the state in which the
+           exception left them, and are not read. */
+        fail_hresult(job, MCP9X_COM_STEP_INVOKE, hr, fault);
+        return;
+    }
+    if (FAILED(hr)) {
+        u32 arg = NO_ARG;
+        EXCEPINFO *info = NULL;
+
+        if ((hr == DISP_E_TYPEMISMATCH || hr == DISP_E_PARAMNOTFOUND) && c->arg_err < nargs) {
+            /* rgvarg has the arguments in reverse order. */
+            arg = nargs - 1 - c->arg_err;
+        }
+        if (hr == DISP_E_EXCEPTION) {
+            info = &c->info;
+            if (c->info.pfnDeferredFillIn) {
+                HRESULT filled;
+
+                fault = com_guarded(call_fill, c, &filled);
+                if (fault) {
+                    info = NULL;
+                }
+            }
+        }
+        fail_invoke(job, hr, fault, arg, info);
+        if (!info && !fault) {
+            /* An object may have filled in the strings of the EXCEPINFO
+               although the failure is not DISP_E_EXCEPTION. */
+            SysFreeString(c->info.bstrSource);
+            SysFreeString(c->info.bstrDescription);
+            SysFreeString(c->info.bstrHelpFile);
+        }
+        cv_clear(&result);
+        return;
+    }
+    buf_u32(&job->out, (u32)c->id);
+    status = cv_result(job, &result, &why);
+    cv_clear(&result);
+    if (status == MCP9X_E_HRESULT) {
+        fail_hresult(job, why.step, why.hr, why.fault);
+    } else if (status != MCP9X_OK) {
+        job_fail(job, status);
+    }
+}
+
+void com_invoke(Job *job)
+{
+    static DISPID s_put = DISPID_PROPERTYPUT;
+    VARIANT args[MCP9X_COM_MAX_ARGS];
+    Invocation c;
+    Reader r;
+    const u8 *name;
+    u32 handle, lcid, used, i, made;
+    u16 flags, name_len, nargs;
+    u16 status = MCP9X_OK;
+    int puts;
+
+    rd_init(&r, job->in, job->in_len);
+    handle = rd_u32(&r);
+    flags = rd_u16(&r);
+    lcid = rd_u32(&r);
+    c.id = (DISPID)rd_u32(&r);
+    name = rd_str(&r, &name_len);
+    nargs = rd_u16(&r);
+    puts = (flags & (MCP9X_COM_PUT | MCP9X_COM_PUTREF)) != 0;
+    if (r.failed || flags == 0 ||
+        (flags & ~(MCP9X_COM_METHOD | MCP9X_COM_GET | MCP9X_COM_PUT | MCP9X_COM_PUTREF)) != 0 ||
+        (name_len & 1) || nargs > MCP9X_COM_MAX_ARGS || (puts && nargs == 0) ||
+        !cw_check(r.p, r.left, nargs, CW_REQUEST, &used) || used != r.left) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    for (i = 0; i < name_len; i += 2) {
+        if (get_u16(name + i) == 0) {
+            job_fail(job, MCP9X_E_BAD_ARGS);
+            return;
+        }
+    }
+    if (!job_allowed(job, MCP9X_W_GENERAL)) {
+        return;
+    }
+    /* The session has ended since the request came: nobody would get
+       the result. The member is not called, and the response is not
+       sent. */
+    if ((u32)g_session_id != job->conn_id) {
+        job_fail(job, MCP9X_E_CANCELLED);
+        return;
+    }
+    c.disp = com_handle_object(job, handle);
+    if (!c.disp) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    /* The first argument of the call is the last element of rgvarg. */
+    for (made = 0; made < nargs && status == MCP9X_OK; made++) {
+        status = cv_arg(job, &r, &args[nargs - 1 - made]);
+    }
+    c.name = NULL;
+    if (status == MCP9X_OK && name_len != 0) {
+        c.name = copy_name(name, name_len);
+        if (!c.name) {
+            status = MCP9X_E_WIN32;
+        }
+    }
+    if (status == MCP9X_OK) {
+        c.lcid = lcid ? (LCID)lcid : LOCALE_USER_DEFAULT;
+        c.flags = flags;
+        c.params.rgvarg = args;
+        c.params.cArgs = nargs;
+        c.params.rgdispidNamedArgs = puts ? &s_put : NULL;
+        c.params.cNamedArgs = puts ? 1 : 0;
+        invoke(job, &c, nargs);
+    } else if (status == MCP9X_E_WIN32) {
+        job_fail_win32(job, ERROR_NOT_ENOUGH_MEMORY);
+    } else {
+        job_fail(job, status);
+    }
+    if (c.name) {
+        mem_free(c.name);
+    }
+    for (i = 0; i < made; i++) {
+        cv_arg_free(&args[nargs - 1 - i]);
     }
 }

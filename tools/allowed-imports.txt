@@ -39,7 +39,7 @@ kernel32!LeaveCriticalSection          ?  # CRT locks; job queues and log ring
 kernel32!LoadLibraryA                  ?  # CRT startup only; the daemon does not call it
 kernel32!MultiByteToWideChar           ?  # CRT multibyte (implemented on 9x)
 kernel32!ResumeThread                  ?  # CRT _beginthreadex (creates the thread suspended)
-kernel32!RtlUnwind                     ?  # CRT: the _except block of guarded() (com.c)
+kernel32!RtlUnwind                     ?  # CRT: the _except block of com_guarded() (com.c)
 kernel32!SetConsoleCtrlHandler         ?  # CRT signal()
 kernel32!SetEnvironmentVariableA       ?  # CRT putenv
 kernel32!SetLastError                  ?  # CRT thread data
@@ -214,7 +214,7 @@ user32!VkKeyScanA                      ?  # UI_TYPE_TEXT
 user32!keybd_event                     ?  # UI_INPUT, UI_TYPE_TEXT
 user32!mouse_event                     ?  # UI_INPUT
 
-# --- COM commands (com.c), com worker only ---
+# --- COM commands (com.c, comvar.c), com worker only ---
 ole32!CLSIDFromProgID                  ?  # COM_CREATE, COM_GET_ACTIVE
 ole32!CLSIDFromString                  ?  # COM_CREATE, COM_GET_ACTIVE
 ole32!CoCreateInstance                 ?  # COM_CREATE
@@ -222,3 +222,8 @@ ole32!CoFreeUnusedLibraries            ?  # no object held, after a release: OLE
 ole32!CoInitialize                     ?  # start of the com thread
 ole32!CoUninitialize                   ?  # end of the com thread
 oleaut32!GetActiveObject               ?  # COM_GET_ACTIVE
+oleaut32!SysAllocStringLen             ?  # COM_INVOKE: a BSTR argument
+oleaut32!SysFreeString                 ?  # COM_INVOKE: a BSTR argument, the strings of an EXCEPINFO, the text of a COERCED value
+oleaut32!SysStringLen                  ?  # COM_INVOKE: the length of a BSTR in a result or in an EXCEPINFO
+oleaut32!VariantChangeTypeEx           ?  # COM_INVOKE: the text of a COERCED value
+oleaut32!VariantClear                  ?  # COM_INVOKE: frees the result of a member

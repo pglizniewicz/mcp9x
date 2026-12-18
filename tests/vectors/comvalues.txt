@@ -1,0 +1,90 @@
+# Values of the COM commands (docs/PROTOCOL.md, COM, "Values"). The bytes
+# were written by hand from that text; the daemon (src/daemon/comwire.c,
+# "make hosttest") and the bridge (commsg.py, bridge/tests/test_commsg.py)
+# are each checked against them.
+#
+# Fields: name request response bytes_hex text
+#   request    ok or bad: the bytes are exactly one valid argument of a
+#              request
+#   response   ok or bad: the bytes are exactly one valid value of a
+#              response
+#   bytes_hex  "-" for no bytes
+#   text       the value in the notation below; "-" when no side takes
+#              the bytes
+#
+# The notation of a value, without spaces:
+#   EMPTY  NULL  MISSING
+#   I2:<decimal>  I4:<decimal>  UI1:<decimal>  BOOL:<0 or 1>
+#   R4:<8 hex digits>  R8:<16>  CY:<16>  DATE:<16>   the bytes of the wire
+#   BSTR:<hex of the UTF-16LE bytes>, BSTR:- for the empty text
+#   DISPATCH:<the handle, decimal>
+#   ERROR:<the SCODE, 8 hex digits>
+#   COERCED:<vt, decimal>:<hex of the text, or ->
+#   UNSUPPORTED:<vt, decimal>
+#   ARRAY[<lower>,<count>](<element>,...) for one dimension and
+#   ARRAY[<lower>,<count>;<lower>,<count>](...) for two, the elements in
+#   the order of the wire
+empty ok ok 00 EMPTY
+null ok ok 01 NULL
+i2 ok ok 023930 I2:12345
+i2_negative ok ok 02fbff I2:-5
+i2_lowest ok ok 020080 I2:-32768
+i4 ok ok 0315cd5b07 I4:123456789
+i4_negative ok ok 03ffffffff I4:-1
+i4_lowest ok ok 0300000080 I4:-2147483648
+r4 ok ok 040000803f R4:0000803f
+r8 ok ok 05182d4454fb210940 R8:182d4454fb210940
+cy ok ok 0640e2010000000000 CY:40e2010000000000
+cy_negative ok ok 06ffffffffffffffff CY:ffffffffffffffff
+date ok ok 070000000000000440 DATE:0000000000000440
+bstr_empty ok ok 0800000000 BSTR:-
+bstr ok ok 080400000068006900 BSTR:68006900
+bstr_with_zero ok ok 0806000000610000006200 BSTR:610000006200
+bstr_not_ascii ok ok 08020000007c01 BSTR:7c01
+bstr_lone_surrogate ok ok 080200000000d8 BSTR:00d8
+dispatch_none ok ok 0900000000 DISPATCH:0
+dispatch ok ok 09010c0000 DISPATCH:3073
+error ok ok 0a04000280 ERROR:80020004
+bool_false ok ok 0b00 BOOL:0
+bool_true ok ok 0b01 BOOL:1
+ui1 ok ok 11ff UI1:255
+missing ok bad 80 MISSING
+coerced bad ok 8112000a00000036003500350033003500 COERCED:18:36003500350033003500
+coerced_empty bad ok 81130000000000 COERCED:19:-
+unsupported bad ok 821d00 UNSUPPORTED:29
+unsupported_byref bad ok 820340 UNSUPPORTED:16387
+
+no_bytes bad bad - -
+tag_variant bad bad 0c -
+tag_unknown bad bad 0d00000000 -
+tag_i1 bad bad 1005 -
+tag_above_array bad bad 84 -
+i4_short bad bad 030000 -
+i4_then_a_byte bad bad 030000000000 -
+bool_two bad bad 0b02 -
+bstr_odd bad bad 0803000000610062 -
+bstr_short bad bad 08040000006800 -
+bstr_length_past_end bad bad 08ffffffff -
+coerced_odd bad bad 8112000100000036 -
+
+array ok ok 83010000000003000000030000000003010000000302000000 ARRAY[0,3](I4:0,I4:1,I4:2)
+array_empty ok ok 83010000000000000000 ARRAY[0,0]()
+array_two_dimensions ok ok 83020100000002000000010000000300000002650002660002670002c90002ca0002cb00 ARRAY[1,2;1,3](I2:101,I2:102,I2:103,I2:201,I2:202,I2:203)
+array_negative_lower ok ok 8301feffffff020000000001 ARRAY[-2,2](EMPTY,NULL)
+array_mixed ok ok 83010000000003000000080200000061000b010900000000 ARRAY[0,3](BSTR:6100,BOOL:1,DISPATCH:0)
+array_in_array ok ok 83010000000001000000830100000000010000001107 ARRAY[0,1](ARRAY[0,1](UI1:7))
+array_four_levels ok ok 8301000000000100000083010000000001000000830100000000010000008301000000000100000000 ARRAY[0,1](ARRAY[0,1](ARRAY[0,1](ARRAY[0,1](EMPTY))))
+array_five_levels bad bad 830100000000010000008301000000000100000083010000000001000000830100000000010000008301000000000100000000 -
+array_no_rows ok ok 830200000000000000000000000003000000 ARRAY[0,0;0,3]()
+array_no_columns ok ok 830200000000030000000000000000000000 ARRAY[0,3;0,0]()
+array_highest_index ok ok 8301ffffff7f0100000000 ARRAY[2147483647,1](EMPTY)
+array_index_past_i32 bad ok 8301ffffff7f020000000000 ARRAY[2147483647,2](EMPTY,EMPTY)
+array_with_missing bad bad 8301000000000100000080 -
+array_with_unsupported bad ok 83010000000001000000821d00 ARRAY[0,1](UNSUPPORTED:29)
+array_no_dimension bad bad 8300 -
+array_three_dimensions bad bad 8303000000000000000000000000000000000000000000000000 -
+array_count_past_end bad bad 830100000000050000000000 -
+array_count_huge bad bad 830100000000ffffffff -
+array_product_wraps bad bad 830200000000000001000000000000000100 -
+array_element_short bad bad 83010000000001000000030000 -
+array_header_short bad bad 8301000000000300 -

@@ -184,3 +184,8 @@ ole32!CoFreeUnusedLibraries OK
 ole32!CoInitialize OK
 ole32!CoUninitialize OK
 oleaut32!GetActiveObject OK
+oleaut32!SysAllocStringLen OK
+oleaut32!SysFreeString OK
+oleaut32!SysStringLen OK
+oleaut32!VariantChangeTypeEx OK
+oleaut32!VariantClear OK

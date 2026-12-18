@@ -256,6 +256,7 @@ int  reset_init(void);
 void com_create(Job *job);
 void com_get_active(Job *job);
 void com_release(Job *job);
+void com_invoke(Job *job);
 /* Main thread, before the threads exist: draws the first handle values. */
 void com_init(void);
 /* Main thread: creates the com thread and waits, for a limited time,

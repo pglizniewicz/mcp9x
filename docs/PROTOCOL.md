@@ -700,13 +700,24 @@ its `VARTYPE`. `i16`, `i32` and `i64` are signed integers.
   argument only, not inside an array.
 * `DISPATCH` in a request is a handle of the session, which stays valid,
   or 0. In a response it is a new handle. A value of the type
-  `VT_UNKNOWN` is sent as `DISPATCH` when its object has `IDispatch`.
+  `VT_UNKNOWN` is sent as `DISPATCH` when its object has `IDispatch`,
+  and as `DISPATCH` 0 when it has no object.
+* The text of a `BSTR` in a response has two bytes for each character
+  that OLE counts for the string (`SysStringLen`).
 * `COERCED` is a value of a type that the table does not have. `vt` is
   its `VARTYPE`, and `text` is what `VariantChangeTypeEx` gives for
   `VT_BSTR` with the locale 0x0409.
-* `UNSUPPORTED` is a value for which that conversion failed, an array
-  that `ARRAY` does not cover, an object without `IDispatch`, or a value
-  passed by reference (`VT_BYREF`). `vt` is its `VARTYPE`.
+* `UNSUPPORTED` is a value for which that conversion gave no text (it
+  failed, or raised an exception), an array that `ARRAY` does not
+  cover, an object without `IDispatch`, or a value passed by reference
+  (`VT_BYREF`). `vt` is its `VARTYPE`.
+* Which types the conversion takes depends on the OLE of the system.
+  Measured on 2026-12-18 with `VT_UI2`, `VT_UI4` and `VT_I1`
+  (`docs/TESTING.md`, "Values and `COM_INVOKE`"): on Windows 98 SE all
+  three were sent as `COERCED`, from an in-process server and from a
+  local one. On Windows 95 retail a value of an in-process server was
+  sent as `UNSUPPORTED`; a local server there gave no value, because
+  `Invoke` returned `DISP_E_BADVARTYPE` (0x80020008).
 * A request with a tag that is not valid there, a `BOOL` other than 0 or
   1, or a `BSTR` of an odd length gives `E_BAD_ARGS`.
 
@@ -716,9 +727,14 @@ tag. The elements of two dimensions come row by row: the second index
 changes fastest. A `SAFEARRAY` keeps them the other way round, and the
 daemon reorders.
 
-* In a request the daemon makes a `SAFEARRAY` of `VARIANT`. A `count`
-  that the bytes left in the payload cannot hold gives `E_BAD_ARGS`
-  before anything is allocated.
+* An array has as many elements as the product of its counts. A
+  `count` of 0 makes an array of no elements, whatever the other count
+  is.
+* In a request the daemon makes a `SAFEARRAY` of `VARIANT`. More
+  elements than the bytes left in the payload give `E_BAD_ARGS` before
+  anything is allocated; every element takes at least one byte. A
+  dimension whose last index, `lower` + `count` - 1, is above
+  2147483647 gives `E_BAD_ARGS` as well.
 * In a response an `ARRAY` stands for a `SAFEARRAY` of `VARIANT`, or of
   one type of the table; every element then has the tag of that type.
 * An array may contain arrays, to `COM_MAX_DEPTH` (4) levels in all. A
@@ -793,7 +809,7 @@ payload:
 | `hresult` | `u32` | the `HRESULT` |
 | `step` | `u8` | `COM_STEP_*`: the call that failed |
 | `fault` | `u32` | 0, or the code of an exception that the daemon caught in the call (0xC0000005 for an access violation) |
-| `arg` | `u32` | the argument that `Invoke` named as wrong, counted from 0 in the order of the request; 0xFFFFFFFF for none |
+| `arg` | `u32` | the argument that `Invoke` named as wrong, counted from 0 in the order of the request; 0xFFFFFFFF for none. The daemon reads it only when `Invoke` returned `DISP_E_TYPEMISMATCH` (0x80020005) or `DISP_E_PARAMNOTFOUND` (0x80020004) |
 | `has_info` | `u8` | 1 when the fields of the `EXCEPINFO` follow |
 | `code` | `u16` | `wCode` |
 | `scode` | `u32` | `scode` |
@@ -814,13 +830,24 @@ payload:
 
 * `Invoke` that returns `DISP_E_EXCEPTION` (0x80020009) has
   `has_info` 1. An `EXCEPINFO` with a deferred fill-in function is
-  filled by the daemon before it is sent.
+  filled by the daemon before it is sent: the daemon calls the
+  function. When that function raises an exception, `hresult` stays
+  `DISP_E_EXCEPTION`, `fault` has the code of the exception, and
+  `has_info` is 0. From a local server the `EXCEPINFO` was already filled,
+  with no function to call, on the seven systems of the test bench.
 * An exception inside a call reaches the daemon only from code that
   runs in its own process, an in-process server. The daemon catches it
-  and answers with `hresult` `RPC_E_SERVERFAULT` (0x80010105) and the
-  exception code in `fault`. With the test fixture the object answered
-  the next call (M8); what state another server is in after its fault,
-  the daemon cannot tell.
+  in the calls of the table of steps, `Release` in `COM_RELEASE` only,
+  and answers with `hresult` `RPC_E_SERVERFAULT` (0x80010105), the step
+  of the call, and the exception code in `fault`. It catches these
+  calls too, with another result: the deferred fill-in function
+  (above); the conversion of a value to text, after which the value is
+  sent as `UNSUPPORTED`; and the releases that the daemon makes by
+  itself, whose exception is not reported (what a result still holds
+  once the response is written, an object that gets no handle, the
+  objects of a session that has ended). With the test fixture the
+  object answered the next call (M8); what state another server is in
+  after its fault, the daemon cannot tell.
 * A fault inside a local server gives the same `hresult` from OLE with
   `fault` 0, and the server process kept running (M8).
 
@@ -898,7 +925,8 @@ Request: `u32 handle`, `u16 flags`, `u32 lcid`, `i32 dispid`, `str name`,
   `E_BAD_ARGS`.
 * The member: with a `name` that is not empty the daemon asks the object
   for the id (`GetIDsOfNames`) and does not read `dispid`. With an empty
-  `name` it calls the member `dispid`.
+  `name` it calls the member `dispid`. A `name` of an odd length, or
+  with the character 0, gives `E_BAD_ARGS`.
 * `lcid` is the locale for the name and for the call; 0 stands for
   `LOCALE_USER_DEFAULT`.
 * The arguments are in the order of the call; `nargs` is at most
@@ -908,7 +936,20 @@ Request: `u32 handle`, `u16 flags`, `u32 lcid`, `i32 dispid`, `str name`,
   arguments do not exist in this protocol.
 
 Response: `i32 dispid` (the id that was called), then one value: the
-result of the member, `EMPTY` when it gives none.
+result of the member, `EMPTY` when it gives none. With `COM_PUT` or
+`COM_PUTREF` and neither `COM_METHOD` nor `COM_GET` the daemon asks the
+member for no result, and the value is `EMPTY`.
+
+* A request that is not valid, an argument `DISPATCH` that is no handle
+  of the session included, gives `E_BAD_ARGS` before the object is
+  called.
+* When the daemon has no memory for the arguments or for the name,
+  the answer is `E_WIN32` with 8 (`ERROR_NOT_ENOUGH_MEMORY`), and the
+  member was not called. No other answer to this command has that
+  status.
+* An object in the result that raises an exception when the daemon asks
+  it for `IDispatch` gives `E_HRESULT` with `COM_STEP_QUERY`. The member
+  was called.
 
 ### `COM_MEMBERS` (0x0305)
 

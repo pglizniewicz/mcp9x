@@ -42,6 +42,14 @@ Steps, run in the order given:
               Windows 95 retail guest replaces tools/apichk-win95rtm.txt.
               Give the run a label of its own, because m10 writes a file
               of the same name.
+    values    calls COM_INVOKE of the daemon (COMPROBE is not used) and
+              prints the results, for the local and for the in-process
+              server: the kinds of Exotic (8 and 9 in-process only),
+              Raise with and without a deferred fill-in and with a
+              wrong argument, Crash, and an object passed to the other
+              server. Without CAP_WIN9X the deferred Raise and Crash
+              are called in-process only. Needs a daemon with
+              COM_INVOKE and the servers of `setup`.
     cleanup   unregister the servers
 
 The measurement itself is in src/fixtures/comprobe.c. The daemon serves
@@ -59,7 +67,7 @@ import time
 from pathlib import Path
 
 from deploy import read_file, write_file
-from mcp9x_bridge import fsmsg, procmsg, proto, regmsg, uimsg
+from mcp9x_bridge import commsg, fsmsg, procmsg, proto, regmsg, uimsg
 from mcp9x_bridge.client import GuestClient
 from mcp9x_bridge.errors import BridgeError, GuestError
 
@@ -710,6 +718,107 @@ async def step_allowed(run: Run) -> None:
     await run.fetch("APICHK.OUT")
 
 
+LOCAL = "MCP9X.ModalSrv"
+INPROC = "MCP9X.TestSrv"
+
+
+def value_text(value: commsg.Value) -> str:
+    name = commsg.TAG_NAMES[value.tag]
+    if value.tag == proto.COM_V_COERCED:
+        return f"{name} vt {value.vt} {value.value!r}"
+    if value.tag == proto.COM_V_UNSUPPORTED:
+        return f"{name} vt {value.vt}"
+    if value.value is None:
+        return name
+    return f"{name} {value.value!r}"
+
+
+async def invoke(
+    run: Run, handle: int, member: str, *args: commsg.Value, flags: int = proto.COM_METHOD
+) -> commsg.Value | None:
+    """Calls a member through COM_INVOKE and writes a line with the
+    outcome. Returns the result, or None when the call failed."""
+    words = ", ".join(value_text(arg) for arg in args)
+    try:
+        answer = await run.client.request(
+            proto.COM_INVOKE,
+            commsg.pack_invoke(handle, flags, member, args),
+            timeout_ms=20000,
+        )
+    except GuestError as exc:
+        if exc.status == proto.E_HRESULT:
+            failure = commsg.parse_failure(exc.payload)
+            say(
+                f"    {member}({words}): E_HRESULT 0x{failure.hresult:08X} step "
+                f"{failure.step} fault 0x{failure.fault:08X} arg {failure.arg} "
+                f"info {failure.info}"
+            )
+        else:
+            say(f"    {member}({words}): {exc.status_name}")
+        return None
+    _dispid, value = commsg.parse_invoke(answer)
+    say(f"    {member}({words}): {value_text(value)}")
+    return value
+
+
+async def step_values(run: Run) -> None:
+    session = await run.client.connect()
+    win9x = bool(session.caps & proto.CAP_WIN9X)
+    handles = {}
+    for where, name in (("local", LOCAL), ("in-process", INPROC)):
+        say(f"=== COM_INVOKE, the {where} server")
+        handle = commsg.parse_handle(
+            await run.client.request(
+                proto.COM_CREATE, commsg.pack_create(name), timeout_ms=20000
+            )
+        )
+        handles[where] = handle
+        for kind in range(1, 11):
+            if where == "local" and kind in (8, 9):
+                # A result that points into the server, and one of a type
+                # that OLE cannot send. MODALCLI calls both in-process
+                # only too.
+                continue
+            value = await invoke(run, handle, "Exotic", commsg.i4(kind))
+            if value is not None and value.tag == proto.COM_V_DISPATCH and value.value:
+                await invoke(run, int(str(value.value)), "Counter")
+                await run.client.request(
+                    proto.COM_RELEASE, commsg.pack_handle(int(str(value.value)))
+                )
+        await invoke(run, handle, "Raise", commsg.i4(-2146827284), commsg.bstr("text"))
+        if win9x or where == "in-process":
+            await invoke(
+                run, handle, "Raise", commsg.i4(5), commsg.bstr("later"), commsg.boolean(True)
+            )
+        else:
+            # Wine gives the client the address that the fill-in function
+            # has in the server process (docs/TESTING.md); the daemon
+            # would call that address in its own process.
+            say("    the deferred Raise is not called: no Windows 9x")
+        await invoke(run, handle, "Raise", commsg.bstr("abc"), commsg.bstr("text"))
+        await invoke(run, handle, "Raise", commsg.i4(1), commsg.missing())
+        if win9x or where == "in-process":
+            await invoke(run, handle, "Crash")
+            await invoke(run, handle, "Counter")
+        else:
+            say("    Crash is not called: no Windows 9x")
+    say("=== an object of one server as the argument of the other")
+    for holder, guest_object in (("local", "in-process"), ("in-process", "local")):
+        say(f"  the {holder} server gets the object of the {guest_object} server")
+        value = await invoke(
+            run, handles[holder], "Echo", commsg.dispatch(handles[guest_object])
+        )
+        if value is not None and value.tag == proto.COM_V_DISPATCH and value.value:
+            await invoke(run, int(str(value.value)), "ProcessId", flags=proto.COM_GET)
+            await run.client.request(
+                proto.COM_RELEASE, commsg.pack_handle(int(str(value.value)))
+            )
+        await invoke(run, handles[guest_object], "ProcessId", flags=proto.COM_GET)
+    for handle in handles.values():
+        await run.client.request(proto.COM_RELEASE, commsg.pack_handle(handle))
+    await run.no_server_left("after the releases")
+
+
 STEPS = {
     "setup": step_setup,
     "modalcli": step_modalcli,
@@ -731,6 +840,7 @@ STEPS = {
     "m11": step_m11,
     "m12": step_m12,
     "m13": step_m13,
+    "values": step_values,
     "cleanup": step_cleanup,
 }
 
