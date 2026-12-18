@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from conftest import LinkClosed
-from mcp9x_bridge import commsg, fsmsg, procmsg, proto, regmsg, sysmsg, uimsg
+from mcp9x_bridge import auth, commsg, fsmsg, procmsg, proto, regmsg, sysmsg, uimsg
 from mcp9x_bridge.text import codec_for_codepage
 from test_jobs import (
     FRAMES_PER_PASS,
@@ -161,12 +161,10 @@ def com(com_servers: ComServers, open_link: OpenLink, secret: bytes) -> Iterator
     """A session for COM commands, with the test servers registered.
 
     The session before this one ended a few milliseconds ago, and the com
-    worker is occupied from the end of a session until its thread has
-    looked at the objects of that session: a COM request sent at once can
-    be answered with E_BUSY (docs/TESTING.md, "The deadlines of COM
-    requests and the late result"). The fixture waits until SYS_HEALTH
-    reports the worker as free. No session ends after the login, so the
-    worker stays free until the test occupies it.
+    worker can still release what that session held. The fixture does not
+    wait for it: the first COM request of the test waits in the daemon
+    until the release is made (docs/PROTOCOL.md, "Deadlines and the late
+    result").
 
     After the test no MODALSRV.EXE may run: a server that a test left
     behind would serve the objects of the next test (docs/TESTING.md, M6).
@@ -174,12 +172,6 @@ def com(com_servers: ComServers, open_link: OpenLink, secret: bytes) -> Iterator
     link = open_link()
     link.timeout = ANSWER_S
     link.login(secret)
-    deadline = time.monotonic() + 15.0
-    while health_flags(link) & proto.HEALTH_COM_BUSY:
-        assert time.monotonic() < deadline, (
-            "the com worker is occupied 15 s after the session before ended"
-        )
-        time.sleep(0.02)
     yield link
     gone = False
     # A session that still holds an object of the server: ending the
@@ -203,7 +195,6 @@ def com(com_servers: ComServers, open_link: OpenLink, secret: bytes) -> Iterator
 def test_the_hello_reports_the_com_commands(com: Link) -> None:
     assert com.hello is not None
     assert com.hello.caps & proto.CAP_COM
-    assert not health_flags(com) & proto.HEALTH_COM_BUSY
 
 
 @pytest.mark.parametrize("name", [INPROC, INPROC_CLSID, INPROC_CLSID.lower()])
@@ -358,8 +349,9 @@ def test_a_value_near_a_handle_is_no_handle(com: Link) -> None:
 def not_busy(link: Link, cmd_id: int, payload: bytes, seconds: float = 15.0) -> Frame:
     """Repeats a COM request while the answer is E_BUSY.
 
-    The com worker is occupied from the end of a session until it has
-    released the objects of that session.
+    A call that was running when its session ended occupies the com
+    worker until it returns, and the daemon refuses COM requests for that
+    time.
     """
     deadline = time.monotonic() + seconds
     while True:
@@ -381,8 +373,10 @@ def test_the_objects_of_a_replaced_session_are_released(
     second.timeout = ANSWER_S
     second.login(secret)
     com.read_until_closed(10.0)
+    # The requests wait for the release of the two objects; none is
+    # refused for it.
     for handle in (local, inproc):
-        answer = not_busy(second, proto.COM_RELEASE, U32.pack(handle))
+        answer = release(second, handle)
         assert answer.status == proto.E_BAD_ARGS, answer.describe()
     assert wait_for_no_server(second), "the object of the ended session is held"
     assert not health_flags(second) & proto.HEALTH_COM_BUSY
@@ -401,9 +395,7 @@ def test_the_objects_of_a_closed_session_are_released(
     second.timeout = ANSWER_S
     second.login(secret)
     assert wait_for_no_server(second), "the object of the closed session is held"
-    answer = not_busy(second, proto.COM_CREATE, create_request(INPROC))
-    assert answer.status == proto.OK, answer.describe()
-    released(second, U32.unpack(answer.payload)[0])
+    released(second, create(second, INPROC))
 
 
 def test_a_handle_of_an_earlier_worker_is_no_handle(
@@ -1839,9 +1831,9 @@ def test_a_late_result_ends_with_its_session(
     second.timeout = ANSWER_S
     second.login(secret)
     com.read_until_closed(10.0)
-    answer = not_busy(second, proto.COM_RESULT, commsg.pack_result(target))
-    assert answer.status == proto.OK, answer.describe()
-    assert commsg.parse_result(answer.payload) == NO_RESULT
+    # The request is run after the worker has dropped the late result of
+    # the ended session.
+    assert late_result(second, target) == NO_RESULT
     assert late_result(second) == NO_RESULT
     assert com_bits(second) == 0
     # The parent and the object that nobody had seen are released.
@@ -1871,6 +1863,154 @@ def test_a_session_that_ends_during_a_call_leaves_no_late_result(
     assert com_bits(second) == 0
     # The object that the call returned was released as well.
     assert wait_for_no_server(second), "an object of the ended session is held"
+    released(second, create(second, INPROC))
+
+
+def test_a_request_sent_with_the_login_is_refused_while_a_call_of_the_session_before_runs(
+    com: Link, open_link: OpenLink, secret: bytes
+) -> None:
+    """SYS_AUTH and a COM request arrive in one read of the net thread.
+
+    The login ends a session whose call still runs. The daemon abandons
+    the jobs of that session before it decides about the request, so the
+    request is refused at once, as one that arrives after the login is.
+    Queued, it would be answered when the call has returned.
+    """
+    handle = create(com, LOCAL)
+    start(com, handle, "Child", commsg.i4(3000), timeout_ms=ANSWER_MS)
+    # The com thread has taken the request by then.
+    time.sleep(0.5)
+    second = open_link()
+    second.timeout = ANSWER_S
+    assert second.say_hello().status == proto.OK
+    assert second.hello is not None
+    proof = auth.client_proof(secret, second.client_nonce, second.hello.nonce)
+    sent = time.monotonic()
+    login, target = send_together(
+        second,
+        [
+            (proto.SYS_AUTH, proof, 0),
+            (proto.COM_RESULT, commsg.pack_result(0), ANSWER_MS),
+        ],
+    )
+    first, answer = responses(second, 2)
+    took = time.monotonic() - sent
+    assert (first.req_id, first.status) == (login, proto.OK), first.describe()
+    assert (answer.req_id, answer.cmd_id) == (target, proto.COM_RESULT), answer.describe()
+    assert answer.status == proto.E_BUSY, answer.describe()
+    # The call lasts 2.5 s more.
+    assert took < 1.5, f"answered after {took:.1f} s"
+    com.read_until_closed(10.0)
+    answer = not_busy(second, proto.COM_RESULT, commsg.pack_result(0))
+    assert answer.status == proto.OK, answer.describe()
+    assert commsg.parse_result(answer.payload) == NO_RESULT
+    assert com_bits(second) == 0
+    assert wait_for_no_server(second), "an object of the ended session is held"
+
+
+# ---- the first request after the end of a session -------------------------
+
+# docs/PROTOCOL.md, COM, "Deadlines and the late result": a COM request
+# waits while the com worker releases the objects of an ended session.
+# With this many objects of the local server the first request of the
+# next session was refused in every round before the daemon let it wait
+# (docs/TESTING.md, "The first COM request of a session").
+OBJECTS_BEFORE = 256
+
+
+def health_counts(link: Link) -> tuple[int, int]:
+    """The COM bits of `flags` and `jobs_abandoned` of SYS_HEALTH."""
+    answer = link.call(proto.SYS_HEALTH)
+    assert answer.status == proto.OK, answer.describe()
+    (abandoned,) = struct.unpack_from("<I", answer.payload, 12)
+    (flags,) = struct.unpack_from("<I", answer.payload, 20)
+    return int(flags) & COM_BITS, int(abandoned)
+
+
+@pytest.mark.parametrize("end", ["closed", "replaced"])
+def test_the_first_request_of_a_session_waits_for_the_objects_of_the_session_before(
+    com: Link, open_link: OpenLink, secret: bytes, end: str
+) -> None:
+    link = com
+    for attempt in range(2):
+        for _ in range(OBJECTS_BEFORE):
+            create(link, LOCAL)
+        assert len(server_pids(link)) == 1
+        if end == "closed":
+            link.close()
+        # "replaced": the login of the second connection ends the session.
+        second = open_link()
+        second.timeout = ANSWER_S
+        second.login(secret)
+        answer = second.call(proto.COM_CREATE, create_request(INPROC), ANSWER_MS)
+        assert answer.status == proto.OK, f"round {attempt}: {answer.describe()}"
+        # The worker made the release before it started the request.
+        assert health_counts(second) == (0, 0), f"round {attempt}"
+        if end == "replaced":
+            link.read_until_closed(10.0)
+        assert wait_for_no_server(second), "an object of the ended session is held"
+        released(second, U32.unpack(answer.payload)[0])
+        link = second
+
+
+def session_after_a_lingering_object(
+    com: Link, open_link: OpenLink, secret: bytes, linger_ms: int
+) -> Link:
+    """Ends the session of `com` with an object that sleeps in its Release.
+
+    Returns the session of a second connection, whose login ended the
+    first: the com worker releases the object of the first, and that
+    Release takes `linger_ms`. No call runs meanwhile.
+    """
+    handle = create(com, INPROC)
+    assert call(com, handle, "Linger", commsg.i4(linger_ms)) == commsg.empty()
+    second = open_link()
+    second.timeout = ANSWER_S
+    second.login(secret)
+    com.read_until_closed(10.0)
+    return second
+
+
+def test_a_request_waits_while_the_release_for_an_ended_session_lasts(
+    com: Link, open_link: OpenLink, secret: bytes
+) -> None:
+    linger_ms = 2000
+    before = guest_tick(com)
+    second = session_after_a_lingering_object(com, open_link, secret, linger_ms)
+    target = second.send_request(proto.COM_CREATE, create_request(INPROC), ANSWER_MS)
+    # The worker counts as occupied, by no call, and the request waits.
+    assert health_counts(second) == (proto.HEALTH_COM_BUSY, 0)
+    answer = second.recv_response(target)
+    took = (guest_tick(second) - before) & 0xFFFFFFFF
+    assert answer.status == proto.OK, answer.describe()
+    # Sleep() can return some milliseconds early by the tick count.
+    assert took >= linger_ms - 50, f"answered {took} ms after the session ended"
+    assert health_counts(second) == (0, 0)
+    released(second, U32.unpack(answer.payload)[0])
+
+
+def test_a_request_whose_deadline_passes_during_such_a_release_is_not_run(
+    com: Link, open_link: OpenLink, secret: bytes
+) -> None:
+    second = session_after_a_lingering_object(com, open_link, secret, 2500)
+    before = guest_tick(second)
+    # A creation that ran would start the local server.
+    answer = second.call(proto.COM_CREATE, create_request(LOCAL), 300)
+    took = (guest_tick(second) - before) & 0xFFFFFFFF
+    # Not E_TIMEOUT: the request was not started, and nothing of it is
+    # left.
+    assert answer.status == proto.E_BUSY, answer.describe()
+    assert answer.payload == b""
+    # At the deadline: not at once, and not when the release had ended.
+    assert 300 <= took < 1500, f"answered after {took} ms"
+    assert health_counts(second) == (proto.HEALTH_COM_BUSY, 0)
+    end = time.monotonic() + ANSWER_S
+    while com_bits(second) & proto.HEALTH_COM_BUSY:
+        assert time.monotonic() < end, "the com worker is occupied"
+        time.sleep(0.05)
+    assert late_result(second) == NO_RESULT
+    assert com_bits(second) == 0
+    assert not server_pids(second)
     released(second, create(second, INPROC))
 
 

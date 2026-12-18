@@ -533,10 +533,12 @@ static void late_returned(void)
 
 /*
  * Releases the objects of sessions that have ended. The net thread
- * counts every end of a session and answers the COM commands with
- * MCP9X_E_BUSY until this function has reported the count as handled
- * (jobs_worker_busy): a Release can wait for its server as long as a
- * call (docs/TESTING.md, M7).
+ * counts every end of a session, and SYS_HEALTH reports the worker as
+ * occupied until this function has reported the count as handled
+ * (jobs_worker_busy()). A request that arrives meanwhile is queued, and
+ * the thread calls this function before it starts a job (com_thread()).
+ * A Release can wait for its server as long as a call (docs/TESTING.md,
+ * M7); the request waits with it.
  */
 static void com_idle(void)
 {
@@ -663,9 +665,17 @@ unsigned __stdcall com_thread(void *arg)
         Job *job;
 
         while ((job = jobs_wait(WORKER_COM, 0)) != NULL) {
-            run(job);
+            /* The net thread queues a request also while the objects of
+               an ended session exist (jobs_refuses()), and every end of
+               a session from before the job was queued is counted by
+               now. Those objects are released before the job starts
+               (jobs_start() in run()): the job finds no entry of an
+               earlier session, and while a Release waits for its server
+               the job is one that waits, which the net thread answers at
+               its deadline as not run. */
             com_idle();
             unload_unused();
+            run(job);
         }
         /* jobs_wait() has taken the signal of the event, and the end of
            a session sets the same event as a job does. The count of the

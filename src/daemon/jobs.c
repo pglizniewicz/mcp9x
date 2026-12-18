@@ -305,10 +305,28 @@ int jobs_worker_busy(int worker)
 }
 
 /*
- * The com worker counts as occupied from here until the com thread has
- * looked at its objects, so that no request of the next session runs
- * between the end of a session and the release of what it held. Without
- * a com thread nobody would report the release: nothing is counted then.
+ * Of the two things that occupy the com worker only a call refuses a
+ * request: a job that was abandoned while it ran can run without limit,
+ * and its client has the means to end the call. The release of the
+ * objects of an ended session ends by itself, in the measurements within
+ * 0.2 s for 256 objects of a local server (docs/TESTING.md, "The first
+ * COM request of a session"). A request that arrives during it is
+ * queued, and the com thread makes the release before it starts the
+ * request (com_thread()).
+ */
+int jobs_refuses(int worker)
+{
+    if (worker == WORKER_COM) {
+        return s_queue[worker].running_abandoned > 0;
+    }
+    return jobs_worker_busy(worker);
+}
+
+/*
+ * The com worker counts as occupied (jobs_worker_busy()) from here until
+ * the com thread has released what the session held; the event wakes the
+ * thread for that. Without a com thread nobody would report the release:
+ * nothing is counted then.
  */
 void jobs_session_ended(void)
 {

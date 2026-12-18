@@ -258,8 +258,9 @@ static void respond_job(Job *job)
 
 /*
  * Abandons every pending job whose session is gone. conn_drop() only sets
- * s_orphans; the loop calls this between its steps, so that no function
- * that walks the pending list has it changed by a send that failed.
+ * s_orphans; the loop calls this between its steps, and route() before it
+ * asks whether the worker refuses, so that no function that walks the
+ * pending list has it changed by a send that failed.
  */
 static void reap_orphans(void)
 {
@@ -503,7 +504,15 @@ static void route(int link, const Route *rt)
         respond_status(link, c->hdr.cmd_id, c->hdr.req_id, MCP9X_E_UI_STALLED);
         return;
     }
-    if (jobs_worker_busy(rt->worker)) {
+    /* A session that ended in this pass of conn_read() has its jobs
+       abandoned first: a call of that session which still runs refuses
+       the request (jobs_refuses()), also when the request arrived
+       together with the login that ended the session. This function is
+       not called from a walk of the pending list. */
+    if (s_orphans) {
+        reap_orphans();
+    }
+    if (jobs_refuses(rt->worker)) {
         respond_status(link, c->hdr.cmd_id, c->hdr.req_id, MCP9X_E_BUSY);
         return;
     }

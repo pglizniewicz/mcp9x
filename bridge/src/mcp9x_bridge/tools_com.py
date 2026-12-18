@@ -172,11 +172,12 @@ _RESCUE = (
     "sys_reset, the restart of Windows, ends the call."
 )
 _BUSY = (
-    "The request was not started and nothing was run. Either the com worker of "
-    "the daemon is occupied: a call whose tool returned `pending` has not "
-    "returned yet, or the daemon releases the objects of an ended session; "
-    "sys_health shows HEALTH_COM_BUSY meanwhile. Or the request waited behind "
-    "another com_* call until its deadline. Or the daemon had no memory to "
+    "The request was not started and nothing was run. Either a call occupies "
+    "the com worker of the daemon: a call whose tool returned `pending` has "
+    "not returned yet, or a call of a session that has ended still runs. Or "
+    "the request waited until its deadline, behind another com_* call or "
+    "while the daemon released the objects of an ended session. sys_health "
+    "shows HEALTH_COM_BUSY in both cases. Or the daemon had no memory to "
     "hand the request to its worker. " + _RESCUE
 )
 _HINTS = {
@@ -211,11 +212,12 @@ _RELEASE_HINTS = _HINTS | {
 }
 _RESULT_HINTS = {
     proto.E_BUSY: (
-        "The com worker of the daemon is occupied: the call of a tool that "
-        "returned `pending` has not returned yet, or the daemon releases the "
-        "objects of an ended session. Or this request waited behind another "
-        "com_* call until its deadline. " + _RESCUE + " Then call com_result "
-        "again."
+        "A call occupies the com worker of the daemon: the call of a tool "
+        "that returned `pending` has not returned yet, or a call of a session "
+        "that has ended still runs. Or this request waited until its "
+        "deadline, behind another com_* call or while the daemon released "
+        "the objects of an ended session. " + _RESCUE + " Then call "
+        "com_result again."
     ),
     proto.E_UI_STALLED: (
         "The daemon answers no COM command during a ui stall. A late result is "

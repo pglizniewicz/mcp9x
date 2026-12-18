@@ -773,7 +773,7 @@ class FakeGuest:
             tick - started_tick + self.uptime_offset_ms,
             self._stall_ms(),
             len(conn.jobs) + self.com.waiting(conn),
-            sum(busy) + self.com.busy,
+            sum(busy) + self.com.refuses,
             self.restarts,
             flags,
             self.sessions,

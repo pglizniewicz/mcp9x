@@ -2438,12 +2438,14 @@ follows the sessions of the test before it within milliseconds: in the
 log of the daemon the session of the first failure was opened 5 ms after
 the session before it and 9 ms after the one before that, 0.5 s after a
 worker had started. The `com` worker is occupied from the end of a
-session until the `com` thread has looked at the objects of that session
-(`docs/PROTOCOL.md`, "Deadlines and the late result"), and the daemon
-answered within that time. The tests that open a second session of their
-own repeat a request that gets `E_BUSY` (`not_busy()`); the fixture did
-not allow for it. It now reads `SYS_HEALTH` until `HEALTH_COM_BUSY` is
-clear before the test gets the session. The daemon was not changed.
+session until the `com` thread has looked at the objects of that
+session, and the daemon of these runs refused every COM command for
+that time; the request came within it. The tests that opened a second
+session of their own repeated a request that got `E_BUSY`
+(`not_busy()`); the fixture did not allow for it. For the last of the
+four runs the fixture read `SYS_HEALTH` until `HEALTH_COM_BUSY` was
+clear before the test got the session, and the daemon was not changed.
+Both were changed later ("A COM request after the end of a session").
 
 How often a first request is answered so was measured afterwards on
 both guests, with sessions that follow each other as in the teardown of
@@ -2521,11 +2523,11 @@ gets `E_BUSY` in the share of rounds above and has to send the request
 again. The bridge opens its session at the first request after a lost
 connection and sends that request at once (`client.py`); it replaces a
 session when the daemon has not seen the earlier connection end. That
-path through the bridge was not measured. The fixture `com` waits for a
-free worker since the two failures, so the tests do not show this
-answer. The daemon could let such a request wait until the release has
-ended; whether it does that or refuses as it does now is not decided
-(measured 2026-12-18 with the daemon of the runs above).
+path through the bridge was not measured. The fixture `com` waited for
+a free worker after the two failures, so the last of the four runs could
+not show this answer. Measured on 2026-12-18 with the daemon of the runs
+above; the daemon was changed after this measurement ("A COM request
+after the end of a session").
 
 **The process id of a new server.** The test of the ended server
 required that the server of the new object has another process id than
@@ -2564,3 +2566,122 @@ after the creation.
   shows whether OLE asked the function.
 * A call that never returns in an in-process server.
 * The tests marked "Windows 9x" on the other five systems of the bench.
+
+### A COM request after the end of a session
+
+Changed and checked on 2026-12-18, after the measurement of "The first
+COM request of a session" above: the daemon refused the first COM
+request of a session with `E_BUSY` while it released the objects of the
+session before, in up to every round when those were objects of a local
+server.
+
+**What the daemon does.**
+
+* *The refusal.* `route()` in `net.c` refuses a COM request at once only
+  while a call occupies the worker (`jobs_refuses()`: a job that was
+  abandoned while it ran). `SYS_HEALTH` reports `HEALTH_COM_BUSY` as
+  before, from the end of a session until the release as well
+  (`jobs_worker_busy()`).
+* *The order on the `com` thread.* The thread calls `com_idle()` and
+  `unload_unused()` when it has taken a job from the queue and before it
+  starts the job. A job that waits there has not started: at its
+  deadline the `net` thread answers it with `E_BUSY` (`E_UI_STALLED`
+  during a stall, `E_CANCELLED` after a `SYS_CANCEL`), and the thread
+  does not run it.
+* *A request that arrives with the login.* `conn_read()` handles up to
+  32 frames of a connection before the loop abandons the jobs of a
+  session that ended in that pass. `route()` now abandons them before it
+  asks whether the worker refuses. Otherwise a COM request that arrives
+  in one read with the `SYS_AUTH` that replaces a session would be
+  queued behind a call of that session which still runs, while the same
+  request sent after the answer to `SYS_AUTH` is refused. The order is
+  the same for the other workers.
+
+**The tests** in `tests/live/test_com.py`, five more than before (232
+in `tests/live`):
+
+| Test | What it shows |
+| :--- | :--- |
+| `test_the_first_request_of_a_session_waits_for_the_objects_of_the_session_before`, session closed and session replaced | A session ends with 256 objects of the local server. The `COM_CREATE` that the next session sends at once is answered with `OK`, in two rounds each, and the `SYS_HEALTH` after it has no `HEALTH_COM_BUSY` and `jobs_abandoned` 0 |
+| `test_a_request_waits_while_the_release_for_an_ended_session_lasts` | The ended session held an in-process object that sleeps 2 s in its last `Release` (`Linger`). While the `COM_CREATE` of the next session has no answer, `SYS_HEALTH` has `HEALTH_COM_BUSY` and `jobs_abandoned` 0. The answer is `OK` and comes 1950 ms of the guest or more after the tick count that the test read before the session ended |
+| `test_a_request_whose_deadline_passes_during_such_a_release_is_not_run` | The same with 2.5 s and a `COM_CREATE` of the local server with a deadline of 300 ms: `E_BUSY`, 300 to 1500 ms of the guest after the request, with the worker still occupied by the release. Afterwards the session has no late result and no `MODALSRV.EXE` runs |
+| `test_a_request_sent_with_the_login_is_refused_while_a_call_of_the_session_before_runs` | `SYS_AUTH` and `COM_RESULT` in one write while `Child(3000)` of the replaced session runs: `E_BUSY` within 1.5 s |
+
+The fixture `com` does not wait for a free worker any more, so the first
+COM request of every test with that fixture comes milliseconds after the
+end of the session before it. The three tests that repeated a request
+after an `E_BUSY` for the release send it once
+(`test_the_objects_of_a_replaced_session_are_released`,
+`test_the_objects_of_a_closed_session_are_released`,
+`test_a_late_result_ends_with_its_session`). `not_busy()` is left in
+`test_a_session_that_ends_during_a_call_leaves_no_late_result`, where a
+call runs.
+
+**The five tests against the daemon from before the change**, the debug
+build of the runs of the section above, which the guests still carried:
+
+| | Windows 95 retail | Windows 98 SE | Wine |
+| :--- | :--- | :--- | :--- |
+| The two tests with 256 objects | failed: `E_BUSY` in round 0 | failed: `E_BUSY` in round 0 | failed: `E_BUSY` in round 0 |
+| The request that waits for a release of 2 s | failed: `E_BUSY` at once | failed: `E_BUSY` at once | failed: `E_BUSY` at once |
+| The request whose deadline passes | failed | failed | failed |
+| The request sent with the login | passed | passed | passed |
+
+The test of the deadline failed at the first request of its fixture
+session, which that daemon refused during the release of 2 s that the
+test before it had left; its own check of the time was not reached. The
+test of the login passes with that daemon because the refusal for the
+end of a session covered the case. With a control build that has the
+change without the call of `reap_orphans()` in `route()` it failed under
+Wine: `COM_RESULT` was answered with `OK`.
+
+**The measurement of "The first COM request of a session" again**, with
+the new daemon and the same procedure:
+
+| | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| First request refused, 1, 4, 16, 64 and 256 objects, session closed and replaced | 0 of 80 rounds | 0 of 80 rounds |
+| Answer after the end of the session, 64 objects | 49 to 57 ms | 51 to 56 ms |
+| Answer after the end of the session, 256 objects | 177 to 185 ms | 144 to 161 ms |
+
+Every first request was answered with `OK`. The times are on the clock
+of the host and count as in the tables above.
+
+**The results.**
+
+| Check | Result |
+| :--- | :--- |
+| `make` | both builds, 192 imports each, `check_imports` and `check_netthread` passed |
+| `make hosttest`, `make check-proto`, `make cppcheck`, `make analyze`, `make lint` | 1257 checks and 0 failed; the others without a finding |
+| `uv run --project bridge pytest bridge/tests` | 935 passed |
+| `make fixsmoke` under Wine | passed |
+| `tests/live` on Windows 95 retail, debug build | 230 passed, 2 skipped |
+| `tests/live` on Windows 98 SE, debug build | 230 passed, 2 skipped |
+| `tests/live` under Wine, debug build | 208 passed, 24 skipped, no heap message |
+| `tests/live` under Wine, release build | 182 passed, 50 skipped, no heap message |
+
+One run of each; all of them were made after the last change of the
+daemon, of the bridge and of the tests. Two tests were skipped on each
+guest, as in the runs above.
+
+**The bridge.** The hints for `E_BUSY` of the COM tools and the detail
+of `sys_health` name the two cases apart: a call that occupies the
+worker, for which a tool is refused, and the release for an ended
+session, for which a tool waits. The model of the daemon in the tests of
+the bridge (`bridge/tests/fakecom.py`) refused and ran a request in the
+order of the daemon before the change; it has the new order, and two
+tests use it (`test_a_tool_waits_while_the_daemon_releases_the_objects_of_an_ended_session`,
+`test_a_tool_whose_deadline_passes_during_that_release_was_not_run`).
+
+**Not covered.**
+
+* The bridge after a real loss of its connection to a guest: the two
+  tests of the bridge run against the model.
+* A `Release` during the release for an ended session that waits for a
+  local server which another client occupies (M7): the tests use the
+  in-process object that sleeps in its `Release`.
+* The call of `unload_unused()` before a job has no test of its own.
+* A request for the `ui`, `io` or `exec` worker that arrives in one read
+  with the `SYS_AUTH` that replaces a session.
+* What delayed the `com` thread in the two failed tests of the section
+  above is still not known.

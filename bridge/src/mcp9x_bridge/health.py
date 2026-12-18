@@ -329,11 +329,15 @@ _BUSY_TEXT = {
     HEALTH_UI_BUSY: "the ui worker still runs a request that timed out",
     HEALTH_IO_BUSY: "the io worker still runs a request that timed out",
     HEALTH_EXEC_FULL: "every exec thread is occupied",
-    HEALTH_COM_BUSY: (
-        "the com worker still runs a COM call whose tool returned `pending`, or "
-        "releases the objects of an ended session"
-    ),
 }
+# HEALTH_COM_BUSY has two causes, and only the first refuses a command
+# (docs/PROTOCOL.md, COM, "Deadlines and the late result").
+_COM_BUSY_TEXT = (
+    "the com worker still runs a COM call whose tool returned `pending` or "
+    "whose session has ended, and com_* tools answer E_BUSY until it returns; "
+    "or the worker releases the objects of an ended session, and a com_* tool "
+    "waits for that"
+)
 # What to do about the two COM flags (docs/PROTOCOL.md, COM, "Deadlines and
 # the late result" and "What a call can wait for").
 _COM_BUSY_ADVICE = (
@@ -364,6 +368,9 @@ def _busy_detail(health: dict[str, object]) -> str:
             "; ".join(busy) + ": commands for these workers answer E_BUSY meanwhile"
         )
     if flags & HEALTH_COM_BUSY:
+        # A sentence of its own after the workers before it.
+        text = _COM_BUSY_TEXT
+        parts.append(text[0].upper() + text[1:] if parts else text)
         parts.append(_COM_BUSY_ADVICE)
     if flags & HEALTH_COM_RESULT:
         parts.append(_COM_RESULT_ADVICE)

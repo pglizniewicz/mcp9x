@@ -30,7 +30,9 @@ the other two commands: for COM_MEMBERS the model checks the form, the
 handle and the type information, and for COM_RESULT the form. Before any
 of that, as in route() of src/daemon/net.c, the model answers
 E_UNSUPPORTED without CAP_COM, E_UI_STALLED during a ui stall and E_BUSY
-while the worker is occupied.
+while a call occupies the worker. A request that arrives while the worker
+releases the objects of an ended session is queued, and the worker makes
+the release before it starts the request.
 """
 
 from __future__ import annotations
@@ -594,10 +596,19 @@ class FakeCom:
         raise KeyError(name)
 
     @property
+    def refuses(self) -> bool:
+        """A call runs whose request was answered or whose session ended.
+
+        A request gets E_BUSY at once for that time (jobs_refuses() of
+        src/daemon/jobs.c).
+        """
+        running = self._running
+        return running is not None and running.answered
+
+    @property
     def busy(self) -> bool:
         """The worker is occupied (HEALTH_COM_BUSY)."""
-        running = self._running
-        return (running is not None and running.answered) or bool(self._ended)
+        return self.refuses or bool(self._ended)
 
     @property
     def held(self) -> dict[int, FakeObject]:
@@ -717,7 +728,7 @@ class FakeCom:
         if self.owner.ui_stalled:
             self._respond(conn, req, b"", proto.E_UI_STALLED)
             return
-        if self.busy:
+        if self.refuses:
             self._respond(conn, req, b"", proto.E_BUSY)
             return
         job = _Job(conn, req)
@@ -746,16 +757,18 @@ class FakeCom:
             self._task = asyncio.create_task(self._work())
 
     async def _work(self) -> None:
-        """The com worker: one request at a time, then the ended sessions."""
+        """The com worker: the ended sessions, then one request at a time."""
         try:
             while self._queue or self._ended:
+                # Before a request starts: it finds no object of a session
+                # that ended before it was queued.
+                for conn in list(self._ended):
+                    await self._release_session(conn)
+                    self._ended.remove(conn)
                 if self._queue:
                     job = self._queue.popleft()
                     if not job.answered:
                         await self._run(job)
-                for conn in list(self._ended):
-                    await self._release_session(conn)
-                    self._ended.remove(conn)
         finally:
             if self._task is asyncio.current_task():
                 self._task = None

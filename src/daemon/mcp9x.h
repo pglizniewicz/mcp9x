@@ -161,6 +161,11 @@ Job *jobs_take_done(void);
    has released the objects of that session; a job that is abandoned
    while it waits does not count. */
 int  jobs_worker_busy(int worker);
+/* Net thread: TRUE while a request for that worker is refused at once.
+   As jobs_worker_busy(), but for WORKER_COM without the time from the
+   end of a session until the release of its objects: a request that
+   arrives then is queued. */
+int  jobs_refuses(int worker);
 /* Com thread, after jobs_finish() has returned 1 for a job that
    jobs_start() let run: the response of the job is kept as the late
    result or dropped, and the objects that this took are released. The

@@ -1646,7 +1646,7 @@ async def test_a_session_that_ends_during_a_call_has_an_unknown_outcome(
         # for the next session, and nothing of it is started.
         text = await tools.error("com_create", class_name=fakecom.INPROC)
         assert "The daemon answered E_BUSY." in text
-        assert "or the daemon releases the objects of an ended session" in text
+        assert "or a call of a session that has ended still runs" in text
         assert len(guest.com.created) == 1
         # The call returns; the daemon keeps no late result of the ended
         # session and releases its objects.
@@ -1658,6 +1658,79 @@ async def test_a_session_that_ends_during_a_call_has_an_unknown_outcome(
         old = await tools.error("com_get", handle=handle, member="Name")
         assert f"The handle {handle} was returned in a session" in old
         await create(tools, guest)
+
+
+async def next_session(tools: Tools, guest: FakeGuest) -> None:
+    """Has the bridge open its next session with the daemon.
+
+    A tool that the bridge sends before it has seen the end of its
+    connection fails; the tool after it opens the session.
+    """
+    sessions = guest.sessions
+    while guest.sessions == sessions:
+        await tools.result("sys_health")
+
+
+async def test_a_tool_waits_while_the_daemon_releases_the_objects_of_an_ended_session(
+    guest: FakeGuest,
+) -> None:
+    async with tools_for(guest, request_timeout_ms=2000) as tools:
+        _, obj = await create(tools, guest)
+        # The release of the object waits for its server.
+        obj.release_gate = asyncio.Event()
+        guest.drop_session()
+        await next_session(tools, guest)
+        assert guest.com.busy
+        assert not guest.com.refuses
+        waiting = asyncio.create_task(
+            tools.call("com_create", class_name=fakecom.INPROC)
+        )
+        # The daemon has the request and has started nothing of it.
+        await wait_until(lambda: tool_commands(guest) == [proto.COM_CREATE] * 2)
+        assert len(guest.com.created) == 1
+        assert not waiting.done()
+        health = await tools.call("sys_health")
+        assert health["health"]["flag_names"] == ["HEALTH_COM_BUSY"]
+        assert health["health"]["jobs_abandoned"] == 0
+        assert not waiting.done()
+
+        obj.release_gate.set()
+        made = await waiting
+        # The object of the ended session was released before the request
+        # started.
+        assert obj.released
+        assert guest.com.held == {made["handle"]: guest.com.created[-1]}
+        assert not guest.com.busy
+        assert guest.sessions == 2
+
+
+async def test_a_tool_whose_deadline_passes_during_that_release_was_not_run(
+    guest: FakeGuest,
+) -> None:
+    async with tools_for(guest, request_timeout_ms=SHORT) as tools:
+        _, obj = await create(tools, guest)
+        obj.release_gate = asyncio.Event()
+        guest.drop_session()
+        await next_session(tools, guest)
+        loop = asyncio.get_running_loop()
+        sent_at = loop.time()
+        text = await tools.error("com_create", class_name=fakecom.INPROC)
+        # The answer of the deadline, not a refusal at once.
+        assert loop.time() - sent_at >= SHORT / 1000
+        assert "The daemon answered E_BUSY." in text
+        assert NOT_STARTED in text
+        assert "while the daemon released the objects of an ended session" in text
+        assert text.endswith("Then repeat this call.")
+        assert len(guest.com.created) == 1
+        assert guest.com.busy
+        assert not guest.com.refuses
+
+        obj.release_gate.set()
+        await wait_until(lambda: not guest.com.busy)
+        assert obj.released
+        assert (await tools.call("com_result"))["state"] == "none"
+        await create(tools, guest)
+        assert len(guest.com.created) == 2
 
 
 async def test_a_pending_call_of_an_ended_session_has_no_late_result(
@@ -2013,9 +2086,10 @@ async def test_sys_health_names_the_occupied_worker_and_the_unread_result(
         assert busy["health"]["flags"] == proto.HEALTH_COM_BUSY
         assert busy["health"]["flag_names"] == ["HEALTH_COM_BUSY"]
         assert busy["detail"] == (
-            "the com worker still runs a COM call whose tool returned `pending`, "
-            "or releases the objects of an ended session: commands for these "
-            "workers answer E_BUSY meanwhile. To free the com worker, look at "
+            "the com worker still runs a COM call whose tool returned `pending` "
+            "or whose session has ended, and com_* tools answer E_BUSY until it "
+            "returns; or the worker releases the objects of an ended session, "
+            "and a com_* tool waits for that. To free the com worker, look at "
             "the windows of the guest (ui_get_window_tree) and close the dialog "
             "of the server that the call waits for; end a local server that "
             "does not return with proc_kill; an in-process server that does not "

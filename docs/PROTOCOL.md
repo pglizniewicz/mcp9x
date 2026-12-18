@@ -649,8 +649,9 @@ The client passes it back as it was received.
 * A session holds at most `COM_MAX_HANDLES` (1024) objects. A response
   that needs more is replaced by `E_TOO_LARGE`, and the objects of that
   response are released. The call itself was made.
-* When the session ends, the `com` worker releases its objects. While it
-  does, the worker is occupied (see "Deadlines and the late result").
+* When the session ends, the `com` worker releases its objects. A COM
+  request of the next session waits for that release (see "Deadlines and
+  the late result").
 * When the session holds no object and the `com` worker has released an
   object since the last such call, the worker calls
   `CoFreeUnusedLibraries`, with which OLE unloads the in-process servers
@@ -679,6 +680,8 @@ The client passes it back as it was received.
   request gets no response, and its connection ends. After the end of a
   session the exception ends the worker while the next connection is
   open, and can end it before the login of that connection is complete.
+  A COM request of that connection which waits for the release gets no
+  response then; it was not started.
   In M13, on the same two systems, an exception in `DllMain` did not
   reach a handler around the call, and after an exception in
   `DllCanUnloadNow` that a handler took, Windows 98 SE left that server
@@ -784,21 +787,35 @@ workers:
 * **Not started.** A request that the daemon did not start is answered
   with `E_BUSY` or, during a ui stall, with `E_UI_STALLED`. It is never
   run afterwards: no call was made, and the handle of a `COM_RELEASE` is
-  still valid. A request gets this answer at once while the `com` worker
-  is occupied or a ui stall lasts, or when the daemon has no memory for
-  it (`E_BUSY`), and at its deadline when it waited until then behind
-  another request of the session. A request that `SYS_CANCEL` names
-  before it has started is answered with `E_CANCELLED` and is not run
-  either.
+  still valid. A request gets this answer at once while a call occupies
+  the `com` worker or a ui stall lasts, or when the daemon has no memory
+  for it (`E_BUSY`), and at its deadline when it waited until then:
+  behind another request of the session, or for the release of the
+  objects of an ended session. A request that `SYS_CANCEL` names before
+  it has started is answered with `E_CANCELLED` and is not run either.
 * **Started.** A request that has started when its deadline passes is
   answered with `E_TIMEOUT`, during a ui stall too. `SYS_CANCEL` of a
   request that has started ends the wait in the same way: the answer is
   `E_TIMEOUT`, not `E_CANCELLED`, because the call goes on. `E_TIMEOUT`
   is the only status of a COM request that leaves a call running.
-* **Occupied.** The `com` worker is occupied until that call returns,
-  and while it releases the objects of an ended session. For that time
-  every COM command is answered with `E_BUSY` (`E_UI_STALLED` during a
-  ui stall), and `SYS_HEALTH` has `HEALTH_COM_BUSY`.
+* **Occupied.** The `com` worker is occupied until that call returns.
+  A call that runs when its session ends occupies the worker in the same
+  way. For that time every COM command is answered with `E_BUSY` at once
+  (`E_UI_STALLED` during a ui stall), and `SYS_HEALTH` has
+  `HEALTH_COM_BUSY`.
+* **After the end of a session.** The worker releases the objects of
+  the session, one `Release` for each. `SYS_HEALTH` has
+  `HEALTH_COM_BUSY` for that time as well; a call that occupies the
+  worker counts in `jobs_abandoned`, the release does not. A COM command
+  of the next session is not refused for the release: the request
+  waits, and the worker starts it when the release is made, so the
+  request finds no object of the session before. On Windows 95 retail
+  and Windows 98 SE the release of 256 objects of a local server took
+  less than 0.2 s (`docs/TESTING.md`, "The first COM request of a
+  session"). The `Release` of an object of a local server can wait for
+  that server as a call does (see "What a call can wait for"); a request
+  whose deadline passes meanwhile is answered with `E_BUSY` and is not
+  run.
 * **Late result.** When the call of a request that was answered with
   `E_TIMEOUT` returns, the daemon keeps the response that it would have
   sent, status and payload, as the late result of the session.
@@ -1028,11 +1045,12 @@ Response: `u8 state`, then:
 | `COM_RES_THIS` (1) | the late result of the request | `u32 req_id`, `u16 cmd`, `u16 status`, then the payload of that response |
 | `COM_RES_OTHER` (2) | the session has the late result of another request than `req_id` | `u32 req_id`, `u16 cmd` of that request |
 
-`E_BUSY` when the `com` worker is occupied: the call of a request that
-was answered with `E_TIMEOUT` has not returned yet, which can be the one
-asked for, or the objects of an ended session are being released.
-`E_BUSY` also, as for every COM command, when the daemon has no memory
-to hand the request to the worker. `E_UI_STALLED` during a ui stall; the
+`E_BUSY` at once when a call occupies the `com` worker: the call of a
+request that was answered with `E_TIMEOUT` has not returned yet, which
+can be the one asked for, or a call of an ended session still runs.
+`E_BUSY` also, as for every COM command, at the deadline of a request
+that waited until then, and when the daemon has no memory to hand the
+request to the worker. `E_UI_STALLED` during a ui stall; the
 late result is kept. The command calls no object, needs no write class
 and leaves no late result itself.
 
