@@ -176,7 +176,8 @@ _BUSY = (
     "the daemon is occupied: a call whose tool returned `pending` has not "
     "returned yet, or the daemon releases the objects of an ended session; "
     "sys_health shows HEALTH_COM_BUSY meanwhile. Or the request waited behind "
-    "another com_* call until its deadline. " + _RESCUE
+    "another com_* call until its deadline. Or the daemon had no memory to "
+    "hand the request to its worker. " + _RESCUE
 )
 _HINTS = {
     proto.E_BUSY: _BUSY + " Then repeat this call.",

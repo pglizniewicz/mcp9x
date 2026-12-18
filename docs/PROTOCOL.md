@@ -1013,8 +1013,10 @@ Response: `u8 state`, then:
 `E_BUSY` when the `com` worker is occupied: the call of a request that
 was answered with `E_TIMEOUT` has not returned yet, which can be the one
 asked for, or the objects of an ended session are being released.
-`E_UI_STALLED` during a ui stall; the late result is kept. The command
-calls no object, needs no write class and leaves no late result itself.
+`E_BUSY` also, as for every COM command, when the daemon has no memory
+to hand the request to the worker. `E_UI_STALLED` during a ui stall; the
+late result is kept. The command calls no object, needs no write class
+and leaves no late result itself.
 
 ## HW (without the driver)
 
