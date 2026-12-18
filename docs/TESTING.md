@@ -2448,9 +2448,9 @@ clear before the test gets the session. The daemon was not changed.
 How often a first request is answered so was measured afterwards on
 both guests, with sessions that follow each other as in the teardown of
 the fixture: a session that ends (without a COM request, with one
-object, with one object created and released, or with 1023 objects),
-with and without a session that sends `PROC_LIST` between, then a
-session whose first request is `COM_CREATE`.
+object of the in-process server, with one such object created and
+released, or with 1023 of them), with and without a session that sends
+`PROC_LIST` between, then a session whose first request is `COM_CREATE`.
 
 | | Windows 95 retail | Windows 98 SE |
 | :--- | :--- | :--- |
@@ -2463,6 +2463,69 @@ Only one request of each run fell into the time before the stall was
 reported: during the hold a round of two logins and the request took
 0.5 to 0.7 s. What delayed the `com` thread in the two failed tests is
 not known.
+
+The `Release` of an object of the in-process server is a function call
+inside the worker. A session that ends with objects of the local server
+was measured separately on both guests, because the worker then makes
+one call into another process for each object. A session creates the
+objects and ends, and the session after it sends `COM_CREATE` for the
+in-process server as its first request. The session ends in one of two
+ways. "Closed": its client closes the connection, opens the next one and
+logs in. "Replaced": the next client logs in while the connection of the
+first is open, and the daemon ends the first session at that login.
+Rounds in which the first request was answered with `E_BUSY`:
+
+| Objects of the local server | Windows 95 retail, closed | Windows 95 retail, replaced | Windows 98 SE, closed | Windows 98 SE, replaced |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | 0 of 10 | 0 of 10 | 0 of 10 | 0 of 10 |
+| 4 | 0 of 10 | 1 of 10 | 0 of 10 | 0 of 10 |
+| 16 | 0 of 10 | 4 of 10 | 0 of 10 | 1 of 10 |
+| 64 | 0 of 6 | 6 of 6 | 0 of 6 | 2 of 6 |
+| 256 | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 |
+
+Times on the clock of the host. For a closed session they count from the
+close, for a replaced one from the moment before the login is sent:
+
+| | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| Request sent after a closed session, 1 to 16 objects | 10 to 22 ms | 10 to 22 ms |
+| Request sent after a closed session, 64 objects | 35 to 48 ms | 43 to 49 ms |
+| Request sent after a closed session, 256 objects | 38 to 60 ms | 62 to 111 ms |
+| Request sent after a replaced session | 2 to 5 ms | 3 to 41 ms |
+| First `SYS_HEALTH` without `HEALTH_COM_BUSY` after a refusal, 64 objects | 44 to 48 ms | 45 to 51 ms |
+| The same, 256 objects | 173 to 186 ms | 141 to 173 ms |
+
+* In every refused round the `SYS_HEALTH` that followed the refusal had
+  `jobs_abandoned` 0, and no request of these rounds was answered with
+  `E_TIMEOUT`: the worker was occupied by the release for the ended
+  session, not by a call.
+* With 64 objects and fewer, that first `SYS_HEALTH` had no
+  `HEALTH_COM_BUSY` in 12 of the 14 refused rounds, so the release had
+  ended before the time in the table. With 256 objects, 2 to 8 reports
+  had the bit first in 12 of the 16 rounds.
+* A refused request was sent again when the bit was clear, and was
+  answered with `OK` in every round. After each round no `MODALSRV.EXE`
+  ran.
+* After a closed session the request was refused only with 256 objects.
+  With 64 objects it was sent 35 to 49 ms after the close and was not
+  refused.
+* The measurement shows one way in which the answer of the two failed
+  tests arises. It does not show that the sessions before those tests
+  ended with objects of the local server, and the cause of those two
+  answers stays unknown.
+
+So the refusal after the end of a session is not limited to the idle
+case of the first table. A client that logs in while the daemon holds a
+session with objects of a local server, and sends a COM request at once,
+gets `E_BUSY` in the share of rounds above and has to send the request
+again. The bridge opens its session at the first request after a lost
+connection and sends that request at once (`client.py`); it replaces a
+session when the daemon has not seen the earlier connection end. That
+path through the bridge was not measured. The fixture `com` waits for a
+free worker since the two failures, so the tests do not show this
+answer. The daemon could let such a request wait until the release has
+ended; whether it does that or refuses as it does now is not decided
+(measured 2026-12-18 with the daemon of the runs above).
 
 **The process id of a new server.** The test of the ended server
 required that the server of the new object has another process id than
