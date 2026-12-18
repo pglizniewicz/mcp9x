@@ -73,10 +73,35 @@
  *   typeinfo progid [where]
  *       Creates the class of the ProgID and writes what its type
  *       information says: kind, the functions and the variables.
+ *   unload none|Apartment|Both|Free [seconds]
+ *       Writes the word as the ThreadingModel value of TESTSRV.DLL
+ *       ("none" deletes the value), creates and releases the in-process
+ *       object, and calls CoFreeUnusedLibraries 0, 1, 5 and 30 seconds
+ *       after the Release and then once a minute, for "seconds" (default
+ *       780). Before and after each call it writes whether the DLL is
+ *       loaded and whether its file can be renamed. Between the calls
+ *       the thread dispatches its messages, as the com thread of the
+ *       daemon does. The test ends when the DLL is unloaded and the
+ *       file can be renamed.
+ *   unloadfault 1|2 [model]
+ *       Writes the word as the UnloadFault value of TESTSRV.DLL (1 makes
+ *       the DLL raise an access violation in DllCanUnloadNow, 2 makes it
+ *       raise one in DllMain for DLL_PROCESS_DETACH), creates and
+ *       releases the in-process object and calls CoFreeUnusedLibraries.
+ *       Then the main thread calls GetModuleHandleA and LoadLibraryA of
+ *       another DLL and starts a thread, and the com thread calls
+ *       CoFreeUnusedLibraries again, creates and releases a new
+ *       in-process object and an object of the local server. "model" is
+ *       a ThreadingModel as in "unload".
+ *
+ * unload and unloadfault install a filter for the exceptions that no
+ * _except block takes: it writes a line and ends the process with exit
+ * code 3, so the system shows no dialog.
  *
  * The exit code is 0, or 2 when outfile cannot be created or the command
  * line names no test. A test that never returns is ended by the main
- * thread after 180 seconds.
+ * thread after 180 seconds; the test unload is ended 120 seconds after
+ * its last call.
  *
  * Written for Windows 95 retail (OLE 2 without DCOM95), like MODALSRV:
  * CoInitialize, not CoInitializeEx, and the ANSI functions of KERNEL32
@@ -99,6 +124,14 @@
 #define MAX_WORDS       8
 #define MAIN_WAIT_MS    180000UL
 
+/* The InprocServer32 key of the class of TESTSRV.DLL under
+   HKEY_CLASSES_ROOT; the CLSID is CLSID_TestSrv of modalsrv.h. */
+#define INPROC_KEY      "CLSID\\{C62DC525-ECFC-4EBB-86B5-8D6F8E9D09FD}\\InprocServer32"
+#define INPROC_DLL      "TESTSRV.DLL"
+/* A system DLL that this program does not load otherwise; Windows 95
+   retail and Windows 98 SE have it. */
+#define OTHER_DLL       "LZ32.DLL"
+
 static HANDLE           s_out = INVALID_HANDLE_VALUE;
 static CRITICAL_SECTION s_log_lock;
 static DWORD            s_start;
@@ -113,6 +146,12 @@ static HANDLE   s_com_done;     /* the test has ended */
 static HANDLE   s_main_go;      /* the com thread is about to make the call
                                    that the main thread acts on */
 static DWORD    s_server_pid;   /* ProcessId of the object in use */
+static DWORD    s_main_wait = MAIN_WAIT_MS; /* the main thread ends a test
+                                               that takes longer */
+static HANDLE   s_checks_done;  /* unloadfault: the main thread has made
+                                   its checks */
+static char     s_dll_path[MAX_PATH];   /* the file of TESTSRV.DLL */
+static DWORD    s_n_dispatched; /* messages that pump_until() dispatched */
 
 /* What the message filter answers; set before the com thread starts. */
 static int   s_no_filter;
@@ -508,6 +547,134 @@ static DWORD where_runs(IDispatch *disp, const char *label)
     return (DWORD)pid;
 }
 
+/* ---- the unload of the in-process server --------------------------- */
+
+/*
+ * Writes a REG_SZ value of the InprocServer32 key of TESTSRV.DLL, or
+ * deletes the value when text is NULL.
+ */
+static void inproc_value(const char *name, const char *text)
+{
+    HKEY key;
+    LONG err;
+
+    err = RegOpenKeyExA(HKEY_CLASSES_ROOT, INPROC_KEY, 0, KEY_SET_VALUE, &key);
+    if (err != ERROR_SUCCESS) {
+        line("registry: cannot open the InprocServer32 key, error %ld", (long)err);
+        return;
+    }
+    if (text) {
+        err = RegSetValueExA(key, name, 0, REG_SZ, (const BYTE *)text,
+                             (DWORD)lstrlenA(text) + 1);
+        line("registry: %s = \"%s\", error %ld", name, text, (long)err);
+    } else {
+        err = RegDeleteValueA(key, name);
+        line("registry: %s deleted, error %ld", name, (long)err);
+    }
+    RegCloseKey(key);
+}
+
+/* "none" deletes the ThreadingModel value; another word is written. */
+static void set_model(const char *word)
+{
+    inproc_value("ThreadingModel", lstrcmpiA(word, "none") == 0 ? NULL : word);
+}
+
+/*
+ * Writes whether TESTSRV.DLL is loaded in this process and whether its
+ * file can be renamed; a file that was renamed gets its name back.
+ * Returns TRUE when the DLL is not loaded and the file was renamed. The
+ * first call has to find the DLL loaded: it reads the name of the file.
+ */
+static BOOL dll_state(const char *label)
+{
+    HMODULE mod = GetModuleHandleA(INPROC_DLL);
+    char other[MAX_PATH];
+    DWORD back = 0;
+    int n;
+
+    if (mod && !s_dll_path[0]) {
+        GetModuleFileNameA(mod, s_dll_path, sizeof(s_dll_path));
+    }
+    n = lstrlenA(s_dll_path);
+    if (n == 0) {
+        line("%s: module %08lX, the name of the file is not known", label,
+             (unsigned long)mod);
+        return FALSE;
+    }
+    lstrcpyA(other, s_dll_path);
+    other[n - 1] = '_';
+    if (!MoveFileA(s_dll_path, other)) {
+        line("%s: module %08lX, MoveFileA failed with error %lu", label,
+             (unsigned long)mod, (unsigned long)GetLastError());
+        return FALSE;
+    }
+    if (!MoveFileA(other, s_dll_path)) {
+        back = GetLastError();
+    }
+    line("%s: module %08lX, MoveFileA succeeded (the move back: error %lu)", label,
+         (unsigned long)mod, (unsigned long)back);
+    return mod == NULL;
+}
+
+/* CoFreeUnusedLibraries inside _try/_except, with the time it took. */
+static void free_unused(const char *label)
+{
+    DWORD t0 = GetTickCount();
+
+    s_exception = 0;
+    seh_regs();
+    _try {
+        CoFreeUnusedLibraries();
+    }
+    _except (EXCEPTION_EXECUTE_HANDLER) {
+        s_exception = GetExceptionCode();
+    }
+    if (s_exception) {
+        line("%s: CoFreeUnusedLibraries raised the exception 0x%08lX after %lu ms", label,
+             (unsigned long)s_exception, (unsigned long)(GetTickCount() - t0));
+    } else {
+        line("%s: CoFreeUnusedLibraries returned after %lu ms", label,
+             (unsigned long)(GetTickCount() - t0));
+    }
+}
+
+/*
+ * Waits until the tick count is start + offset and dispatches the
+ * messages of the thread meanwhile, as the com thread of the daemon does
+ * between two jobs.
+ */
+static void pump_until(DWORD start, DWORD offset)
+{
+    MSG msg;
+
+    for (;;) {
+        DWORD spent = GetTickCount() - start;
+
+        if (spent >= offset) {
+            return;
+        }
+        MsgWaitForMultipleObjects(0, NULL, FALSE, offset - spent, QS_ALLINPUT);
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+            s_n_dispatched++;
+            DispatchMessageA(&msg);
+        }
+    }
+}
+
+/*
+ * The filter of unload and unloadfault for an exception that no _except
+ * block takes.
+ */
+static LONG WINAPI on_unhandled(EXCEPTION_POINTERS *info)
+{
+    line("unhandled exception 0x%08lX at %08lX; ending the process",
+         (unsigned long)info->ExceptionRecord->ExceptionCode,
+         (unsigned long)info->ExceptionRecord->ExceptionAddress);
+    TerminateProcess(GetCurrentProcess(), 3);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 /* ---- the tests (com thread) ---------------------------------------- */
 
 static void test_basic(void)
@@ -801,6 +968,102 @@ static void test_typeinfo(void)
     release(disp, "typeinfo");
 }
 
+/* The seconds of the unload test, in milliseconds. */
+static DWORD unload_total(void)
+{
+    return word_num(2, 780) * 1000UL;
+}
+
+static void test_unload(void)
+{
+    static const DWORD first[4] = { 0, 1000, 5000, 30000 };
+    DWORD total = unload_total();
+    IDispatch *disp;
+    char label[48];
+    DWORD start;
+    DWORD at;
+    int call = 0;
+
+    set_model(s_word[1]);
+    disp = create(PROGID_INPROC, CLSCTX_INPROC_SERVER, "unload");
+    if (disp) {
+        counter(disp, "Counter");
+        where_runs(disp, "unload");
+        dll_state("with the object");
+        release(disp, "unload");
+        start = GetTickCount();
+        dll_state("after Release");
+        for (;;) {
+            at = call < 4 ? first[call] : 60000UL * (DWORD)(call - 3);
+            if (at > total) {
+                line("unload: the DLL is still loaded %lu ms after the Release",
+                     (unsigned long)(GetTickCount() - start));
+                break;
+            }
+            pump_until(start, at);
+            call++;
+            wsprintfA(label, "%lu ms, before call %d", (unsigned long)(GetTickCount() - start),
+                      call);
+            if (dll_state(label)) {
+                line("unload: unloaded before call %d", call);
+                break;
+            }
+            wsprintfA(label, "call %d", call);
+            free_unused(label);
+            wsprintfA(label, "after call %d", call);
+            if (dll_state(label)) {
+                line("unload: unloaded by call %d", call);
+                break;
+            }
+        }
+        line("unload: %lu messages dispatched between the calls",
+             (unsigned long)s_n_dispatched);
+    }
+    inproc_value("ThreadingModel", NULL);
+}
+
+static void test_unloadfault(void)
+{
+    IDispatch *disp;
+
+    inproc_value("UnloadFault", s_word[1]);
+    set_model(s_words > 2 ? s_word[2] : "none");
+    disp = create(PROGID_INPROC, CLSCTX_INPROC_SERVER, "unloadfault");
+    if (disp) {
+        counter(disp, "Counter");
+        where_runs(disp, "unloadfault");
+        dll_state("with the object");
+        release(disp, "unloadfault");
+        free_unused("first call");
+        dll_state("after the first call");
+    }
+    /* The DLL reads the value when an object is made: the new object
+       below switches the fault off in a DLL that is still loaded. */
+    inproc_value("UnloadFault", NULL);
+    if (disp) {
+        SetEvent(s_main_go);
+        if (WaitForSingleObject(s_checks_done, 30000) != WAIT_OBJECT_0) {
+            line("com: the main thread has not finished its checks after 30 s");
+        }
+        free_unused("second call");
+        dll_state("after the second call");
+        disp = create(PROGID_INPROC, CLSCTX_INPROC_SERVER, "new object");
+        if (disp) {
+            counter(disp, "Counter of the new object");
+            dll_state("with the new object");
+            release(disp, "new object");
+            free_unused("third call");
+            dll_state("after the third call");
+        }
+        disp = create(PROGID_LOCAL, CLSCTX_LOCAL_SERVER, "local object");
+        if (disp) {
+            counter(disp, "Counter of the local object");
+            release(disp, "local object");
+        }
+    }
+    inproc_value("ThreadingModel", NULL);
+}
+
 static unsigned __stdcall com_thread(void *arg)
 {
     IMessageFilter *old = NULL;
@@ -844,6 +1107,10 @@ static unsigned __stdcall com_thread(void *arg)
         test_kill();
     } else if (word_is(0, "typeinfo")) {
         test_typeinfo();
+    } else if (word_is(0, "unload")) {
+        test_unload();
+    } else if (word_is(0, "unloadfault")) {
+        test_unloadfault();
     } else {
         line("com: unknown test \"%s\"", s_word[0]);
     }
@@ -959,6 +1226,62 @@ static void main_kill(void)
     CloseHandle(server);
 }
 
+static unsigned __stdcall check_thread(void *arg)
+{
+    line("check: the new thread runs");
+    SetEvent((HANDLE)arg);
+    return 0;
+}
+
+/*
+ * unloadfault: what another thread of the process can still do after the
+ * com thread took an exception of the unload. A line is written before
+ * each call, so a call that never returns shows in the file.
+ */
+static void main_unloadfault(void)
+{
+    HMODULE mod;
+    HANDLE ran;
+    HANDLE thread;
+    unsigned tid = 0;
+    DWORD t0;
+    DWORD waited;
+
+    if (!wait_go()) {
+        return;
+    }
+    line("check: calling GetModuleHandleA");
+    mod = GetModuleHandleA("KERNEL32");
+    line("check: KERNEL32 is module %08lX, " INPROC_DLL " %08lX, " OTHER_DLL " %08lX",
+         (unsigned long)mod, (unsigned long)GetModuleHandleA(INPROC_DLL),
+         (unsigned long)GetModuleHandleA(OTHER_DLL));
+    line("check: calling LoadLibraryA(\"" OTHER_DLL "\")");
+    t0 = GetTickCount();
+    mod = LoadLibraryA(OTHER_DLL);
+    line("check: LoadLibraryA returned %08lX after %lu ms, error %lu", (unsigned long)mod,
+         (unsigned long)(GetTickCount() - t0), (unsigned long)(mod ? 0 : GetLastError()));
+    if (mod) {
+        line("check: calling FreeLibrary");
+        line("check: FreeLibrary returned %d", (int)FreeLibrary(mod));
+    }
+    ran = CreateEventA(NULL, TRUE, FALSE, NULL);
+    line("check: starting a thread");
+    t0 = GetTickCount();
+    thread = (HANDLE)_beginthreadex(NULL, 0, check_thread, ran, 0, &tid);
+    line("check: _beginthreadex returned %08lX, thread %08lX", (unsigned long)thread,
+         (unsigned long)tid);
+    if (thread) {
+        waited = WaitForSingleObject(ran, 10000);
+        line("check: the wait for the signal of the thread returned %lu after %lu ms",
+             (unsigned long)waited, (unsigned long)(GetTickCount() - t0));
+        waited = WaitForSingleObject(thread, 10000);
+        line("check: the wait for the end of the thread returned %lu after %lu ms",
+             (unsigned long)waited, (unsigned long)(GetTickCount() - t0));
+        CloseHandle(thread);
+    }
+    SetEvent(s_checks_done);
+}
+
 /* Sets what the message filter answers from the words of the test. */
 static void configure(void)
 {
@@ -975,6 +1298,11 @@ static void configure(void)
         } else if (word_is(3, "retry")) {
             s_retry_bound = word_num(4, 2000);
         }
+    } else if (word_is(0, "unload")) {
+        s_main_wait = unload_total() + 120000UL;
+        SetUnhandledExceptionFilter(on_unhandled);
+    } else if (word_is(0, "unloadfault")) {
+        SetUnhandledExceptionFilter(on_unhandled);
     }
 }
 
@@ -1027,8 +1355,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     s_com_ready = CreateEventA(NULL, TRUE, FALSE, NULL);
     s_com_done = CreateEventA(NULL, TRUE, FALSE, NULL);
     s_main_go = CreateEventA(NULL, TRUE, FALSE, NULL);
+    s_checks_done = CreateEventA(NULL, TRUE, FALSE, NULL);
     thread = (HANDLE)_beginthreadex(NULL, 0, com_thread, NULL, 0, &s_com_tid);
-    if (!s_com_ready || !s_com_done || !s_main_go || !thread) {
+    if (!s_com_ready || !s_com_done || !s_main_go || !s_checks_done || !thread) {
         line("main: cannot create the events or the thread, error %lu",
              (unsigned long)GetLastError());
         CloseHandle(s_out);
@@ -1045,11 +1374,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         main_die();
     } else if (word_is(0, "kill")) {
         main_kill();
+    } else if (word_is(0, "unloadfault")) {
+        main_unloadfault();
     }
 
-    if (WaitForSingleObject(s_com_done, MAIN_WAIT_MS) != WAIT_OBJECT_0) {
+    if (WaitForSingleObject(s_com_done, s_main_wait) != WAIT_OBJECT_0) {
         line("main: the com thread has not ended after %lu ms; ending the process",
-             MAIN_WAIT_MS);
+             (unsigned long)s_main_wait);
         CloseHandle(s_out);
         ExitProcess(0);
     }

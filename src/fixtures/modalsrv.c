@@ -493,6 +493,7 @@ static HRESULT build_typelib(const char *path)
         fd.cParamsOpt = (SHORT)f->nopt;
         fd.lprgelemdescParam = f->nparams ? params : NULL;
         fd.elemdescFunc.tdesc.vt = f->ret;
+        fd.wFuncFlags = f->funcflags;
         hr = info->lpVtbl->AddFuncDesc(info, k, &fd);
         if (SUCCEEDED(hr)) {
             /* The names of the parameters only for plain functions: Wine

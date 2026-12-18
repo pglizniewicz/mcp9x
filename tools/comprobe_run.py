@@ -34,6 +34,14 @@ Steps, run in the order given:
     m9        type information; which stock classes have a type library
     m10       apichk for the OLE32 and OLEAUT32 functions of Phase 3
     m11       the server process is ended during a call
+    m12       when OLE unloads the in-process server, for each
+              ThreadingModel; up to 13 minutes of the guest for each
+    m13       the in-process server raises an exception when OLE unloads
+              it
+    allowed   apichk for tools/allowed-imports.txt. The APICHK.OUT of a
+              Windows 95 retail guest replaces tools/apichk-win95rtm.txt.
+              Give the run a label of its own, because m10 writes a file
+              of the same name.
     cleanup   unregister the servers
 
 The measurement itself is in src/fixtures/comprobe.c. The daemon serves
@@ -58,6 +66,8 @@ from mcp9x_bridge.errors import BridgeError, GuestError
 ROOT = Path(__file__).resolve().parent.parent
 CODEC = "cp1252"
 WM_COMMAND = 0x0111
+# The InprocServer32 key of the class of TESTSRV.DLL, under HKEY_CLASSES_ROOT.
+INPROC_KEY = "CLSID\\{C62DC525-ECFC-4EBB-86B5-8D6F8E9D09FD}\\InprocServer32"
 RUNSERVICES = "Software\\Microsoft\\Windows\\CurrentVersion\\RunServices"
 
 # Functions that the com thread of the daemon is planned to import, and
@@ -593,15 +603,19 @@ async def step_m8(run: Run) -> None:
     await run.no_server_left("crash local")
 
 
-async def reg_default(run: Run, path: str) -> str | None:
+async def reg_value(run: Run, path: str, name: str) -> str | None:
     try:
         answer = await run.client.request(
             proto.REG_GET,
-            regmsg.pack_reg_value_ref(regmsg.root_value("HKCR"), path, "", CODEC),
+            regmsg.pack_reg_value_ref(regmsg.root_value("HKCR"), path, name, CODEC),
         )
     except GuestError:
         return None
     return str(regmsg.decode_value(*regmsg.parse_reg_get(answer), CODEC))
+
+
+async def reg_default(run: Run, path: str) -> str | None:
+    return await reg_value(run, path, "")
 
 
 async def step_m9(run: Run) -> None:
@@ -648,6 +662,54 @@ async def step_m11(run: Run) -> None:
         await run.click_ok(box)
 
 
+async def registration_again(run: Run) -> None:
+    """Registers the servers again, without the values that COMPROBE wrote."""
+    await run.kill("COMPROBE.EXE")
+    for switch in ("/unregserver", "/regserver"):
+        result = await run.exec(f"{run.path('MODALSRV.EXE')} {switch}", 30000)
+        say(f"  MODALSRV.EXE {switch}: exit code {result['exit_code']}")
+    for name in ("", "ThreadingModel", "UnloadFault"):
+        value = await reg_value(run, INPROC_KEY, name)
+        say(f"  InprocServer32, value {name or '(default)'!r}: {value!r}")
+
+
+async def step_m12(run: Run) -> None:
+    try:
+        for model in ("none", "Apartment", "Both", "Free"):
+            await run.probe(f"M12{model[0].upper()}.TXT", f"unload {model}", 1800)
+    finally:
+        await registration_again(run)
+
+
+async def step_m13(run: Run) -> None:
+    try:
+        for kind in ("1", "2"):
+            before = {node["hwnd"] for node in await run.windows()}
+            await run.probe(f"M13K{kind}.TXT", f"unloadfault {kind}", 150)
+            for node in await run.windows():
+                if node["hwnd"] not in before:
+                    say(
+                        f"  window left after the run: {node['hwnd']:#x} class "
+                        f"{node['class']!r} text {node['text']!r} pid {node['pid']}"
+                    )
+    finally:
+        await registration_again(run)
+
+
+async def step_allowed(run: Run) -> None:
+    say("=== apichk for the import allow-list of the daemon")
+    data = (ROOT / "build" / "apichk.exe").read_bytes()
+    await write_file(run.client, run.path("APICHK.EXE"), data)
+    allowed = (ROOT / "tools" / "allowed-imports.txt").read_bytes()
+    await write_file(
+        run.client, run.path("ALLOWED.TXT"),
+        allowed.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"),
+    )
+    await run.delete("APICHK.OUT")
+    await run.exec(run.path("APICHK.EXE"), 60000)
+    await run.fetch("APICHK.OUT")
+
+
 STEPS = {
     "setup": step_setup,
     "modalcli": step_modalcli,
@@ -665,7 +727,10 @@ STEPS = {
     "m8": step_m8,
     "m9": step_m9,
     "m10": step_m10,
+    "allowed": step_allowed,
     "m11": step_m11,
+    "m12": step_m12,
+    "m13": step_m13,
     "cleanup": step_cleanup,
 }
 

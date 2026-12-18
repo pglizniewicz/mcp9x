@@ -56,6 +56,18 @@
  *                    the server ends with the last object. DLL: nothing.
  *   ProcessId, ThreadId  read-only VT_I4: GetCurrentProcessId() and
  *                    GetCurrentThreadId() of the code that runs the call.
+ *   Exotic(kind)     returns a VARIANT of a type that the other members do
+ *                    not return, by kind: 1 VT_UI2 65535, 2 VT_UI4
+ *                    4000000000, 3 VT_I1 -5, 4 VT_UNKNOWN with a new test
+ *                    object, 5 VT_UNKNOWN with a new object that has
+ *                    IUnknown only, 6 VT_UNKNOWN NULL, 7 VT_DISPATCH NULL,
+ *                    8 VT_BYREF | VT_I4 that points to a static LONG with
+ *                    the value 1234, 9 the type 29 (VT_USERDEFINED) with
+ *                    the other bytes zero. Any other kind gives E_INVALIDARG.
+ *   Hidden()         returns the VT_I4 7. The type library gives the
+ *                    function the flag FUNCFLAG_FRESTRICTED; GetIDsOfNames
+ *                    and Invoke of the object treat it like any other
+ *                    member.
  *
  * OLE delivers every call of a local server to the thread that called
  * CoInitialize, so the counters need no interlocked access. The code
@@ -133,7 +145,11 @@ const TestFunc g_testobj_funcs[] = {
     { "ProcessId", DISPID_PROCESSID, INVOKE_PROPERTYGET, VT_I4, 0, 0,
       NOP, NONAMES },
     { "ThreadId", DISPID_THREADID, INVOKE_PROPERTYGET, VT_I4, 0, 0,
-      NOP, NONAMES }
+      NOP, NONAMES },
+    { "Exotic", DISPID_EXOTIC, INVOKE_FUNC, VT_VARIANT, 1, 0,
+      { VT_I4, VT_EMPTY, VT_EMPTY }, { "kind", NULL, NULL }, 0 },
+    { "Hidden", DISPID_HIDDEN, INVOKE_FUNC, VT_I4, 0, 0, NOP, NONAMES,
+      FUNCFLAG_FRESTRICTED }
 };
 const UINT g_testobj_nfuncs = sizeof(g_testobj_funcs) /
                               sizeof(g_testobj_funcs[0]);
@@ -146,6 +162,9 @@ const UINT g_testobj_nvars = sizeof(g_testobj_vars) /
                              sizeof(g_testobj_vars[0]);
 
 LONG g_testobj_count;
+
+/* The value that Exotic(8) points to. */
+static LONG s_exotic_long = 1234;
 
 /* The text and the code that pfnDeferredFillIn gives to its caller. */
 static LONG    s_defer_code;
@@ -518,6 +537,126 @@ static HRESULT make_objects(long n, VARIANT *result)
     return S_OK;
 }
 
+/* The object of Exotic(5): it has IUnknown only. */
+typedef struct PlainObj {
+    IUnknown unk;       /* first member, as in TestObj */
+    LONG     refs;
+} PlainObj;
+
+static HRESULT STDMETHODCALLTYPE plain_QueryInterface(IUnknown *This,
+                                                      REFIID riid, void **out)
+{
+    if (!out) {
+        return E_POINTER;
+    }
+    if (IsEqualIID(riid, &IID_IUnknown)) {
+        *out = This;
+        This->lpVtbl->AddRef(This);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE plain_AddRef(IUnknown *This)
+{
+    PlainObj *obj = (PlainObj *)This;
+
+    return (ULONG)++obj->refs;
+}
+
+static ULONG STDMETHODCALLTYPE plain_Release(IUnknown *This)
+{
+    PlainObj *obj = (PlainObj *)This;
+    LONG refs = --obj->refs;
+
+    if (refs == 0) {
+        HeapFree(GetProcessHeap(), 0, obj);
+        g_testobj_count--;
+#ifndef TESTOBJ_DLL
+        testobj_released();
+#endif
+    }
+    return (ULONG)refs;
+}
+
+static IUnknownVtbl s_plain_vtbl = {
+    plain_QueryInterface,
+    plain_AddRef,
+    plain_Release
+};
+
+/* Returns a new object with one reference and IUnknown only, or NULL. */
+static IUnknown *plain_create(void)
+{
+    PlainObj *obj;
+
+    obj = (PlainObj *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                                sizeof(*obj));
+    if (!obj) {
+        return NULL;
+    }
+    obj->unk.lpVtbl = &s_plain_vtbl;
+    obj->refs = 1;
+    g_testobj_count++;
+    return &obj->unk;
+}
+
+/* Exotic(kind): see the comment at the top of the file. */
+static HRESULT make_exotic(long kind, VARIANT *result)
+{
+    IUnknown *unk;
+
+    switch (kind) {
+    case 1:
+        V_VT(result) = VT_UI2;
+        V_UI2(result) = 65535;
+        return S_OK;
+    case 2:
+        V_VT(result) = VT_UI4;
+        V_UI4(result) = 4000000000UL;
+        return S_OK;
+    case 3:
+        V_VT(result) = VT_I1;
+        V_I1(result) = -5;
+        return S_OK;
+    case 4:
+        unk = (IUnknown *)testobj_create();
+        if (!unk) {
+            return E_OUTOFMEMORY;
+        }
+        V_UNKNOWN(result) = unk;
+        V_VT(result) = VT_UNKNOWN;
+        return S_OK;
+    case 5:
+        unk = plain_create();
+        if (!unk) {
+            return E_OUTOFMEMORY;
+        }
+        V_UNKNOWN(result) = unk;
+        V_VT(result) = VT_UNKNOWN;
+        return S_OK;
+    case 6:
+        V_UNKNOWN(result) = NULL;
+        V_VT(result) = VT_UNKNOWN;
+        return S_OK;
+    case 7:
+        V_DISPATCH(result) = NULL;
+        V_VT(result) = VT_DISPATCH;
+        return S_OK;
+    case 8:
+        V_I4REF(result) = &s_exotic_long;
+        V_VT(result) = VT_BYREF | VT_I4;
+        return S_OK;
+    case 9:
+        memset(result, 0, sizeof(*result));
+        V_VT(result) = 29;      /* VT_USERDEFINED */
+        return S_OK;
+    default:
+        return E_INVALIDARG;
+    }
+}
+
 /* ---- type information ---------------------------------------------- */
 
 /*
@@ -689,10 +828,12 @@ static HRESULT invoke_method(TestObj *obj, DISPID id, WORD flags,
     case DISPID_SHOWMODAL:
     case DISPID_SLEEP:
     case DISPID_MAKEOBJECTS:
+    case DISPID_EXOTIC:
         lo = hi = 1;
         break;
     case DISPID_COUNTER:
     case DISPID_CHILD:
+    case DISPID_HIDDEN:
     case DISPID_CRASH:
     case DISPID_QUIT:
         lo = hi = 0;
@@ -804,6 +945,21 @@ static HRESULT invoke_method(TestObj *obj, DISPID id, WORD flags,
         testobj_reject((DWORD)a, b);
         return S_OK;
 #endif
+    case DISPID_EXOTIC:
+        hr = arg_long(params, 0, &a, arg_err);
+        if (FAILED(hr)) {
+            return hr;
+        }
+        if (!result) {
+            return S_OK;
+        }
+        return make_exotic(a, result);
+    case DISPID_HIDDEN:
+        if (result) {
+            V_VT(result) = VT_I4;
+            V_I4(result) = 7;
+        }
+        return S_OK;
     case DISPID_CRASH:
         {
             volatile int *volatile null_ptr = NULL;

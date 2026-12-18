@@ -35,10 +35,13 @@
  *   Windows 95 and 98 SE call the function in the server and return the
  *   filled EXCEPINFO;
  *   Child, Opt (three argument shapes), MakeArray (one and two
- *   dimensions), MakeObjects, ProcessId (differs from the process of this
+ *   dimensions), MakeObjects, Hidden (restricted function, returns 7),
+ *   Exotic (results of types that the other members do not return: kinds
+ *   1 to 7 on the local server, 1 to 9 in-process, and kind 10, which
+ *   must fail with E_INVALIDARG), ProcessId (differs from the process of this
  *   program), ThreadId, the type information (GetTypeInfoCount,
  *   GetTypeInfo and the line "TypeInfo: F functions, V variables" with
- *   the names);
+ *   the names and the flags of the functions);
  *   Reject(300), then Counter at once (its HRESULT is only written; it is
  *   no failure whatever it is), then a local sleep of 500 ms, then Counter
  *   again, which must work;
@@ -940,6 +943,205 @@ static void step_make_objects(IDispatch *disp)
     VariantClear(&result);
 }
 
+/* Hidden(): a restricted function that returns the VT_I4 7. */
+static void step_hidden(IDispatch *disp)
+{
+    long n;
+
+    if (get_long(disp, L"Hidden", DISPATCH_METHOD, NULL, 0, "Hidden", &n)) {
+        if (n == 7) {
+            line("Hidden: 7");
+        } else {
+            line("Hidden: returned %ld, expected 7", n);
+            s_failed = 1;
+        }
+    }
+}
+
+/* Calls Exotic(kind). The caller clears *result. */
+static HRESULT call_exotic(IDispatch *disp, long kind, VARIANT *result)
+{
+    VARIANT arg;
+
+    set_i4(&arg, kind);
+    return call(disp, L"Exotic", DISPATCH_METHOD, &arg, result);
+}
+
+/*
+ * Writes the number of an Exotic result of the kinds 1 to 3 as text,
+ * signed or unsigned according to its type. A result of a type other
+ * than the integer types of the switch is converted to a string.
+ */
+static void exotic_number(const VARIANT *v, char *text, int size)
+{
+    VARIANT str;
+
+    switch (V_VT(v)) {
+    case VT_UI1:
+        wsprintfA(text, "%lu", (unsigned long)V_UI1(v));
+        return;
+    case VT_UI2:
+        wsprintfA(text, "%lu", (unsigned long)V_UI2(v));
+        return;
+    case VT_UI4:
+        wsprintfA(text, "%lu", (unsigned long)V_UI4(v));
+        return;
+    case VT_I1:
+        wsprintfA(text, "%ld", (long)(signed char)V_I1(v));
+        return;
+    case VT_I2:
+        wsprintfA(text, "%ld", (long)V_I2(v));
+        return;
+    case VT_I4:
+        wsprintfA(text, "%ld", (long)V_I4(v));
+        return;
+    default:
+        break;
+    }
+    VariantInit(&str);
+    if (SUCCEEDED(VariantChangeType(&str, (VARIANT *)v, 0, VT_BSTR))) {
+        bstr_text(V_BSTR(&str), text, size);
+    } else {
+        lstrcpyA(text, "?");
+    }
+    VariantClear(&str);
+}
+
+/*
+ * Checks the result of Exotic(kind) of the kinds 4 to 7 (the same on both
+ * servers) and writes the line: a new test object (4), a new object that
+ * has IUnknown only (5), a NULL VT_UNKNOWN (6) and a NULL VT_DISPATCH (7).
+ * A difference is a failure.
+ */
+static void check_exotic_pointer(long kind, const VARIANT *result)
+{
+    char step[16];
+    VARTYPE want = (kind == 7) ? VT_DISPATCH : VT_UNKNOWN;
+    IUnknown *unk;
+    IUnknown *got = NULL;
+    HRESULT hr;
+
+    wsprintfA(step, "Exotic %ld", kind);
+    if (V_VT(result) != want) {
+        line("%s: vt %u, expected %u", step, (UINT)V_VT(result), (UINT)want);
+        s_failed = 1;
+        return;
+    }
+    unk = V_UNKNOWN(result);
+    if (kind >= 6) {
+        if (unk) {
+            wrong(step, "the pointer is not NULL");
+        } else {
+            line("%s: vt %u, NULL", step, (UINT)V_VT(result));
+        }
+        return;
+    }
+    if (!unk) {
+        wrong(step, "the pointer is NULL");
+        return;
+    }
+    hr = unk->lpVtbl->QueryInterface(unk, &IID_IDispatch, (void **)&got);
+    if (kind == 4 && (FAILED(hr) || !got)) {
+        line("%s: vt 13, QueryInterface(IDispatch) failed 0x%08lX", step,
+             (unsigned long)hr);
+        s_failed = 1;
+    } else if (kind == 5 && hr != E_NOINTERFACE) {
+        line("%s: vt 13, QueryInterface(IDispatch) returned 0x%08lX, "
+             "expected E_NOINTERFACE", step, (unsigned long)hr);
+        s_failed = 1;
+    } else {
+        line("%s: vt 13, %s", step, kind == 4 ? "IDispatch" : "no IDispatch");
+    }
+    if (got) {
+        got->lpVtbl->Release(got);
+    }
+}
+
+/*
+ * Exotic(kind): results of types that the other members do not return.
+ * In-process the kinds 1 to 9 are compared exactly. On the local server
+ * OLE marshals the result, and what it does with the types of the kinds 1
+ * to 3 differs between the systems, so these are only written; the kinds
+ * 4 to 7 must be as in-process. Kind 10 must fail with E_INVALIDARG on
+ * both servers.
+ */
+static void step_exotic(IDispatch *disp, BOOL local)
+{
+    static const VARTYPE vts[4] = { VT_EMPTY, VT_UI2, VT_UI4, VT_I1 };
+    VARIANT result;
+    HRESULT hr;
+    long kind;
+    long last = local ? 7 : 9;
+    char step[16];
+    char text[64];
+
+    for (kind = 1; kind <= last; kind++) {
+        wsprintfA(step, "Exotic %ld", kind);
+        hr = call_exotic(disp, kind, &result);
+        if (FAILED(hr)) {
+            if (local && kind <= 3) {
+                line("%s: HRESULT 0x%08lX", step, (unsigned long)hr);
+            } else {
+                failed(step, hr);
+            }
+            VariantClear(&result);
+            continue;
+        }
+        if (kind <= 3) {
+            exotic_number(&result, text, sizeof(text));
+            line("%s: vt %u, %s", step, (UINT)V_VT(&result), text);
+            if (!local &&
+                (V_VT(&result) != vts[kind] ||
+                 lstrcmpA(text, kind == 1 ? "65535" :
+                                kind == 2 ? "4000000000" : "-5") != 0)) {
+                line("%s: expected vt %u", step, (UINT)vts[kind]);
+                s_failed = 1;
+            }
+        } else if (kind <= 7) {
+            check_exotic_pointer(kind, &result);
+        } else if (kind == 8) {
+            if (V_VT(&result) != (VT_BYREF | VT_I4) || !V_I4REF(&result)) {
+                line("%s: vt %u, expected 16387 with a pointer", step,
+                     (UINT)V_VT(&result));
+                s_failed = 1;
+            } else if (*V_I4REF(&result) != 1234) {
+                line("%s: vt 16387, %ld, expected 1234", step,
+                     *V_I4REF(&result));
+                s_failed = 1;
+            } else {
+                line("%s: vt 16387, 1234", step);
+            }
+        } else {
+            if (V_VT(&result) != 29) {
+                line("%s: vt %u, expected 29", step, (UINT)V_VT(&result));
+                s_failed = 1;
+            } else {
+                line("%s: vt 29", step);
+            }
+        }
+        if (kind >= 8) {
+            /* The type 29 is not a type that VariantClear accepts and the
+               pointer of kind 8 points to a static variable: the result
+               is dropped by hand. */
+            V_VT(&result) = VT_EMPTY;
+        } else {
+            VariantClear(&result);
+        }
+    }
+
+    hr = call_exotic(disp, 10, &result);
+    if (hr == E_INVALIDARG) {
+        line("Exotic 10: E_INVALIDARG");
+    } else if (FAILED(hr)) {
+        line("Exotic 10: failed 0x%08lX, expected 0x80070057",
+             (unsigned long)hr);
+        s_failed = 1;
+    } else {
+        wrong("Exotic 10", "the call succeeded, expected E_INVALIDARG");
+    }
+    VariantClear(&result);
+}
+
 /* ProcessId and ThreadId of the code that runs the calls. */
 static void step_ids(IDispatch *disp, BOOL local)
 {
@@ -978,17 +1180,21 @@ static void append_name(char *list, int size, const char *text)
 }
 
 /* The functions and the variables that the type library describes. */
-#define EXPECT_FUNCS    17
+#define EXPECT_FUNCS    19
 #define EXPECT_VARS     2
 #define EXPECT_FUNC_NAMES \
     "Echo ShowModal Sleep Counter Value Value Value Raise Child Opt " \
-    "MakeArray MakeObjects Reject Crash Quit ProcessId ThreadId "
+    "MakeArray MakeObjects Reject Crash Quit ProcessId ThreadId Exotic " \
+    "Hidden "
+/* The FUNCFLAG_ value of each function, in the same order. */
+#define EXPECT_FUNC_FLAGS \
+    "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 "
 #define EXPECT_VAR_NAMES "Tag LastPut "
 
 /*
  * The type information: GetTypeInfoCount must be 1, GetTypeInfo(0) gives
  * the dispinterface; the line "TypeInfo: F functions, V variables" and
- * the lines with the names follow.
+ * the lines with the names and with the flags of the functions follow.
  */
 static void step_typeinfo(IDispatch *disp)
 {
@@ -999,6 +1205,7 @@ static void step_typeinfo(IDispatch *disp)
     BSTR name;
     char text[64];
     char list[600];
+    char flags[100];
     UINT count = 99;
     UINT got;
     UINT i;
@@ -1035,6 +1242,7 @@ static void step_typeinfo(IDispatch *disp)
     }
 
     list[0] = '\0';
+    flags[0] = '\0';
     for (i = 0; i < attr->cFuncs; i++) {
         hr = info->lpVtbl->GetFuncDesc(info, i, &fd);
         if (FAILED(hr)) {
@@ -1051,12 +1259,19 @@ static void step_typeinfo(IDispatch *disp)
                                                       sizeof(text)));
         }
         SysFreeString(name);
+        wsprintfA(text, "%u", (UINT)fd->wFuncFlags);
+        append_name(flags, sizeof(flags), text);
         info->lpVtbl->ReleaseFuncDesc(info, fd);
     }
     line("TypeInfo functions: %s", list);
     if (lstrcmpA(list, EXPECT_FUNC_NAMES) != 0) {
         wrong("TypeInfo functions",
               "not the names of the members in their spelling");
+    }
+    line("TypeInfo function flags: %s", flags);
+    if (lstrcmpA(flags, EXPECT_FUNC_FLAGS) != 0) {
+        wrong("TypeInfo function flags",
+              "not 1 (FUNCFLAG_FRESTRICTED) for Hidden and 0 for the others");
     }
     list[0] = '\0';
     for (i = 0; i < attr->cVars; i++) {
@@ -1164,6 +1379,8 @@ static void run_steps(IDispatch *disp, BOOL local, BOOL nomodal)
     step_opt(disp);
     step_make_array(disp);
     step_make_objects(disp);
+    step_exotic(disp, local);
+    step_hidden(disp);
     step_ids(disp, local);
     step_typeinfo(disp);
     if (local) {

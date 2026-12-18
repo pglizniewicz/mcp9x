@@ -1102,6 +1102,8 @@ same object (`IDispatch` only):
 | `Crash()` | writes through a null pointer |
 | `Quit()` | local server: ends the registration of `/active` |
 | `ProcessId`, `ThreadId` | where the code of the object runs |
+| `Exotic(kind)` | returns a value by `kind`: 1 `VT_UI2` 65535, 2 `VT_UI4` 4000000000, 3 `VT_I1` -5, 4 `VT_UNKNOWN` with a new test object, 5 `VT_UNKNOWN` with an object that has `IUnknown` only, 6 `VT_UNKNOWN` with a null pointer, 7 `VT_DISPATCH` with a null pointer, 8 `VT_BYREF \| VT_I4`, 9 the type number 29 (`VT_USERDEFINED`); another kind gives `E_INVALIDARG` |
+| `Hidden()` | returns 7; its function description has `FUNCFLAG_FRESTRICTED` |
 
 `MODALSRV.EXE /regserver` registers both classes (that of `TESTSRV.DLL`
 when the DLL lies next to it). It also writes the
@@ -1111,6 +1113,13 @@ the other members as functions) and registers it; the objects answer
 `GetTypeInfo` with `LoadRegTypeLib`. `/unregserver` removes the keys and
 the file. `MODALSRV.EXE /active` creates one object and registers it as
 the active object of its class (`RegisterActiveObject`) until `Quit`.
+
+`TESTSRV.DLL` can raise an access violation while OLE unloads it. It
+reads the value `UnloadFault` of its `InprocServer32` key each time OLE
+asks it for the class object. With `1` it writes through a null pointer
+in `DllCanUnloadNow`, at the moment at which it would return `S_OK`;
+with `2` it does so in `DllMain` for `DLL_PROCESS_DETACH`. `/regserver`
+does not write the value.
 
 Two findings from building them:
 
@@ -1141,15 +1150,25 @@ deferred `Raise` across processes returned a filled `EXCEPINFO` with
 `pfnDeferredFillIn` not set (OLE called the function in the server), and
 a call during `Reject(300)` returned `RPC_E_CALL_REJECTED` (0x80010001).
 
+`Exotic`, `Hidden` and `UnloadFault` were added to the fixtures after
+these runs. `MODALCLI` with the two members ran on Windows 95 retail and
+Windows 98 SE (labels `win95rtm-unload` and `win98se-unload`): every
+step succeeded, and the type information has 19 functions, of which
+only `Hidden` has a flag. In-process, each kind of `Exotic` returned its
+value on both systems. Across processes the kinds 1 to 3 failed with
+`DISP_E_BADVARTYPE` (0x80020008) on Windows 95 retail and returned their
+values on Windows 98 SE; the kinds 4 to 7 gave the same results as
+in-process. `MODALCLI` calls the kinds 8 and 9 in-process only.
+
 Under Wine 11.23 (`make fixsmoke`, `tools/wine-fixtures.sh`) the run
 passes with two switches of `MODALCLI`: `/nomodal` (no `ShowModal`) and
 `/nodeferred`. Without `/nodeferred` the deferred `Raise` on the local
 server fails: Wine hands the client an `EXCEPINFO` whose
 `pfnDeferredFillIn` is the address that the function has in the server
 process. Wine also does not consult the message filter of the server
-(the call during `Reject` succeeds), and `GetTypeAttr` reports 24
-functions where Windows reports 17, and `GetFuncDesc(17)` fails there
-(`MODALCLI` stops at the first failure).
+(the call during `Reject` succeeds), and `GetTypeAttr` reports 7
+functions more than Windows does (26 with the 19 of the fixture), and
+`GetFuncDesc(19)` fails there (`MODALCLI` stops at the first failure).
 
 ### The probe and its procedure
 
@@ -1187,6 +1206,15 @@ for the daemon. No bridge and no test run may use the guest meanwhile.
 The step `m6watch` is not in that command. It does what `m6long` does
 for up to 30 minutes and gives the time by the tick count of the guest
 (`SYS_HEALTH`) next to that of the host.
+
+The steps `m12` and `m13` are not in that command either; they ran on
+Windows 95 retail and Windows 98 SE after the other measurements
+(labels `win95rtm-unload` and `win98se-unload`). Their tests `unload`
+and `unloadfault` write the values `ThreadingModel` and `UnloadFault`
+of `TESTSRV.DLL` themselves and delete them at the end. Each of the two
+steps then runs `MODALSRV.EXE /unregserver` and `/regserver` and prints
+the two values, which must be absent. `m12` takes up to 13 minutes of
+the guest for each of its four runs.
 
 On Windows 95 retail and Windows 98 SE the steps were run one or a few
 at a time while the probe and the tool were written; `m5b`, `m6long` and
@@ -1341,6 +1369,48 @@ English Windows 95 OSR2, where it is not registered. `Word.Basic`,
 registered nowhere. The two guests of Windows 95 OSR2 agree in the
 table, and so do the two of Windows 98 SE.
 
+#### The unload of an in-process server (M12, M13)
+
+Measured after the rows of the table, on Windows 95 retail and Windows
+98 SE only, with the tests `unload` and `unloadfault` of the probe
+(steps `m12` and `m13`). On both systems `MoveFileA` failed with error 5
+for the file of `TESTSRV.DLL` while the DLL was loaded. For each moment
+named below the probe wrote whether `GetModuleHandleA` found the DLL and
+whether `MoveFileA` renamed its file; the two agreed in every line.
+
+M12: the probe wrote a `ThreadingModel`, created the object, released
+it, and called `CoFreeUnusedLibraries` 0, 1, 5 and 30 s after the
+release and then once a minute. Between the calls its thread waited for
+messages and dispatched them; none arrived in any run.
+
+| System | `ThreadingModel` | The object ran on | The DLL was unloaded |
+| :--- | :--- | :--- | :--- |
+| Windows 95 retail | none, `Apartment`, `Both`, `Free` | the thread that created it | by the first call |
+| Windows 98 SE | none, `Apartment` | the thread that created it | by the first call |
+| Windows 98 SE | `Both` | the thread that created it | by the call 660 s after the release; the 14 calls up to 600 s after it left the DLL loaded |
+| Windows 98 SE | `Free` | another thread of the process | as with `Both` |
+
+In the two delayed runs the DLL was still loaded right before the call
+after which it was unloaded.
+
+M13: the probe wrote `UnloadFault`, created and released the object and
+called `CoFreeUnusedLibraries` inside `_try`/`_except`. It then deleted
+the value, and the main thread called `GetModuleHandleA`, loaded and
+freed `LZ32.DLL` and started a thread. The thread that had made the
+first call then made a second call, created and released one more
+object (the DLL reads the value then, so the fault was off from there),
+made a third call, and created an object of the local server.
+
+| Fault in | System | Result |
+| :--- | :--- | :--- |
+| `DllCanUnloadNow` | both | the first call raised 0xC0000005, which the `_except` block took; the DLL stayed loaded. The main thread loaded and freed `LZ32.DLL` and its thread ran. The later object of the DLL and the object of the local server worked |
+| `DllCanUnloadNow` | Windows 95 retail | the second call raised the exception again; the third call, with the fault off, unloaded the DLL |
+| `DllCanUnloadNow` | Windows 98 SE | the second call returned without an exception. The fault was still on, and a call of `DllCanUnloadNow` would have raised it. The third call, with the fault off, left the DLL loaded as well |
+| `DllMain`, `DLL_PROCESS_DETACH` | both | the exception did not reach the `_except` block around the call. The filter that the probe had set with `SetUnhandledExceptionFilter` was called on the calling thread, with 0xC0000005 at an address inside `TESTSRV.DLL`, and the probe ended its process there |
+
+Under Wine 11.23 the first call returned without an exception for the
+fault in `DllMain`, and the DLL was unloaded.
+
 #### Not measured
 
 * A guest that waits at a logon box. Windows 95 retail and Windows 98 SE
@@ -1365,6 +1435,18 @@ table, and so do the two of Windows 98 SE.
   call that never returns.
 * What the type information of a stock class says; M9 read the registry
   only.
+* M12 and M13 on the other five systems, and on a Windows 95 with
+  DCOM95.
+* M12: whether the 10 minutes count from the release or from the first
+  call; the first call came within 20 ms of the release. A server with
+  objects in more than one apartment.
+* M13: which code passes the exception of `DllMain` to the filter.
+  `TESTSRV.DLL` is built with Open Watcom, whose run-time library calls
+  `DllMain`; a DLL of another compiler was not tried. What a process can
+  do after its filter has returned was not tried either: the probe ends
+  the process in the filter, as the daemon does.
+* An exception in `DllGetClassObject` or in the class factory, which OLE
+  calls inside `CoCreateInstance`.
 
 ## Phase 3 checks (2026-12-16)
 

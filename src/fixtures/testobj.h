@@ -28,6 +28,8 @@
 #define DISPID_QUIT         15
 #define DISPID_PROCESSID    16
 #define DISPID_THREADID     17
+#define DISPID_EXOTIC       18
+#define DISPID_HIDDEN       19
 
 #define TESTOBJ_MAXPARAMS   3
 
@@ -41,6 +43,7 @@ typedef struct TestFunc {
     UINT        nopt;       /* the last nopt parameters are optional */
     VARTYPE     ptype[TESTOBJ_MAXPARAMS];
     const char *pname[TESTOBJ_MAXPARAMS];
+    WORD        funcflags;  /* FUNCFLAG_... */
 } TestFunc;
 
 /* A member that the type library describes as a variable. */
