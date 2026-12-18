@@ -812,10 +812,14 @@ workers:
   request finds no object of the session before. On Windows 95 retail
   and Windows 98 SE the release of 256 objects of a local server took
   less than 0.2 s (`docs/TESTING.md`, "The first COM request of a
-  session"). The `Release` of an object of a local server can wait for
-  that server as a call does (see "What a call can wait for"); a request
-  whose deadline passes meanwhile is answered with `E_BUSY` and is not
-  run.
+  session"). The release can take longer: the `Release` of an object of
+  a local server can wait for that server as a call does (see "What a
+  call can wait for"), and while a 16-bit program held `Win16Mutex` the
+  worker began the release only when the hold had ended
+  (`docs/TESTING.md`, "The order of the release and of the request"). A
+  request whose deadline passes meanwhile is answered as one that was
+  not started, with `E_BUSY` or, during a ui stall, with `E_UI_STALLED`,
+  and is not run.
 * **Late result.** When the call of a request that was answered with
   `E_TIMEOUT` returns, the daemon keeps the response that it would have
   sent, status and payload, as the late result of the session.

@@ -2763,7 +2763,7 @@ result and no `MODALSRV.EXE` ran.
 
 | | Result |
 | :--- | :--- |
-| The first, second and fourth against the daemon from before commit `5897f8f`, under Wine | failed: the cancelled request got `E_BUSY` at once; the second failed at the first request of its fixture session, which that daemon refused during the release that the test before it had left; `com_create` of the bridge ended with the error for `E_BUSY` |
+| The first, second and fourth against the daemon from before commit `5897f8f`, under Wine | failed: the cancelled request got `E_BUSY` at once; the second failed at the first request of its fixture session, which that daemon refused during the release that the test before it had left, and run alone it failed at its check of the status, with `E_BUSY` at once; `com_create` of the bridge ended with the error for `E_BUSY` |
 | The third against the control build, Windows 95 retail | failed: answered 5074 ms after `HANG16.EXE` started, with `HEALTH_COM_BUSY` after the answer |
 | The third against the control build, Windows 98 SE | failed: the same at 5019 ms |
 | The third against the daemon of `5897f8f`, alone, 4 runs on each guest | passed in the first round of every run; answers at 6025 to 6108 ms on Windows 95 retail and at 6039 to 6055 ms on Windows 98 SE |
