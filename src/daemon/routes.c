@@ -44,6 +44,10 @@ const Route g_routes[] = {
     { MCP9X_FS_MOVE, WORKER_IO, fs_move },
     { MCP9X_FS_DRIVES, WORKER_IO, fs_drives },
 
+    { MCP9X_COM_CREATE, WORKER_COM, com_create },
+    { MCP9X_COM_GET_ACTIVE, WORKER_COM, com_get_active },
+    { MCP9X_COM_RELEASE, WORKER_COM, com_release },
+
     { MCP9X_HW_SECTOR_READ, WORKER_IO, hw_sector_read },
     { MCP9X_HW_SECTOR_WRITE, WORKER_IO, hw_sector_write },
     { MCP9X_HW_VOL_LOCK, WORKER_IO, hw_vol_lock },

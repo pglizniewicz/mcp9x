@@ -1,0 +1,652 @@
+/*
+ * com.c - the com worker (docs/PROTOCOL.md, COM; PLAN.md 4.1.3): the only
+ * thread of the daemon that calls OLE, and the objects that the session
+ * holds.
+ *
+ * The thread is a single-threaded apartment (CoInitialize(NULL); Windows
+ * 95 retail has no CoInitializeEx, docs/TESTING.md M10). It runs one job
+ * at a time and dispatches window messages while it waits for a job,
+ * which OLE needs for calls that come in from other processes.
+ *
+ * Only the com thread uses the table of handles, so the table needs no
+ * lock; com_init() fills in the generations before the thread exists.
+ *
+ * The calls that make, query and release an object (CoCreateInstance,
+ * GetActiveObject, QueryInterface, Release) go through guarded(): an
+ * in-process server runs in this process, and an exception in it must
+ * not end the worker (docs/TESTING.md, M8). CoFreeUnusedLibraries,
+ * PeekMessageA, DispatchMessageA and CoUninitialize are called without
+ * it; an exception in code that a server runs there ends the worker,
+ * and the supervisor starts the next one (unload_unused() has the
+ * reason for CoFreeUnusedLibraries).
+ *
+ * guarded() surrounds the call on the com thread. On Windows 98 SE the
+ * object of a server with the ThreadingModel "Free" ran on another
+ * thread of the process (M12); what an exception in such an object does
+ * was not measured.
+ */
+#include <process.h>
+#include <excpt.h>
+
+#include "mcp9x.h"
+
+#include <ole2.h>
+#include <oleauto.h>
+
+/* The type-description structures of OLE have their layout only when an
+   enumeration is an int (Makefile, -ei; docs/TESTING.md). */
+typedef char com_enum_is_int[sizeof(TYPEKIND) == 4 ? 1 : -1];
+
+/* A handle is the index of its entry in the low bits and the generation
+   of the entry above them. */
+#define INDEX_BITS   10
+#define INDEX_MASK   ((1UL << INDEX_BITS) - 1)
+#define GEN_MASK     ((1UL << (32 - INDEX_BITS)) - 1)
+typedef char com_index_fits[MCP9X_COM_MAX_HANDLES == (1L << INDEX_BITS) ? 1 : -1];
+
+/* The stack of the com thread. The objects of in-process servers run on
+   it, except those that OLE puts on a thread of its own (M12). The
+   servers are written for the stack of an ordinary Win32 program, 1 MB,
+   while the other threads of the daemon have the 64 KB of the link
+   file. */
+#define COM_STACK    0x100000UL
+/* The longest wait for CoInitialize at startup. It was measured to take
+   0.2 to 0.7 s (docs/TESTING.md, M2); the supervisor allows a worker 60 s
+   to start (super.c, STARTUP_MS). */
+#define COM_START_MS 20000UL
+/* The longest wait for the releases when the worker stops. The supervisor
+   ends a worker that has not stopped after 10 s (super.c). */
+#define COM_STOP_MS  3000UL
+
+/* The interface ids are defined here and not taken from uuid.lib: with
+   one id from the library the linker puts its tables of ids into the
+   code section of the program, and the instruction check of
+   tools/check_imports.py reports bytes of them as instructions that an
+   80486 does not have (docs/TESTING.md). */
+static const GUID s_iid_unknown =
+    { 0x00000000, 0x0000, 0x0000, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static const GUID s_iid_dispatch =
+    { 0x00020400, 0x0000, 0x0000, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+
+#define NO_ARG       0xFFFFFFFFUL
+#define MAX_CLASS    127            /* characters of a ProgID or CLSID string */
+
+/* The OLE of Windows 98 SE unloaded a server with the ThreadingModel
+   "Both" or "Free" only in a call made 11 minutes after the release of
+   its last object, and in no call of the 10 minutes before
+   (docs/TESTING.md, M12). */
+#define UNLOAD_AGAIN_MS 660000UL
+
+#define E_FREE 0
+#define E_LIVE 1    /* a handle of its session */
+#define E_NEW  2    /* made by the job that runs; kept when the job succeeds */
+
+typedef struct {
+    IDispatch *obj;
+    u32        conn_id;     /* the session that holds the object */
+    u32        gen;         /* 1 to GEN_MASK */
+    u8         state;
+} Entry;
+
+static Entry s_tab[MCP9X_COM_MAX_HANDLES];
+static u32   s_entries;         /* entries of s_tab in a state other than E_FREE */
+static u32   s_next;            /* where the search for a free entry starts */
+static LONG  s_seen_ended;      /* jobs_sessions_ended() that com_idle() handled */
+static int   s_released;        /* an object was released since OLE was last
+                                   asked to unload servers (unload_unused()) */
+static int   s_again;           /* the second call of unload_unused() is due
+                                   UNLOAD_AGAIN_MS after s_unload_tick */
+static DWORD s_unload_tick;     /* tick count of the call after a release */
+
+#define START_WAITING 0
+#define START_READY   1
+#define START_ABSENT  2
+static volatile LONG s_start;       /* START_* */
+static volatile LONG s_stop;        /* com_stop() was called */
+static HANDLE        s_started;     /* manual-reset: CoInitialize has returned */
+static HANDLE        s_stopped;     /* manual-reset: the thread is done */
+static HRESULT       s_init_hr;
+
+/* ---- calls into foreign code ---------------------------------------- */
+
+/*
+ * A function with _try keeps its own variables in memory, but Open Watcom
+ * does not restore the registers that the function saves for its caller
+ * when the _except block has run (found with COMPROBE, docs/TESTING.md).
+ * seh_regs() is one NOP that the compiler takes to change these
+ * registers, so that the function saves and restores them itself.
+ * guarded() is the only function of the daemon with _try.
+ */
+extern void seh_regs(void);
+#pragma aux seh_regs = "nop" modify [ebx ecx edx esi edi];
+
+typedef HRESULT (*Call)(void *ctx);
+
+/* Runs call(ctx). Returns 0 and its result in *hr, or the code of the
+   exception that the call raised. */
+static DWORD guarded(Call call, void *ctx, HRESULT *hr)
+{
+    DWORD fault = 0;
+
+    seh_regs();
+    _try {
+        *hr = call(ctx);
+    }
+    _except (EXCEPTION_EXECUTE_HANDLER) {
+        fault = GetExceptionCode();
+        if (fault == 0) {
+            fault = (DWORD)E_UNEXPECTED;
+        }
+    }
+    return fault;
+}
+
+static HRESULT call_release(void *ctx)
+{
+    IUnknown *unk = (IUnknown *)ctx;
+
+    unk->lpVtbl->Release(unk);
+    return S_OK;
+}
+
+/* Returns 0, or the code of the exception that Release raised. */
+static DWORD release(void *unk)
+{
+    HRESULT hr;
+
+    s_released = 1;
+    return guarded(call_release, unk, &hr);
+}
+
+/*
+ * Asks OLE to unload the in-process servers that have no object left
+ * (CoFreeUnusedLibraries), when an object was released since the last
+ * call and the table of handles is empty. Without the call every server
+ * DLL that a session ever used would stay in the worker process, and
+ * its file would stay in use, until the worker ends.
+ *
+ * The call runs code of the servers: DllCanUnloadNow, and the DllMain of
+ * a DLL that OLE unloads. It is not guarded, and an exception of that
+ * code ends the worker (on_fault() in worker.c). Measured with COMPROBE
+ * (docs/TESTING.md, M13): an exception of DllMain did not reach an
+ * _except block around the call, and after an exception of
+ * DllCanUnloadNow that such a block took, Windows 98 SE left the server
+ * loaded in the later calls. For that reason the call is made only with
+ * an empty table: the worker that ends holds no object of the session.
+ * An entry in any state counts, including one that no response has
+ * named to the client. While a session holds an object, no server is
+ * unloaded, and the files of the servers that the session used stay in
+ * use.
+ *
+ * The call after a release is followed by one more, UNLOAD_AGAIN_MS
+ * later, when the table is empty then: OLE can leave a server loaded in
+ * the first call (M12). A release in between starts the time again.
+ */
+static void unload_unused(void)
+{
+    if (s_entries != 0) {
+        return;
+    }
+    if (s_released) {
+        s_released = 0;
+        s_again = 1;
+        s_unload_tick = GetTickCount();
+        CoFreeUnusedLibraries();
+    } else if (s_again && GetTickCount() - s_unload_tick >= UNLOAD_AGAIN_MS) {
+        s_again = 0;
+        CoFreeUnusedLibraries();
+    }
+}
+
+/* How long the thread may wait for a job: until the second call of
+   unload_unused() is due, or without a limit. */
+static DWORD unload_wait(void)
+{
+    DWORD spent;
+
+    if (!s_again || s_entries != 0) {
+        return INFINITE;
+    }
+    spent = GetTickCount() - s_unload_tick;
+    return spent >= UNLOAD_AGAIN_MS ? 0 : UNLOAD_AGAIN_MS - spent;
+}
+
+/* ---- the E_HRESULT payload ------------------------------------------ */
+
+/* The response of a call that failed in OLE or in the object, without
+   EXCEPINFO. fault is the exception code that guarded() returned. */
+static void fail_hresult(Job *job, u8 step, HRESULT hr, DWORD fault)
+{
+    job->status = MCP9X_E_HRESULT;
+    job->out.len = 0;
+    buf_u32(&job->out, fault ? (u32)RPC_E_SERVERFAULT : (u32)hr);
+    buf_u8(&job->out, step);
+    buf_u32(&job->out, fault);
+    buf_u32(&job->out, NO_ARG);
+    buf_u8(&job->out, 0);
+}
+
+/* ---- handles -------------------------------------------------------- */
+
+static u32 handle_of(const Entry *e)
+{
+    return (e->gen << INDEX_BITS) | (u32)(e - s_tab);
+}
+
+/* The entry of a handle that the session of the job holds, or NULL. */
+static Entry *entry_find(const Job *job, u32 handle)
+{
+    Entry *e = &s_tab[handle & INDEX_MASK];
+
+    if (e->state != E_LIVE || e->conn_id != job->conn_id || handle_of(e) != handle) {
+        return NULL;
+    }
+    return e;
+}
+
+/* Ends the entry; the caller releases the object. The next object in
+   this entry gets another handle. */
+static IDispatch *entry_take(Entry *e)
+{
+    IDispatch *obj = e->obj;
+
+    e->obj = NULL;
+    e->state = E_FREE;
+    s_entries--;
+    e->gen = e->gen == GEN_MASK ? 1 : e->gen + 1;
+    return obj;
+}
+
+/*
+ * Makes the handle of an object for the response of the job, and takes
+ * over the reference of the caller. Returns 0 when the table is full or
+ * the session of the job has ended; the object is released then.
+ *
+ * The session test keeps the table free of objects that nobody can
+ * release: conn_drop() clears g_session_id before it counts the end
+ * of the session, so an entry made here is seen by the com_idle() that
+ * handles that count.
+ */
+static u32 entry_new(const Job *job, IDispatch *obj)
+{
+    u32 i;
+
+    if ((u32)g_session_id == job->conn_id) {
+        for (i = 0; i < MCP9X_COM_MAX_HANDLES; i++) {
+            Entry *e = &s_tab[(s_next + i) & INDEX_MASK];
+
+            if (e->state == E_FREE) {
+                s_next = (u32)(e - s_tab) + 1;
+                e->obj = obj;
+                e->conn_id = job->conn_id;
+                e->state = E_NEW;
+                s_entries++;
+                return handle_of(e);
+            }
+        }
+    }
+    release(obj);
+    return 0;
+}
+
+/* After a job: its new handles become handles of the session, or the
+   objects are released because the response does not carry them. The
+   handles of a job whose request was answered at its deadline while the
+   job ran become handles of the session too, and no response names
+   them; the session holds these objects until it ends. */
+static void entries_finish(int keep)
+{
+    u32 i;
+
+    for (i = 0; i < MCP9X_COM_MAX_HANDLES; i++) {
+        Entry *e = &s_tab[i];
+
+        if (e->state == E_NEW) {
+            if (keep) {
+                e->state = E_LIVE;
+            } else {
+                release(entry_take(e));
+            }
+        }
+    }
+}
+
+/*
+ * Releases the objects of sessions that have ended. The net thread
+ * counts every end of a session and answers the COM commands with
+ * MCP9X_E_BUSY until this function has reported the count as handled
+ * (jobs_worker_busy): a Release can wait for its server as long as a
+ * call (docs/TESTING.md, M7).
+ */
+static void com_idle(void)
+{
+    for (;;) {
+        LONG ended = jobs_sessions_ended();
+        u32 session = (u32)g_session_id;
+        u32 i;
+
+        if (ended == s_seen_ended) {
+            return;
+        }
+        for (i = 0; i < MCP9X_COM_MAX_HANDLES; i++) {
+            Entry *e = &s_tab[i];
+
+            if (e->state != E_FREE && e->conn_id != session) {
+                release(entry_take(e));
+            }
+        }
+        s_seen_ended = ended;
+        jobs_sessions_released(ended);
+    }
+}
+
+/* ---- the thread ----------------------------------------------------- */
+
+static void run(Job *job)
+{
+    /* A job that was answered with a timeout before it started is not run. */
+    if (!job->abandoned) {
+        job->fn(job);
+        /* MCP9X_COM_RESULT_OVERHEAD: docs/PROTOCOL.md, "Deadlines and the
+           late result". */
+        if (job->out.failed ||
+            job->out.len + MCP9X_COM_RESULT_OVERHEAD > g_cfg.max_response) {
+            job_fail(job, MCP9X_E_TOO_LARGE);
+        }
+        entries_finish(job->status == MCP9X_OK);
+        /* Before the job is answered: a client that has the response to
+           the release of its last object finds the file of a server that
+           OLE unloaded free, and a request whose unload ends the worker
+           gets no response. */
+        unload_unused();
+    }
+    jobs_finish(job);
+}
+
+unsigned __stdcall com_thread(void *arg)
+{
+    HANDLE event = jobs_event(WORKER_COM);
+    MSG msg;
+    u32 i;
+
+    (void)arg;
+    s_init_hr = CoInitialize(NULL);
+    if (FAILED(s_init_hr)) {
+        SetEvent(s_started);
+        return 0;
+    }
+    if (InterlockedExchange((LONG *)&s_start, START_READY) == START_ABSENT) {
+        /* com_start() has stopped waiting and the daemon serves without
+           COM. */
+        InterlockedExchange((LONG *)&s_start, START_ABSENT);
+        CoUninitialize();
+        return 0;
+    }
+    SetEvent(s_started);
+
+    for (;;) {
+        Job *job;
+
+        while ((job = jobs_wait(WORKER_COM, 0)) != NULL) {
+            run(job);
+            com_idle();
+            unload_unused();
+        }
+        /* jobs_wait() has taken the signal of the event, and the end of
+           a session sets the same event as a job does. The count of the
+           ended sessions is therefore read here, after jobs_wait() and
+           before the wait: an end that is counted later sets the event
+           again, and the wait returns for it. */
+        com_idle();
+        unload_unused();
+        if (s_stop) {
+            break;
+        }
+        MsgWaitForMultipleObjects(1, &event, FALSE, unload_wait(), QS_ALLINPUT);
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+            DispatchMessageA(&msg);
+        }
+    }
+    for (i = 0; i < MCP9X_COM_MAX_HANDLES; i++) {
+        if (s_tab[i].state != E_FREE) {
+            release(entry_take(&s_tab[i]));
+        }
+    }
+    CoUninitialize();
+    SetEvent(s_stopped);
+    return 0;
+}
+
+/*
+ * The generations start at values that differ from one worker process to
+ * the next, so that a handle of an earlier worker is unlikely to be the
+ * handle of an object of this one (docs/PROTOCOL.md, "Handles"). The
+ * values come from the nonce generator, which has no lock and is called
+ * by the net loop: this function runs before net_run() and the threads.
+ */
+void com_init(void)
+{
+    u8 seed[MCP9X_NONCE_SIZE];
+    u32 x;
+    u32 i;
+
+    nonce_make(seed, (const u8 *)"com", 3);
+    x = get_u32(seed) | 1;
+    for (i = 0; i < MCP9X_COM_MAX_HANDLES; i++) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        s_tab[i].gen = (x & GEN_MASK) ? (x & GEN_MASK) : 1;
+    }
+}
+
+void com_start(void)
+{
+    unsigned tid;
+    HANDLE thread;
+
+    s_started = CreateEventA(NULL, TRUE, FALSE, NULL);
+    s_stopped = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!s_started || !s_stopped) {
+        s_start = START_ABSENT;
+        log_text("com: cannot create the events; no COM in this run");
+        return;
+    }
+    thread = (HANDLE)_beginthreadex(NULL, COM_STACK, com_thread, NULL, 0, &tid);
+    if (!thread) {
+        s_start = START_ABSENT;
+        log_text("com: cannot create the thread; no COM in this run");
+        return;
+    }
+    CloseHandle(thread);
+    WaitForSingleObject(s_started, COM_START_MS);
+    if (InterlockedExchange((LONG *)&s_start, START_ABSENT) == START_READY) {
+        InterlockedExchange((LONG *)&s_start, START_READY);
+        g_sys.caps |= MCP9X_CAP_COM;
+        return;
+    }
+    if (WaitForSingleObject(s_started, 0) == WAIT_OBJECT_0) {
+        log_text_x("com: no COM in this run, CoInitialize failed with 0x", (u32)s_init_hr);
+    } else {
+        log_text("com: no COM in this run, CoInitialize has not returned in time");
+    }
+}
+
+void com_stop(void)
+{
+    if (s_start != START_READY) {
+        return;
+    }
+    InterlockedExchange((LONG *)&s_stop, 1);
+    SetEvent(jobs_event(WORKER_COM));
+    if (WaitForSingleObject(s_stopped, COM_STOP_MS) != WAIT_OBJECT_0) {
+        log_text("com: the thread has not released its objects in time");
+    }
+}
+
+/* ---- commands ------------------------------------------------------- */
+
+typedef struct {
+    WCHAR      name[MAX_CLASS + 1];
+    CLSID      clsid;
+    DWORD      context;
+    IUnknown  *unk;
+    IDispatch *disp;
+} Creation;
+
+static HRESULT call_clsid(void *ctx)
+{
+    Creation *c = (Creation *)ctx;
+
+    if (c->name[0] == L'{') {
+        return CLSIDFromString(c->name, &c->clsid);
+    }
+    return CLSIDFromProgID(c->name, &c->clsid);
+}
+
+static HRESULT call_create(void *ctx)
+{
+    Creation *c = (Creation *)ctx;
+
+    return CoCreateInstance(&c->clsid, NULL, c->context, &s_iid_unknown, (void **)&c->unk);
+}
+
+static HRESULT call_active(void *ctx)
+{
+    Creation *c = (Creation *)ctx;
+
+    return GetActiveObject(&c->clsid, NULL, &c->unk);
+}
+
+static HRESULT call_query(void *ctx)
+{
+    Creation *c = (Creation *)ctx;
+
+    return c->unk->lpVtbl->QueryInterface(c->unk, &s_iid_dispatch, (void **)&c->disp);
+}
+
+/* Reads the `str class` of a request. Returns 0 when it is not valid. */
+static int read_class(Reader *r, WCHAR *name)
+{
+    u16 len;
+    const u8 *p = rd_str(r, &len);
+    u32 i;
+
+    if (!p || len == 0 || (len & 1) || len / 2 > MAX_CLASS) {
+        return 0;
+    }
+    for (i = 0; i < (u32)len / 2; i++) {
+        name[i] = (WCHAR)get_u16(p + 2 * i);
+        if (name[i] == 0) {
+            return 0;
+        }
+    }
+    name[i] = 0;
+    return 1;
+}
+
+/* The steps that COM_CREATE and COM_GET_ACTIVE share: the class, the
+   object from `make`, its IDispatch, the handle. */
+static void obtain(Job *job, Creation *c, Call make)
+{
+    HRESULT hr = E_UNEXPECTED;
+    DWORD fault;
+    u32 handle;
+
+    if (!job_allowed(job, MCP9X_W_GENERAL)) {
+        return;
+    }
+    /* The session has ended since the request came: nobody would get
+       the handle. The response is not sent. */
+    if ((u32)g_session_id != job->conn_id) {
+        job_fail(job, MCP9X_E_CANCELLED);
+        return;
+    }
+    fault = guarded(call_clsid, c, &hr);
+    if (fault || FAILED(hr)) {
+        fail_hresult(job, MCP9X_COM_STEP_CLASS, hr, fault);
+        return;
+    }
+    c->unk = NULL;
+    fault = guarded(make, c, &hr);
+    if (fault || FAILED(hr) || !c->unk) {
+        fail_hresult(job, MCP9X_COM_STEP_CREATE, FAILED(hr) ? hr : E_UNEXPECTED, fault);
+        return;
+    }
+    c->disp = NULL;
+    fault = guarded(call_query, c, &hr);
+    release(c->unk);
+    if (fault || FAILED(hr) || !c->disp) {
+        fail_hresult(job, MCP9X_COM_STEP_QUERY, FAILED(hr) ? hr : E_NOINTERFACE, fault);
+        return;
+    }
+    handle = entry_new(job, c->disp);
+    if (!handle) {
+        job_fail(job, MCP9X_E_TOO_LARGE);
+        return;
+    }
+    buf_u32(&job->out, handle);
+}
+
+void com_create(Job *job)
+{
+    Creation c;
+    Reader r;
+    u32 context;
+
+    rd_init(&r, job->in, job->in_len);
+    if (!read_class(&r, c.name)) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    context = rd_u32(&r);
+    if (r.failed || r.left != 0 ||
+        (context & ~(u32)(MCP9X_COM_CTX_INPROC | MCP9X_COM_CTX_LOCAL)) != 0) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    /* The two bits have the values of CLSCTX_INPROC_SERVER and
+       CLSCTX_LOCAL_SERVER. */
+    c.context = context ? context : (DWORD)(CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER);
+    obtain(job, &c, call_create);
+}
+
+void com_get_active(Job *job)
+{
+    Creation c;
+    Reader r;
+
+    rd_init(&r, job->in, job->in_len);
+    if (!read_class(&r, c.name) || r.left != 0) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    c.context = 0;
+    obtain(job, &c, call_active);
+}
+
+void com_release(Job *job)
+{
+    Reader r;
+    Entry *e;
+    DWORD fault;
+    u32 handle;
+
+    rd_init(&r, job->in, job->in_len);
+    handle = rd_u32(&r);
+    if (r.failed || r.left != 0) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    e = entry_find(job, handle);
+    if (!e) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    /* The entry ends before the call: the handle is used up when the
+       command starts, whatever Release does. */
+    fault = release(entry_take(e));
+    if (fault) {
+        fail_hresult(job, MCP9X_COM_STEP_RELEASE, E_UNEXPECTED, fault);
+    }
+}

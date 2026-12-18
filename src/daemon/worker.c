@@ -10,7 +10,7 @@
  * that the supervisor can start a new worker. The log gets the code of
  * the exception, its address and the file of the module at that address:
  * the code of an in-process COM server runs in this process, and an
- * exception of such a server at its unload reaches this filter.
+ * exception of such a server at its unload reaches this filter (com.c).
  * A stack overflow ends the process without these lines: the thread can
  * have too little stack left to write them.
  */
@@ -82,12 +82,14 @@ int worker_main(void)
     log_init();
     log_text("worker: start");
     sysinfo_gather();
+    com_init();
     if (jobs_init() != 0 || threads_start() != 0) {
         log_text("worker: cannot create the threads");
         log_flush();
         return EXIT_INIT;
     }
     code = net_run();
+    com_stop();
     log_text_u("worker: exit code ", (u32)code);
     log_flush();
     return code;

@@ -39,6 +39,9 @@ void sys_health_payload(Buf *out, const NetCounters *nc)
     if (jobs_worker_busy(WORKER_EXEC)) {
         flags |= MCP9X_HEALTH_EXEC_FULL;
     }
+    if (jobs_worker_busy(WORKER_COM)) {
+        flags |= MCP9X_HEALTH_COM_BUSY;
+    }
     buf_u32(out, now - g_sys.start_tick);
     buf_u32(out, age > UI_STALL_MS ? age : 0);
     buf_u32(out, nc->pending);

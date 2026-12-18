@@ -41,6 +41,12 @@ tools of a server built in this process. Their rules:
   processes and cannot read the menu of another process.
 * A test that needs a window is skipped when the program shows none
   (Wine without a display).
+
+The tests of the COM commands (test_com.py) use the fixture `com_servers`.
+It copies MODALSRV.EXE and TESTSRV.DLL from build/fixtures to the guest
+and registers them; after the last test of the module it removes the
+registration and the files. Without CAP_COM in the hello, or without the
+two files on the host (`make fixtures`), these tests are skipped.
 """
 
 from __future__ import annotations
@@ -52,15 +58,16 @@ import struct
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, TypeVar
 
 import pytest
 from mcp import Client
 from mcp.types import TextContent
-from mcp9x_bridge import auth, fsmsg, proto
+from mcp9x_bridge import auth, fsmsg, procmsg, proto
 from mcp9x_bridge.client import GuestClient
 from mcp9x_bridge.config import Config
-from mcp9x_bridge.errors import BridgeError
+from mcp9x_bridge.errors import BridgeError, GuestError
 from mcp9x_bridge.frame import Frame, FrameReader, request
 from mcp9x_bridge.server import build_server
 from mcp9x_bridge.sysmsg import SessionInfo
@@ -96,6 +103,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=10.0,
         metavar="SECONDS",
         help="time the daemon allows from the accept to SYS_AUTH",
+    )
+    group.addoption(
+        "--long-tests",
+        action="store_true",
+        help="also run the tests that take more than ten minutes each",
     )
 
 
@@ -281,7 +293,12 @@ class Link:
 
         Returns False when the daemon still reports one after `seconds`.
         """
-        not_idle = proto.HEALTH_UI_STALLED | proto.HEALTH_UI_BUSY | proto.HEALTH_IO_BUSY
+        not_idle = (
+            proto.HEALTH_UI_STALLED
+            | proto.HEALTH_UI_BUSY
+            | proto.HEALTH_IO_BUSY
+            | proto.HEALTH_COM_BUSY
+        )
         deadline = time.monotonic() + seconds
         while True:
             answer = self.call(proto.SYS_HEALTH)
@@ -370,6 +387,44 @@ def open_link(
             pytest.fail(f"cannot connect to the daemon at {host} port {port}: {exc}")
         links.append(link)
         return link
+
+    yield factory
+    for link in links:
+        link.close()
+
+
+NextWorker = Callable[[float], Link]
+
+
+@pytest.fixture
+def next_worker(
+    guest_address: tuple[str, int], secret: bytes, answer_timeout: float
+) -> Iterator[NextWorker]:
+    """Opens a session with the worker that the supervisor starts next.
+
+    `next_worker(seconds)` tries for at most `seconds` until a connection
+    passes SYS_HELLO and SYS_AUTH. A test that has ended the worker uses
+    it to reach the next one.
+    """
+    links: list[Link] = []
+
+    def factory(seconds: float) -> Link:
+        host, port = guest_address
+        deadline = time.monotonic() + seconds
+        while True:
+            link = None
+            try:
+                link = Link(host, port, answer_timeout)
+                link.login(secret)
+            except (OSError, AssertionError):
+                if link is not None:
+                    link.close()
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.5)
+            else:
+                links.append(link)
+                return link
 
     yield factory
     for link in links:
@@ -627,3 +682,135 @@ def guest_run(
             raise inner from None
 
     return run
+
+
+# ---- the COM test servers ------------------------------------------------
+
+FIXTURES = Path(__file__).resolve().parents[2] / "build" / "fixtures"
+COM_FILES = ("MODALSRV.EXE", "TESTSRV.DLL")
+# What MODALSRV.EXE /regserver writes next to itself.
+COM_WRITTEN = ("MODALSRV.TLB",)
+COM_CHUNK = 0x4000
+
+
+@dataclass(frozen=True)
+class ComServers:
+    """Where the registered COM test servers are on the guest."""
+
+    directory: str
+    codec: str
+
+    def path(self, name: str) -> str:
+        return f"{self.directory}\\{name}"
+
+
+async def _server_pids(client: GuestClient, codec: str) -> list[int]:
+    answer = await client.request(proto.PROC_LIST)
+    return [
+        int(str(process["pid"]))
+        for process in procmsg.parse_proc_list(answer, codec)
+        if ("\\" + str(process["exe"]).upper()).endswith("\\MODALSRV.EXE")
+    ]
+
+
+async def _end_servers(client: GuestClient, codec: str) -> None:
+    """Ends every MODALSRV.EXE: a failed test can leave one running."""
+    for pid in await _server_pids(client, codec):
+        with contextlib.suppress(GuestError):
+            await client.request(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99))
+    deadline = time.monotonic() + 10.0
+    while await _server_pids(client, codec) and time.monotonic() < deadline:
+        await asyncio.sleep(0.25)
+
+
+async def _run_server(client: GuestClient, servers: ComServers, switch: str) -> int:
+    """Runs MODALSRV.EXE with a switch and returns its exit code."""
+    payload = procmsg.pack_proc_exec(
+        proto.EXEC_WAIT,
+        30000,
+        0,
+        f"{servers.path('MODALSRV.EXE')} {switch}",
+        servers.directory,
+        servers.codec,
+    )
+    answer = await client.request(proto.PROC_EXEC, payload, timeout_ms=40000)
+    result = procmsg.parse_proc_exec(answer)
+    assert result["exited"], f"MODALSRV.EXE {switch} still runs after 30 s"
+    return int(str(result["exit_code"]))
+
+
+@pytest.fixture(scope="module")
+def com_servers(
+    guest_address: tuple[str, int], secret: bytes, answer_timeout: float
+) -> Iterator[ComServers]:
+    """Registers MODALSRV.EXE and TESTSRV.DLL on the guest for one module.
+
+    The fixture has a session of its own while it sets up and while it
+    cleans up, and none in between: the tests open theirs.
+    """
+    missing = [name for name in COM_FILES if not (FIXTURES / name).is_file()]
+    if missing:
+        pytest.skip(f"build/fixtures has no {', '.join(missing)} (make fixtures)")
+    host, port = guest_address
+
+    async def set_up(client: GuestClient) -> ComServers | None:
+        session = await client.connect()
+        if not session.caps & proto.CAP_COM:
+            return None
+        codec = session.ansi_codec
+        system = await client.sysinfo()
+        base = str(system["windows_dir"]) + "\\TEMP"
+        try:
+            await client.request(proto.FS_STAT, fsmsg.pack_path(base, codec))
+        except GuestError:
+            base = str(system["windows_dir"])[:2]
+        servers = ComServers(base + "\\MCP9XCOM", codec)
+        await _end_servers(client, codec)
+        with contextlib.suppress(GuestError):
+            await client.request(
+                proto.FS_MKDIR, fsmsg.pack_path(servers.directory, codec)
+            )
+        for name in COM_FILES:
+            data = (FIXTURES / name).read_bytes()
+            flags = proto.FS_WRITE_CREATE
+            for offset in range(0, len(data), COM_CHUNK):
+                part = data[offset : offset + COM_CHUNK]
+                payload = fsmsg.pack_fs_write(
+                    servers.path(name), offset, flags, part, codec
+                )
+                answer = await client.request(proto.FS_WRITE, payload)
+                assert fsmsg.parse_fs_write(answer) == len(part), name
+                flags = 0
+        code = await _run_server(client, servers, "/regserver")
+        assert code == 0, f"MODALSRV.EXE /regserver ended with exit code {code}"
+        return servers
+
+    async def clean_up(client: GuestClient, servers: ComServers) -> None:
+        await client.connect()
+        await _end_servers(client, servers.codec)
+        with contextlib.suppress(GuestError, AssertionError):
+            await _run_server(client, servers, "/unregserver")
+        for name in COM_FILES + COM_WRITTEN:
+            with contextlib.suppress(GuestError):
+                await client.request(
+                    proto.FS_DELETE, fsmsg.pack_path(servers.path(name), servers.codec)
+                )
+        with contextlib.suppress(GuestError):
+            await client.request(
+                proto.FS_RMDIR, fsmsg.pack_path(servers.directory, servers.codec)
+            )
+
+    async def with_client(step: Callable[[GuestClient], Awaitable[_T]]) -> _T:
+        client = GuestClient(host, port, secret, connect_timeout=answer_timeout)
+        try:
+            return await step(client)
+        finally:
+            await client.close()
+
+    servers = asyncio.run(with_client(set_up))
+    if servers is None:
+        pytest.skip("the daemon has no COM commands (no CAP_COM in the hello)")
+    try:
+        yield servers
+    finally:
+        asyncio.run(with_client(lambda client: clean_up(client, servers)))

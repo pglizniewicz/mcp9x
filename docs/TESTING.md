@@ -1566,3 +1566,222 @@ the path of the daemon after `DBG_CRASH`. The filter runs on the thread
 of the exception, so `log_flush()` has a lock of its own against a
 flush by the `io` thread at the same time. After a stack overflow the
 worker ends without the lines; no test raises one.
+
+### The `com` thread, handles and the release of objects
+
+The daemon has the `com` thread (`src/daemon/com.c`), the handle table,
+and `COM_CREATE`, `COM_GET_ACTIVE` and `COM_RELEASE`. The tests of
+`tests/live/test_com.py` send these commands as frames. Their fixture
+copies `MODALSRV.EXE` and `TESTSRV.DLL` to the guest, registers both
+classes with `MODALSRV.EXE /regserver`, and at the end runs
+`/unregserver` and deletes the files. What the tests check:
+
+* An object of the in-process server is made from the ProgID, from the
+  CLSID and from the CLSID in lower case. An object of the local server
+  is made from the ProgID, with the context 0 and with `COM_CTX_LOCAL`.
+  The process of `MODALSRV.EXE` is in `PROC_LIST` while its object is
+  held and gone after the release. Two objects of the class are in one
+  process.
+* Every object gets its own handle, and an object made after a release
+  does not get the value of the released handle. A value near a handle,
+  the handle of another session and the handle of an earlier worker
+  process (`DBG_EXIT`, then a session with the next worker) give
+  `E_BAD_ARGS`.
+* When a session that holds objects is replaced or closed, the process
+  of the local server ends, and the next session gets objects. The
+  handles of the replaced session give `E_BAD_ARGS` in the next one,
+  and `HEALTH_COM_BUSY` is clear there once the server process is gone.
+* A class that is not registered gives `E_HRESULT` with
+  `COM_STEP_CLASS` for a ProgID and with `COM_STEP_CREATE` for a CLSID.
+  A class asked for in a context that it is not registered for gives
+  `COM_STEP_CREATE`. Requests that are not valid give `E_BAD_ARGS`.
+* `COM_GET_ACTIVE` gives `MK_E_UNAVAILABLE` (0x800401E3) without an
+  active object and a handle with `MODALSRV.EXE /active` running.
+* After the release of the last object of `TESTSRV.DLL` the file can be
+  renamed (`FS_MOVE`), and the next `COM_CREATE` loads it again. On
+  Windows 95 retail and Windows 98 SE the rename failed while an object
+  was held, and it failed after the release of the first of two
+  objects. Without `CAP_WIN9X`, which is the case under Wine, the test
+  checks only the rename after the last release.
+* The tests of the unload while the session holds another object, and
+  of a server that raises an exception at its unload, are described in
+  "The unload of in-process servers by the worker" below.
+
+No test here lets a deadline pass or runs during a stall. The daemon
+does not have the deadline rules of the `COM` section and the late
+result yet, and their tests come with them. Until then a job of
+`COM_CREATE` or `COM_GET_ACTIVE` whose request was answered at its
+deadline while the job ran keeps its object under a handle that no
+response names, and the session holds that object until it ends.
+
+| System | `tests/live`, all tests | `tests/live/test_com.py` |
+| :--- | :--- | :--- |
+| Windows 95 retail | 132 passed, 2 skipped, 93 s | 44 passed, 1 skipped |
+| Windows 98 SE | 132 passed, 2 skipped, 89 s | 44 passed, 1 skipped |
+| Wine (`make smoke`) | 121 passed, 13 skipped, 62 s | 43 passed, 2 skipped |
+
+One skipped test on the guests needs a daemon without the write class
+`procmem`, the other one the option `--long-tests`. A run with that
+option on 2026-12-18, with the tests and the daemon of this state of the
+tree, gave 133 passed and 1 skipped on both guests, in 94 s on Windows
+95 retail and in 819 s on Windows 98 SE. Under Wine `test_com.py` skips
+the long test and the test with `UnloadFault` 2.
+
+### A session end that the `com` thread did not handle
+
+Found by reading the loop of the `com` thread before its first commit,
+and then reproduced under Wine. The queue event of the `com` worker is
+set for a job, for the end of a session and for the stop of the worker,
+and `jobs_wait()` takes the signal of the event when it finds the queue
+empty. The loop read the count of the ended sessions before it called
+`jobs_wait()`. An end that
+was counted between the two was not handled, and its signal was gone:
+the thread waited, `HEALTH_COM_BUSY` stayed set, and the COM requests
+of the next session were answered `E_BUSY` until another session
+ended, a window message arrived for the thread, or the worker stopped.
+The loop now reads the count after `jobs_wait()` and before the wait.
+
+The test for it has had two forms. The first one closed the connection
+of a session as soon as the release of its object was answered, 300
+times. The worker then made the call that unloads the server after the
+answer, so the end of the session arrived while the thread was in that
+call.
+
+| Run of the first form | Runs that failed |
+| :--- | :--- |
+| Wine, count read before `jobs_wait()`, 15 runs | 4 (the worker was occupied 5 s after the sessions 103, 115, 135 and 178) |
+| Wine, count read after `jobs_wait()`, 30 runs | 0 |
+| Wine, count read before `jobs_wait()`, the call before the answer, 15 runs | 0 |
+
+With the call before the answer the first form did not show the fault
+(third row), so the test has another form.
+`test_a_session_end_during_the_unload_for_an_earlier_end_is_handled`
+does the following 150 times: a session holds an object of
+`TESTSRV.DLL`, the login of a second connection ends that session, the
+second connection closes when its login is complete, and a third
+session reads `SYS_HEALTH` until `HEALTH_COM_BUSY` is clear, for 5 s at
+most.
+
+| Run of the test | Runs that failed |
+| :--- | :--- |
+| Wine, count read before `jobs_wait()`, 15 runs | 15 (in the rounds 0 to 12) |
+| Wine, the tree, 15 runs | 0 |
+| Windows 95 retail and Windows 98 SE, count read before `jobs_wait()`, 5 runs each | 0 |
+| Windows 95 retail and Windows 98 SE, the tree, 3 runs each | 0 |
+
+On the two guests the test did not show the fault of the loop; under
+Wine it showed it in every run.
+
+### The unload of in-process servers by the worker
+
+The worker calls `CoFreeUnusedLibraries` when the session holds no
+object and the worker has released one, and once more 11 minutes after
+the last such call (`unload_unused()` in `src/daemon/com.c`). It makes
+the call before it answers the request that led to the release, and it
+does not guard the call. The rule follows from M12 and M13. On Windows
+98 SE no call of the first 10 minutes unloaded a server with the
+`ThreadingModel` `Both` or `Free`, and the call 11 minutes after the
+release did. An exception of `DllMain` at the unload did not reach an
+`_except` block, and after an exception of `DllCanUnloadNow` that such a
+block took, Windows 98 SE left the server loaded. An exception at the
+unload therefore ends the worker, and the call is made only when the
+worker holds no object of the session.
+
+The tests of `tests/live/test_com.py` for it:
+
+* The session holds an object of the local server, and makes and
+  releases an object of `TESTSRV.DLL`. On Windows 95 retail and Windows
+  98 SE the rename of the DLL failed then. After the release of the
+  object of the local server the rename succeeds. Under Wine the test
+  checks only the rename after the last release.
+* With `UnloadFault` 1 and with `UnloadFault` 2 the release of the
+  object of `TESTSRV.DLL` ends the worker: the request gets no response
+  and its connection ends. The next worker reports one restart more and
+  `last_exit` 81, the log has the line with the code of the exception
+  and the line that names `TESTSRV.DLL`, and the next worker makes and
+  releases an object of the class, after which the file can be renamed.
+  Under Wine the test with `UnloadFault` 2 is skipped: the exception
+  did not reach the process there (M13).
+* A session holds an object of `TESTSRV.DLL` with `UnloadFault` 1 when
+  the login of a second connection ends that session. The worker ends
+  as in the test before, and the next worker serves the class. In a
+  check outside the suite the second connection ended before its login
+  was complete on the two guests (5 runs each), and 0.00 s after its
+  login under Wine (8 runs). The test accepts both orders.
+* `test_a_server_that_the_first_call_leaves_loaded_is_unloaded_by_the_second_call`
+  runs only with `--long-tests`. It registers `TESTSRV.DLL` with the
+  `ThreadingModel` `Both`, makes and releases one object, sends no COM
+  command after that, and tries the rename every 20 s. In two runs on
+  Windows 98 SE the rename failed in every try up to 651 s and 658 s
+  after the release, by the tick count of the guest, and succeeded in
+  the next try, at 671 s and 678 s. On Windows 95 retail the first try
+  succeeded. M12 made a call every minute. In this test the worker makes
+  one call at the release and one 660 s later. The test was not run
+  with `Free`.
+
+The lines of the log for one of these tests on Windows 95 retail:
+
+```
+3118418 worker: unhandled exception 0xC0000005
+3118418 worker: at the address 0x00A6101C
+3118418 worker: the module there is C:\WINDOWS\TEMP\MCP9XCOM\TESTSRV.DLL
+3119455 worker: start
+```
+
+Not covered: an exception in the second call; the call that follows a
+`COM_CREATE` or `COM_GET_ACTIVE` which failed after OLE had made the
+object (the worker releases that object, and no fixture has a class
+without `IDispatch`); a server that OLE unloads in a call of
+`PeekMessageA`, `DispatchMessageA` or `CoUninitialize`; the systems
+other than the two above.
+
+#### The connection of a worker that an exception at the unload ended
+
+Measured with a test that is not in the tree. It sent the release that
+leads to the fault of `UnloadFault` 1 and wrote when the connection
+ended.
+
+| Build | System | Runs | Result |
+| :--- | :--- | :--- | :--- |
+| the call before the answer (the tree) | Windows 95 retail, Windows 98 SE | 3 each | the connection ended 0.01 s after the release was sent |
+| the call before the answer (the tree) | Wine | 4 | the same, after 0.00 to 0.01 s |
+| the answer before the call | Windows 95 retail, Windows 98 SE | 10 each | the connection ended 0.01 s after the release was sent; no answer arrived |
+| the answer before the call | Wine | 15 | 4 as on the guests; in 11 the answer arrived, and in 7 of those the connection was still open 40 s later |
+
+In each of the 7 runs the login that the test made afterwards
+succeeded, which a worker that the supervisor had started answered. In
+one more such run, with a wait of 8 s, `ps` on the host then listed the
+supervisor and one worker process, which was 7 s old, while the
+connection was open. The cause was not found. A build that answers
+before the call was the first form of this code. One run of the suite
+under Wine failed with it in the wait for the end of the connection;
+the output of that run was not kept.
+
+The same test showed what follows `PROC_KILL` of `MODALSRV.EXE /active`.
+On the two guests the first `COM_CREATE` of the class of the local
+server after the server had left `PROC_LIST` made an object (13 runs
+each). Under Wine `COM_CREATE` gave 0x800706BA at `COM_STEP_CREATE` in
+every try, one per second, for the 12 s of each of 4 runs.
+`test_get_active_attaches_to_a_running_server` ends its server with
+`PROC_KILL`, because the daemon has no command that calls `Quit`, and
+is the last test of the file for that reason: under Wine no test could
+create the local server after it.
+
+### The imports of the daemon and `uuid.lib`
+
+Both builds import the same 186 functions, which are the 186 names of
+`tools/allowed-imports.txt`. Eight of them came with the `com` thread:
+seven OLE functions and `KERNEL32!RtlUnwind`, the import of the
+`_except` block. `apichk.exe` on Windows 95 retail resolved all 186
+(`tools/comprobe_run.py`, step `allowed`; the result is
+`tools/apichk-win95rtm.txt`).
+
+`com.c` defines the two interface ids that it uses, and the daemon is
+linked without `uuid.lib`. A test program that takes the address of
+`IID_IDispatch` and is linked with `uuid`, built with the compiler
+switches of the daemon, shows why: `_IID_IDispatch` is in the segment
+`_TEXT`, which has 47272 bytes with that one reference and 15752 bytes
+without it. The difference is the 1970 ids of 16 bytes that the link
+map lists only for the program with the reference.
+`tools/check_imports.py` reports 16 instructions that an 80486 does not
+have in that program and none in the program without the reference.

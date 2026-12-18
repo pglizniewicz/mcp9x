@@ -1,5 +1,6 @@
 /*
- * nonce.c - nonces of SYS_HELLO. Runs on the net thread.
+ * nonce.c - nonces of SYS_HELLO. Runs on the net thread, and once before
+ * the net loop starts, while no other thread exists (com_init()).
  *
  * Windows 95 has no random number source. A nonce is a SHA-256 digest of
  * a seed that sysinfo_gather() made at startup (it includes the secret),

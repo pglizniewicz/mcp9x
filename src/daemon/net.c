@@ -269,7 +269,10 @@ static void conn_drop(int link)
     }
     if (c->state == ST_OPEN) {
         s_orphans = 1;
+        /* In this order: the com thread takes the count as "the id of
+           the session that ended differs from g_session_id". */
         InterlockedExchange((LONG *)&g_session_id, 0);
+        jobs_session_ended();
     }
     tp_drop(link);
     while (c->out_head) {
@@ -420,7 +423,9 @@ static void do_cancel(int link, const u8 *payload, u32 len)
 /*
  * TRUE for a command that waits while a 16-bit task holds Win16Mutex: all
  * commands of the ui worker and of the exec threads (docs/STALL.md), and
- * of the io worker FS_DRIVES (measured, docs/TESTING.md).
+ * of the io worker FS_DRIVES (measured, docs/TESTING.md). The commands of
+ * the com worker are treated the same: a call to a local server made
+ * during a stall returned when the stall ended (docs/TESTING.md, M5).
  */
 static int waits_for_win16mutex(int worker, u16 cmd)
 {
@@ -436,6 +441,12 @@ static void route(int link, const Route *rt)
 
     if (timeout > MAX_TIMEOUT_MS) {
         timeout = MAX_TIMEOUT_MS;
+    }
+    /* Without the com thread this run of the daemon has no COM commands
+       (com_start()). */
+    if (rt->worker == WORKER_COM && !(g_sys.caps & MCP9X_CAP_COM)) {
+        respond_status(link, c->hdr.cmd_id, c->hdr.req_id, MCP9X_E_UNSUPPORTED);
+        return;
     }
     /* During a stall such a job would wait for Win16Mutex. It is refused
        at once, so that nothing starts late, after its request was

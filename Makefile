@@ -77,14 +77,14 @@ KIT      = build/mcp9x-kit.iso
 NET_MODS   = net transport_tcp frame auth sha256 nonce buf mem jobs log sys \
              dbg_net globals hw_port
 OTHER_MODS = main super worker config ini sysinfo threads routes dbg \
-             fs reg proc ui uiinput hw_vol
+             fs reg proc ui uiinput hw_vol com
 MODS       = $(NET_MODS) $(OTHER_MODS)
 
 EXE      = build/MCP9X.EXE
 EXE_DBG  = build/debug/MCP9X.EXE
 OBJS     = $(MODS:%=obj/rel/%.obj)
 OBJS_DBG = $(MODS:%=obj/dbg/%.obj)
-LIBS     = wsock32
+LIBS     = wsock32 ole32 oleaut32
 
 GENERATED = include/mcp9x_proto.h bridge/src/mcp9x_bridge/proto.py
 

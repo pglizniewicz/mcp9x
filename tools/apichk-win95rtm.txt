@@ -23,6 +23,7 @@ kernel32!LeaveCriticalSection OK
 kernel32!LoadLibraryA OK
 kernel32!MultiByteToWideChar OK
 kernel32!ResumeThread OK
+kernel32!RtlUnwind OK
 kernel32!SetConsoleCtrlHandler OK
 kernel32!SetEnvironmentVariableA OK
 kernel32!SetLastError OK
@@ -176,3 +177,10 @@ user32!ReleaseDC OK
 user32!VkKeyScanA OK
 user32!keybd_event OK
 user32!mouse_event OK
+ole32!CLSIDFromProgID OK
+ole32!CLSIDFromString OK
+ole32!CoCreateInstance OK
+ole32!CoFreeUnusedLibraries OK
+ole32!CoInitialize OK
+ole32!CoUninitialize OK
+oleaut32!GetActiveObject OK

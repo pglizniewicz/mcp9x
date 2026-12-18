@@ -39,6 +39,9 @@ int threads_start(void)
     if (reset_init() != 0) {
         return -1;
     }
+    /* The com thread is the first one (PLAN.md 4.1.3); the daemon runs
+       without it when OLE does not start. */
+    com_start();
     if (start_thread(pulse_thread) != 0 || start_thread(ui_thread) != 0 ||
         start_thread(io_thread) != 0 || start_thread(reset_thread) != 0) {
         return -1;

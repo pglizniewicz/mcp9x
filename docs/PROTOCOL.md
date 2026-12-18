@@ -597,7 +597,7 @@ worker, the only thread of the daemon that calls OLE, and they reach an
 object through `IDispatch` only. Text of this namespace is UTF-16LE:
 `str` for names, `blob` for the text of a value.
 
-Where this section cites M1 to M11, it states what OLE did in the
+Where this section cites M1 to M13, it states what OLE did in the
 measurement of that number on the systems of the test bench
 (`docs/TESTING.md`, "Phase 3: OLE measurements before the protocol
 text"); a measurement that did not run on all seven systems is cited
@@ -627,6 +627,38 @@ The client passes it back as it was received.
   response are released. The call itself was made.
 * When the session ends, the `com` worker releases its objects. While it
   does, the worker is occupied (see "Deadlines and the late result").
+* When the session holds no object and the `com` worker has released an
+  object since the last such call, the worker calls
+  `CoFreeUnusedLibraries`, with which OLE unloads the in-process servers
+  that have no object left. The release can be that of `COM_RELEASE`,
+  that of the objects of a session that ended, or that of an object
+  which OLE made for a `COM_CREATE` or `COM_GET_ACTIVE` that failed
+  after it. The worker makes the call once more 11 minutes after the
+  last call that followed a release, when the session holds no object
+  then. While the session holds an object, of any server, the worker
+  does not make the call, and the files of the in-process servers that
+  the session used stay in use.
+  The call does not determine when a server is unloaded. In M12, which
+  ran on Windows 95 retail and Windows 98 SE, the first call unloaded
+  the server of the fixture, and its file could be renamed, with one
+  exception: on Windows 98 SE the server registered with the
+  `ThreadingModel` `Both` or `Free` stayed loaded in every call of the
+  first 10 minutes, and the call 11 minutes after the release unloaded
+  it.
+* An exception that an in-process server raises while OLE unloads it
+  ends the worker process, and the session with it. The supervisor
+  starts the next worker, `last_exit` of `SYS_HEALTH` is 81 (a worker
+  that an unhandled exception ended), and the log of the daemon names
+  the module of the exception. The worker makes the call only when the
+  session holds no object, so the session loses no object by it. It
+  makes the call before it answers the request that led to it: that
+  request gets no response, and its connection ends. After the end of a
+  session the exception ends the worker while the next connection is
+  open, and can end it before the login of that connection is complete.
+  In M13, on the same two systems, an exception in `DllMain` did not
+  reach a handler around the call, and after an exception in
+  `DllCanUnloadNow` that a handler took, Windows 98 SE left that server
+  loaded in the two later calls.
 * The daemon ends no server process; `PROC_LIST` and `PROC_KILL` find
   and end one. What is known of a server whose client is gone comes
   from M6, where a test client ended itself with `TerminateProcess`
@@ -828,20 +860,21 @@ payload:
 
 Request: `str class`, `u32 context`. Write class `W_GENERAL`.
 
-`class` is a ProgID, or a CLSID in braces. `context` says where the
-server may run: `COM_CTX_INPROC`, `COM_CTX_LOCAL`, or both; 0 stands for
-both, and with both OLE chooses. Another bit gives `E_BAD_ARGS`. An
-in-process server runs in the worker process of the daemon.
+`class` is a ProgID, or a CLSID in braces, of at most 127 characters.
+`context` says where the server may run: `COM_CTX_INPROC`,
+`COM_CTX_LOCAL`, or both; 0 stands for both, and with both OLE chooses.
+Another bit gives `E_BAD_ARGS`. An in-process server runs in the worker
+process of the daemon.
 
 Response: `u32 handle`. The daemon asks the new object for `IDispatch`;
 a class without it gives `E_HRESULT` with `COM_STEP_QUERY`.
 
 ### `COM_GET_ACTIVE` (0x0302)
 
-Request: `str class`. Write class `W_GENERAL`. Response: `u32 handle` of
-the object that a running program registered for the class
-(`GetActiveObject`). Without such an object: `E_HRESULT` with
-`COM_STEP_CREATE` and `MK_E_UNAVAILABLE` (0x800401E3, M1).
+Request: `str class`, as in `COM_CREATE`. Write class `W_GENERAL`.
+Response: `u32 handle` of the object that a running program registered
+for the class (`GetActiveObject`). Without such an object: `E_HRESULT`
+with `COM_STEP_CREATE` and `MK_E_UNAVAILABLE` (0x800401E3, M1).
 
 ### `COM_RELEASE` (0x0303)
 

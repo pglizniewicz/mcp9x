@@ -31,6 +31,8 @@ static CRITICAL_SECTION s_done_lock;
 static Job             *s_done_head;
 static Job             *s_done_tail;
 static volatile LONG    s_pulse_stamp;
+static volatile LONG    s_ended;        /* sessions that have ended */
+static volatile LONG    s_released;     /* of them, released by the com thread */
 
 #ifdef MCP9X_DEBUG
 volatile LONG g_dbg_pulse_hold;
@@ -214,7 +216,35 @@ int jobs_worker_busy(int worker)
     if (worker == WORKER_EXEC) {
         return s_queue[worker].running >= EXEC_THREADS;
     }
+    if (worker == WORKER_COM && s_ended != s_released) {
+        return 1;
+    }
     return s_queue[worker].running_abandoned > 0;
+}
+
+/*
+ * The com worker counts as occupied from here until the com thread has
+ * looked at its objects, so that no request of the next session runs
+ * between the end of a session and the release of what it held. Without
+ * a com thread nobody would report the release: nothing is counted then.
+ */
+void jobs_session_ended(void)
+{
+    if (!(g_sys.caps & MCP9X_CAP_COM)) {
+        return;
+    }
+    InterlockedIncrement((LONG *)&s_ended);
+    SetEvent(s_queue[WORKER_COM].event);
+}
+
+LONG jobs_sessions_ended(void)
+{
+    return s_ended;
+}
+
+void jobs_sessions_released(LONG n)
+{
+    InterlockedExchange((LONG *)&s_released, n);
 }
 
 u32 jobs_abandoned_running(void)

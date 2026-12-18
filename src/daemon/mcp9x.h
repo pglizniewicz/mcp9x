@@ -116,7 +116,8 @@ void log_flush(void);                       /* io thread; a thread that ends
 #define WORKER_UI    0
 #define WORKER_IO    1
 #define WORKER_EXEC  2
-#define WORKER_COUNT 3
+#define WORKER_COM   3
+#define WORKER_COUNT 4
 
 typedef struct Job Job;
 typedef void (*JobHandler)(Job *job);
@@ -149,8 +150,16 @@ void jobs_submit(Job *job);
 /* Net thread: next finished job, or NULL. */
 Job *jobs_take_done(void);
 /* TRUE while an abandoned job of that worker has not returned. For
-   WORKER_EXEC: TRUE while every exec thread is occupied. */
+   WORKER_EXEC: TRUE while every exec thread is occupied. For WORKER_COM
+   also TRUE from the end of a session until the com thread has released
+   the objects of that session. */
 int  jobs_worker_busy(int worker);
+/* Net thread: a session has ended. Counts it and wakes the com thread. */
+void jobs_session_ended(void);
+/* Com thread: the number of sessions that have ended, and the report that
+   the objects of the first n of them are released. */
+LONG jobs_sessions_ended(void);
+void jobs_sessions_released(LONG n);
 /* The pulse thread calls this after each USER call that returned. */
 void pulse_stamp(void);
 /* Number of milliseconds since the last stamp of the pulse thread. */
@@ -244,6 +253,19 @@ void sys_reset(Job *job);
 /* Creates the event of the reset thread. Returns 0 on success. */
 int  reset_init(void);
 
+void com_create(Job *job);
+void com_get_active(Job *job);
+void com_release(Job *job);
+/* Main thread, before the threads exist: draws the first handle values. */
+void com_init(void);
+/* Main thread: creates the com thread and waits, for a limited time,
+   until it has called CoInitialize. Sets MCP9X_CAP_COM in g_sys.caps when
+   that succeeded. Without it the daemon serves without the COM commands. */
+void com_start(void);
+/* Main thread, when the net thread has ended: lets the com thread release
+   its objects and waits for that for a limited time. */
+void com_stop(void);
+
 void hw_sector_read(Job *job);
 void hw_sector_write(Job *job);
 void hw_vol_lock(Job *job);
@@ -277,6 +299,7 @@ unsigned __stdcall pulse_thread(void *arg);
 unsigned __stdcall ui_thread(void *arg);
 unsigned __stdcall io_thread(void *arg);
 unsigned __stdcall exec_thread(void *arg);
+unsigned __stdcall com_thread(void *arg);
 /* ui.c: calls ExitWindowsEx when sys_reset() asks for it. */
 unsigned __stdcall reset_thread(void *arg);
 

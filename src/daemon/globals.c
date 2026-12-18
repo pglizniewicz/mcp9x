@@ -1,7 +1,9 @@
 /*
  * globals.c - data that every part of the daemon reads. The values are
- * written at startup, before the threads exist; only g_shared->net_counter,
- * the nonce seed in g_sys and g_session_id change afterwards (net thread).
+ * written at startup, before the net thread serves (g_sys.caps gets
+ * MCP9X_CAP_COM when the com thread has started); only
+ * g_shared->net_counter, the nonce seed in g_sys and g_session_id change
+ * afterwards (net thread).
  */
 #include "mcp9x.h"
 
