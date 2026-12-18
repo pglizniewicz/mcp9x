@@ -2974,9 +2974,11 @@ of about 55 minutes the daemon of the guest was replaced 11 times, 4 of
 them by control builds, and the guest ran the measurements above with
 their `PROC_KILL` of servers, `m9stock` twice, the 20 tests five times
 and `tests/live` once. The same screen had ended a shutdown of Windows
-95 retail on 2026-12-17, where no stock class exists. Four runs on
-Windows 98 SE, each from a start of the guest and ended by a shutdown
-10 s after the last step, all reached the "safe" screen:
+95 retail on 2026-12-17, where no stock class exists. In the session
+with the `FatalExit` about 11 minutes lay between the end of
+`tests/live` and the shutdown. Five runs on Windows 98 SE, each from a
+start of the guest, all reached the "safe" screen; the first four were
+ended by a shutdown 10 s after the last step:
 
 | Run | Shutdown |
 | :--- | :--- |
@@ -2984,6 +2986,13 @@ Windows 98 SE, each from a start of the guest and ended by a shutdown
 | `tests/live` once (254 passed, 2 skipped) | safe |
 | `m9stock` alone | safe |
 | `COM_INVOKE` of `AddRef` on `WScript.Shell` without a `Release`, then a replacement of the daemon | safe |
+| `tests/live` once (254 passed, 2 skipped), then 13 minutes without a request | safe |
 
-The cause is not known. The guest started in 24 to 25 s after the
-`FatalExit`, as after a shutdown that reached the "safe" screen.
+The cause is not known. No run repeated the whole session: the
+replacements of the daemon, the control builds and the measurements
+before `tests/live`. The daemon log of the session with the `FatalExit`
+ends with the sessions of the last tests of `tests/live`, as the log of
+the fifth run does before its 13 minutes, and has no line of the worker
+or of the `net` thread after them. The guest started in 24 to 25 s after
+the `FatalExit`, as after a shutdown that reached the "safe" screen, and
+its daemon log grew in every later session.
