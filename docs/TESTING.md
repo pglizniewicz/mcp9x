@@ -2689,7 +2689,9 @@ tests use it (`test_a_tool_waits_while_the_daemon_releases_the_objects_of_an_end
   now refused at once, like one sent after the login; before, it was
   queued.
 * What delayed the `com` thread in the two failed tests of the section
-  above is still not known.
+  above is still not known. A hold of `Win16Mutex` delays the thread in
+  that way ("The order of the release and of the request"); nothing
+  shows that one occurred in those two runs.
 
 ### The order of the release and of the request
 
