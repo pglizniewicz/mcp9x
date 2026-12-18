@@ -2629,11 +2629,13 @@ build of the runs of the section above, which the guests still carried:
 
 The test of the deadline failed at the first request of its fixture
 session, which that daemon refused during the release of 2 s that the
-test before it had left; its own check of the time was not reached. The
-test of the login passes with that daemon because the refusal for the
-end of a session covered the case. With a control build that has the
-change without the call of `reap_orphans()` in `route()` it failed under
-Wine: `COM_RESULT` was answered with `OK`.
+test before it had left; its own check of the time was not reached. Run
+alone against that daemon under Wine, it failed at that check: the
+`E_BUSY` came 0 ms of the guest after the request. The test of the
+login passes with that daemon because the refusal for the end of a
+session covered the case. With a control build that has the change
+without the call of `reap_orphans()` in `route()` it failed under Wine:
+`COM_RESULT` was answered with `OK`.
 
 **The measurement of "The first COM request of a session" again**, with
 the new daemon and the same procedure:
@@ -2682,6 +2684,13 @@ tests use it (`test_a_tool_waits_while_the_daemon_releases_the_objects_of_an_end
   in-process object that sleeps in its `Release`.
 * The call of `unload_unused()` before a job has no test of its own.
 * A request for the `ui`, `io` or `exec` worker that arrives in one read
-  with the `SYS_AUTH` that replaces a session.
+  with the `SYS_AUTH` that replaces a session. While a job of the
+  replaced session has not finished on that worker, such a request is
+  now refused at once, like one sent after the login; before, it was
+  queued.
+* A request that `SYS_CANCEL` names while it waits for the release.
+* The first request of a session while a 16-bit program holds
+  `Win16Mutex` and no stall is reported yet. The row of the table above
+  (`E_BUSY` 0.5 s into the hold) is from the daemon before the change.
 * What delayed the `com` thread in the two failed tests of the section
   above is still not known.
