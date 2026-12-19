@@ -3655,8 +3655,9 @@ of an ELF file for x86-64 with the entry address 0x7D7D00000000, not
 the `MZ` of the EXE, and the run had printed "preloader: Warning:
 failed to reserve range 0000000000110000-0000000200000000". That test
 alone passed without the limit, without the warning, and failed with
-the limit, with the warning. The full runs under Wine of the earlier
-sections had no such limit. `tools/wine-smoke.sh` now takes
+the limit, with the warning. The outputs of the runs under Wine for
+the four sections before these two were kept, and none has the
+warning. `tools/wine-smoke.sh` now takes
 `PYTEST_VMEM_KB` and sets the limit for pytest alone (`prlimit --as`):
 with 8000000 the test passed and no warning was printed; with 60000 the
 pytest command ended at once with an error of `uv`, after the daemon
@@ -3668,10 +3669,12 @@ from a run of the 24 new tests with the limit before the script
 **Other changes of this section.**
 
 * The fixture `com_servers` has session scope: three modules use the
-  two servers, and a run copies and registers them once. A control run
-  with the scope of a module (7 tests of the three modules on Windows
-  98 SE) passed as well, so no test shows that the wider scope is
-  needed.
+  two servers, and a run copies and registers them once. Two control
+  runs with the scope of a module passed on Windows 98 SE as well: 7
+  tests of the three modules, and the whole of `tests/live` (319
+  passed, 2 skipped, 294 s). So no test depends on the wider scope
+  there. Windows 95 retail and Wine were not run with the scope of a
+  module.
 * `tools/wine-smoke.sh` registers no fixture: `com_servers` does that
   through the daemon, under Wine as on the guests.
 * The description of `com_members` says that the list of an object
@@ -3697,6 +3700,22 @@ in the session.
 
 The runs on the two guests were made at the same time. Under Wine the
 2 tests named above are skipped beside the 29 and 56 of "Arrays".
+
+**The shutdown.** Both guests reached the screen "It's now safe to
+turn off your computer" at the first `vmctl.py VM shutdown`. What
+`SYS_HEALTH` reported before it, and what the sessions held:
+
+| | Windows 98 SE | Windows 95 retail |
+| :--- | :--- | :--- |
+| `tick` | 4311590 (72 minutes) | 1745678 (29 minutes) |
+| `restarts` of the worker | 18 | 9 |
+| replacements of the daemon | none | none |
+| full runs of `tests/live`, with the tests that raise an exception in the worker and those that end a process | 2 (that of the table, and the control run with the scope of a module) | 1 |
+| other runs | the 24 new tests twice, the six control changes above, the control run of 7 tests, the measurement of "The wait of the bridge and the clock of the guest" | the 24 new tests once, the same measurement |
+
+For the `FatalExit` of Windows 98 SE ("Arrays") this is one shutdown
+after a session without a replacement of the daemon and with the tests
+of faults. It decides nothing alone.
 
 **Not covered.**
 

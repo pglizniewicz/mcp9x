@@ -503,7 +503,8 @@ async def test_a_slow_guest_clock_that_passes_zero_is_waited_for(
     # The tick count of the guest is a u32 and starts again at zero after
     # 49.7 days. At a quarter of the speed of the host the E_TIMEOUT comes
     # after 0.8 s. The bridge asks for the count after 0.3 s, when it is
-    # 35 below 2**32, and after 0.6 s, when it is 40.
+    # 35 below 2**32, and after 0.6 s, when it is 40. It would ask a
+    # third time after 0.825 s, which a slow host can reach first.
     client = make_client(deadline_margin=0.1)
     await client.connect()
     guest.clock_rate = 0.25
@@ -511,7 +512,7 @@ async def test_a_slow_guest_clock_that_passes_zero_is_waited_for(
     with pytest.raises(GuestError) as caught:
         await client.request(proto.DBG_IO_ECHO, echo_after(3000), timeout_ms=200)
     assert caught.value.status == proto.E_TIMEOUT
-    assert sent(guest, proto.SYS_HEALTH) == 2
+    assert sent(guest, proto.SYS_HEALTH) >= 2
     assert (client.timeouts, client.drops) == (0, 0)
 
 
