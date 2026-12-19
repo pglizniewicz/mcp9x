@@ -1085,9 +1085,14 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "two entries with the same id. `name` keeps only the members "
             "whose name contains that text. `truncated` is true when the "
             "object has more than `max_items` members; `count` is the number "
-            "that the daemon sent. An object without type information gives "
-            "E_HRESULT at the step COM_STEP_TYPEINFO. The tool calls the "
-            "object for its type information; it calls no member. " + _TIMEOUT_REF
+            "that the daemon sent. The entries are the members as com_call, "
+            "com_get and com_set take them: of an object with a dual "
+            "interface the list is the dispatch view, with the result of a "
+            "function as its type and not as a parameter, and the functions "
+            "of IUnknown and IDispatch are left out. An object without type "
+            "information gives E_HRESULT at the step COM_STEP_TYPEINFO. The "
+            "tool calls the object for its type information; it calls no "
+            "member. " + _TIMEOUT_REF
         ),
         annotations=READ_ONLY,
     )

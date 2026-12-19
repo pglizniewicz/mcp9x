@@ -1,6 +1,7 @@
 """Live tests of the COM commands (docs/PROTOCOL.md, COM) at the level of
 the protocol: frames over a Link. One test calls tools of the bridge:
 test_a_tool_of_the_bridge_waits_for_such_a_release_after_its_session_was_replaced.
+The tests of the COM tools themselves are in test_com_tools.py.
 
 They need the two test servers that the fixture `com_servers` registers:
 MCP9X.ModalSrv (MODALSRV.EXE, a local server that ends with its last
@@ -3641,10 +3642,12 @@ def test_get_active_attaches_to_a_running_server(
     # test fails before that call, PROC_KILL ends the server. Under Wine
     # the class of a server that was ended that way could not be created
     # in the 12 s that a check tried (0x800706BA); on Windows 95 retail
-    # and Windows 98 SE the next COM_CREATE made an object. This is the
-    # last test of the file, so that no test creates the local server
-    # after it (docs/TESTING.md, "The unload of in-process servers by the
-    # worker").
+    # and Windows 98 SE the next COM_CREATE made an object
+    # (docs/TESTING.md, "The unload of in-process servers by the
+    # worker"). This is the last test of the file, so that no test of
+    # the file creates the local server after it. The tests of
+    # test_com_tools.py and test_scenarios.py do: under Wine they fail
+    # after a failure of this test.
     payload = procmsg.pack_proc_exec(
         0,
         0,

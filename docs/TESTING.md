@@ -3520,3 +3520,200 @@ the host and 2005 ms of the guest, and its scenarios returned `pending`
 * The UI tools and `proc_exec` with a wait on a slow clock: they use
   the same wait of `PendingRequest`, and only the COM tool and the
   echo commands of the model were run with a rate below 1.
+
+### The COM tools on the guests
+
+The checks of this section were made on 2026-12-19, with the daemon of
+"Arrays" (commit `8aad185`; no file of `src/` changed) and the bridge
+of the section above.
+
+**The tests.** `tests/live/test_com_tools.py` has 21 tests of the eight
+COM tools. They call the tools through the MCP server of the bridge,
+which runs in the process of the test (`guest_run` in `conftest.py`),
+against the daemon of the guest: no model of the daemon takes part,
+where "The COM tools of the bridge" above had the model only. Seven of
+the functions run once with the local server `MCP9X.ModalSrv` and once
+with the in-process server `MCP9X.TestSrv`.
+
+| Test | What it shows |
+| :--- | :--- |
+| `test_a_json_argument_reaches_the_server_as_the_type_that_the_tool_names` (2) | 29 JSON arguments, each read by `Describe` of the test object as the type that the tool description names for its form: a bare number, text, boolean and `null`, the forms with `type` (`empty`, `i2`, `i4`, `ui1`, `r4`, `r8`, `bstr`, `bool`, `cy`, `date`, `error`, an object without a handle), a list, a list of lists, an array with a lower bound, and an array of two dimensions with and without elements |
+| `test_a_value_comes_back_in_the_json_form_of_its_type` (2) | 23 arguments of `Echo` and the JSON of each result, the type of the JSON value included; a text with characters that no ANSI code page has together; an array of two dimensions with 2 rows and no columns comes back as `rows: []`, `columns: 0`, `row_count: 2`; `{type: missing}` arrives as the `VT_ERROR` 0x80020004; a method without a result gives `{type: empty}` |
+| `test_a_property_is_read_and_set` (2) | `com_set` and `com_get` of `Value` by name and by the id that `com_set` returned; `LastPut` tells that a value was set with `PUT`; `Counter` through `com_call`, through `com_get` and with both flags; `com_call` of a property fails with `DISP_E_MEMBERNOTFOUND` and names the flags |
+| `test_an_object_in_a_result_is_a_handle_until_its_release` (2) | the object of `Child`, of a read of `Value` and of each element of the array of `MakeObjects` is a handle that the tools take; an object as an argument is set with `PUTREF`; after `com_release` the bridge refuses the handle and sends nothing; a number that no tool returned is refused |
+| `test_com_attach_returns_the_object_of_a_running_server` (1, Windows 9x) | `com_attach` fails with `MK_E_UNAVAILABLE` while no server runs; with `MODALSRV.EXE /active` two calls return two handles of the one object, in the process that `proc_exec` started; the server ends after `Quit` and the last release |
+| `test_a_failed_call_names_the_hresult_the_step_and_the_excepinfo` (2) | the text of the error of `Raise` has the HRESULT with its name, the step and every field of the `EXCEPINFO`; a wrong argument type names the argument; an unknown name fails at `COM_STEP_NAME`; `com_call` of `Release` is refused with `E_BAD_ARGS` and a hint to `com_release`; an unknown class fails at `COM_STEP_CLASS`, the in-process class with `context: local` at `COM_STEP_CREATE` |
+| `test_com_members_lists_the_members_of_the_test_object` (2) | the 26 entries of the test object as `TEST_MEMBERS` of `test_com.py` has them, with `name`, `kinds`, `vt`, `type`, `params` and `optional`; the filter `name` and the limit `max_items`; a member called by the id of its entry; no member was called for the list |
+| `test_com_members_names_the_types_of_a_stock_class` (4) | for `Scripting.Dictionary`, `Scripting.FileSystemObject`, `WScript.Shell` and `Shell.Application`: every entry has a type name of the bridge (none is `vt N`), kinds of the four that the tools send, no more parameter names than parameters, and none of the seven ids of `IUnknown` and `IDispatch` |
+| `test_a_dictionary_of_windows_through_the_tools` (1) | `Scripting.Dictionary` used as `com_members` lists it: `Add`, `Count`, `Item` read with `com_get` and an argument and written with `com_set` (the argument before the value), `Exists`, and the arrays of `Keys` and `Items` |
+| `test_a_call_that_outlasts_its_deadline_returns_pending_and_its_result_later` (2) | with a request timeout of 2 s, `com_call` of `Child(6000)` returns `{pending, call, hint}`; `sys_health` has `HEALTH_COM_BUSY` and the state `ok`; `com_call` and `com_result` fail with `E_BUSY` until the call returns; then `com_result` has the object of `Child` as a handle that the tools take, also at a second read and without a number, and a `com_result` with another number tells that the result is of another call |
+| `test_com_members_of_a_busy_server_returns_pending_and_the_list_later` (1) | while `COMPROBE.EXE sleepcall 6000` holds the local server in a call, `com_members` returns `pending`, and `com_result` has the whole list |
+
+The tests of the stock classes are skipped where `com_create` fails at
+`COM_STEP_CLASS`, as on Windows 95 retail, which has none of the four
+classes. The test of `com_attach` and the second scenario below are
+skipped under Wine: after a failure they end the server with
+`proc_kill`, or do so as their subject, and under Wine the class of a
+server that was ended that way could not be created for a time ("The
+unload of in-process servers by the worker").
+
+`run_com()` of the module runs every test of the module and the three
+scenarios below. After the steps of a test it waits until no
+`MODALSRV.EXE` runs, and the test fails when one still does after 15 s.
+After a failure it closes a message box of `ShowModal` that is still
+open, ends a local server that still runs with `proc_kill`, and waits
+until `SYS_HEALTH` has no `HEALTH_COM_BUSY`.
+
+**The scenarios** (`tests/live/test_scenarios.py`, three tests). The
+bridge of both has the request timeout that it has without a setting,
+5 s.
+
+*A call that waits for a dialog*
+(`test_a_com_call_that_waits_for_a_dialog_returns_after_a_click_on_its_button`,
+with each of the two servers) is the exit scenario of Phase 3 in
+`PLAN.md`: "with `MODALSRV` blocking an `Invoke`, the dialog is
+dismissed through `ui_*` tools and the call completes". The steps, each
+one tool call:
+
+1. `com_create` of the class; `com_get` of `ProcessId`.
+2. `com_call` of `ShowModal("close me")` returns `pending` when the
+   request timeout has passed; the hint names `ui_click`.
+3. `ui_find_window` with the class `#32770` and the caption `MODALSRV`
+   finds one window of the process of step 1: `MODALSRV.EXE` for the
+   local server, the worker of the daemon for the in-process server.
+4. `ui_get_window_tree` of that window has a `Button` with the id 1;
+   `ui_click` of it returns `posted: true`.
+5. `com_result` with the number of step 2 fails with `E_BUSY` until the
+   call has returned, then has the value 1 (`IDOK`).
+6. `ui_find_window` finds no such window; `com_call` of `Counter`
+   returns 1; `com_release`; no `MODALSRV.EXE` runs.
+
+*A local server that does not return*
+(`test_a_local_server_that_does_not_return_is_ended_with_proc_kill`,
+Windows 9x): `com_call` of `Sleep(120000)` returns `pending` and the
+hint names `proc_kill`; `proc_list` has one `MODALSRV.EXE`, with the
+process id that `ProcessId` returned; after `proc_kill` of it
+`com_result` has the status `E_HRESULT` with 0x800706BE
+(`RPC_S_CALL_FAILED`) at `COM_STEP_INVOKE` and the note that the server
+process ended while the call waited; a call through the handle fails
+with 0x800706BA (`RPC_S_SERVER_UNAVAILABLE`) and the text that the
+handle still needs `com_release`; after the release `com_create` starts
+a new server.
+
+**Control changes**, one at a time, each run against the named test on
+Windows 98 SE and taken back:
+
+| Change | Failed |
+| :--- | :--- |
+| `comjson.py`: a result of two dimensions without elements has no `row_count` | `test_a_value_comes_back_in_the_json_form_of_its_type`, both servers |
+| `comjson.py`: the objects inside an array of a result are not added to the handles of the bridge | `test_an_object_in_a_result_is_a_handle_until_its_release`, both servers ("is no handle of the session") |
+| `tools_com.py`: the object of a late result is not added to the handles of the bridge | `test_a_call_that_outlasts_its_deadline_returns_pending_and_its_result_later`, both servers |
+| `tools_com.py`: `com_release` leaves the handle with the bridge | `test_an_object_in_a_result_is_a_handle_until_its_release`, both servers: the daemon refused the handle with `E_BAD_ARGS`, where the test expects the refusal of the bridge |
+| the scenario of the dialog does not call `ui_click` | both tests of the scenario, in the wait for the late result ("call 6 runs after 30 s") |
+| the scenario of the server does not call `proc_kill` | the test, in the same wait |
+
+The run of the 24 tests on that guest after these six passed.
+
+**What `com_members` returned for the stock classes.** Windows 98 SE:
+
+| Class | Type | Entries | Types (`vt`) | Most parameters |
+| :--- | :--- | ---: | :--- | ---: |
+| `Scripting.Dictionary` | `IDictionary` | 14 | `I4` (3), `BOOL` (11), `VARIANT` (12), `VOID` (24), `USERDEFINED` (29) | 2 |
+| `Scripting.FileSystemObject` | `IFileSystem` | 25 | `BSTR` (8), `BOOL` (11), `VOID` (24), `PTR` (26) | 4 |
+| `WScript.Shell` | `IWshShell` | 9 | `BSTR` (8), `DISPATCH` (9), `VARIANT` (12), `INT` (22), `VOID` (24), `PTR` (26) | 4 |
+| `Shell.Application` | `IShellDispatch` | 23 | `DISPATCH` (9), `VOID` (24), `PTR` (26) | 4 |
+
+Wine: `IDictionary` with 14 entries, `IFileSystem3` with 27,
+`IWshShell3` with 15 and `IShellDispatch6` with 39 entries and at most
+5 parameters. The types are those of the table; `WScript.Shell` has
+`BOOL` as well, and `Shell.Application` `I4`, `BOOL` and `VARIANT`.
+`Item` of `Scripting.Dictionary` has the three kinds `get`, `put` and
+`putref` on Windows 98 SE and under Wine. The members of the model of
+the bridge tests (`fakecom.py`) have none of the types `INT` (22),
+`PTR` (26) and `USERDEFINED` (29).
+
+**A failure under Wine and the tests after it.** After a failure the
+steps of `run_com()` end a local server that still runs with
+`proc_kill`. Under Wine the later tests that create the local server
+then fail with 0x800706BA, in `test_com_tools.py` and in
+`test_scenarios.py`. Of such a run the first failure is the one to
+read. One run under Wine, made while the tests were written, shows it:
+the first test with the local server failed by a fault of a helper of
+the tests, and `com_create` of the local server failed with 0x800706BA
+in each of the 8 later tests that called it. The cleanup of
+`test_get_active_attaches_to_a_running_server`, the last test of
+`test_com.py`, ends the server in the same way when that test fails
+before its `Quit`; the comment of the test says so.
+
+**A limit of the address space and Wine.** The first full run under
+Wine for this section had `ulimit -v 8000000` before
+`tools/headless.sh tools/wine-smoke.sh`, and one test failed
+(1 failed, 289 passed, 31 skipped):
+`test_memory_of_the_daemon_starts_with_the_exe_header`.
+`proc_read_memory` of the worker at 0x400000 returned the first bytes
+of an ELF file for x86-64 with the entry address 0x7D7D00000000, not
+the `MZ` of the EXE, and the run had printed "preloader: Warning:
+failed to reserve range 0000000000110000-0000000200000000". That test
+alone passed without the limit, without the warning, and failed with
+the limit, with the warning. The full runs under Wine of the earlier
+sections had no such limit. `tools/wine-smoke.sh` now takes
+`PYTEST_VMEM_KB` and sets the limit for pytest alone (`prlimit --as`):
+with 8000000 the test passed and no warning was printed; with 60000 the
+pytest command ended at once with an error of `uv`, after the daemon
+had started. The figures of the stock classes under Wine above are
+from a run of the 24 new tests with the limit before the script
+(22 passed, 2 skipped); the two full runs of the table below had
+`PYTEST_VMEM_KB=8000000`.
+
+**Other changes of this section.**
+
+* The fixture `com_servers` has session scope: three modules use the
+  two servers, and a run copies and registers them once. A control run
+  with the scope of a module (7 tests of the three modules on Windows
+  98 SE) passed as well, so no test shows that the wider scope is
+  needed.
+* `tools/wine-smoke.sh` registers no fixture: `com_servers` does that
+  through the daemon, under Wine as on the guests.
+* The description of `com_members` says that the list of an object
+  with a dual interface is its dispatch view and has no functions of
+  `IUnknown` and `IDispatch`.
+* The comment of `test_get_active_attaches_to_a_running_server` said
+  that no test creates the local server after it. That holds for the
+  tests of `test_com.py` only now.
+
+**The results.** `tests/live` has 321 tests. The daemon on the guests
+was the debug build of `8aad185` in every run; no daemon was replaced
+in the session.
+
+| Check | Result |
+| :--- | :--- |
+| `make`, `make hosttest`, `make check-proto`, `make cppcheck`, `make analyze`, `make lint` | passed; `make hosttest` has 1437 checks |
+| `bridge/tests` | 960 passed |
+| `make fixsmoke` | passed |
+| `tests/live` on Windows 95 retail, debug build | 306 passed, 15 skipped (13 of them the tests of the stock classes), 301 s |
+| `tests/live` on Windows 98 SE, debug build | 319 passed, 2 skipped, 302 s |
+| `tests/live` under Wine, debug build | 290 passed, 31 skipped, 301 s, no heap message |
+| `tests/live` under Wine, release build | 263 passed, 58 skipped, 250 s, no heap message |
+
+The runs on the two guests were made at the same time. Under Wine the
+2 tests named above are skipped beside the 29 and 56 of "Arrays".
+
+**Not covered.**
+
+* `sys_reset` as the way out of a call that does not return in an
+  in-process server, the third step of the hint of a `pending` result:
+  no test of `tests/live` restarts Windows.
+* The late result of a creation or of a release through the tools.
+  `com_create` of the local server returned `pending` under Wine when
+  it had the request timeout of 2 s; the tests with a short request
+  timeout now give it 15 s more, and none reads such a result.
+* `com_attach` and the scenario with `proc_kill` under Wine (skipped).
+* The stock classes on Windows 95 retail, which has none of the four:
+  on that system the tools ran with the two servers of the project
+  only.
+* `ui_window_action` with `close` as the way to close the dialog, which
+  the hint names beside `ui_click`: only the steps after a failure call
+  it, and no test checks its outcome.
+* A run of these tests on a guest whose clock is slow: see "Not
+  covered" of the section above.
+* The other five systems of the full test set.

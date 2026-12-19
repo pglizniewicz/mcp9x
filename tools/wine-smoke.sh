@@ -14,7 +14,7 @@
 #
 # Uses its own prefix in .cache/wine, so ~/.wine is not touched.
 #
-# Usage: tools/wine-smoke.sh [EXE] [pytest arguments...]
+# Usage: [PYTEST_VMEM_KB=N] tools/wine-smoke.sh [EXE] [pytest arguments...]
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -61,8 +61,21 @@ until python3 -I -c "import socket; socket.create_connection(('127.0.0.1', $PORT
 done
 
 echo "wine-smoke: running the live tests"
-uv run --project "$ROOT/bridge" pytest "$ROOT/tests/live" \
-    --guest 127.0.0.1 --guest-port "$PORT" "$@"
+# PYTEST_VMEM_KB, when set, is an address space limit in kB for pytest
+# alone: a test that builds a value of any size then fails with
+# MemoryError and does not use up the memory of the host. A limit on the
+# whole script (`ulimit -v` before it) changes what is tested: with
+# 8000000 kB the preloader of Wine could not reserve its address range,
+# and a read of 0x400000 in the worker returned the header of an ELF file
+# and not that of the EXE (docs/TESTING.md, "The COM tools on the guests").
+if [ -n "${PYTEST_VMEM_KB:-}" ]; then
+    prlimit --as="$((PYTEST_VMEM_KB * 1024))" \
+        uv run --project "$ROOT/bridge" pytest "$ROOT/tests/live" \
+        --guest 127.0.0.1 --guest-port "$PORT" "$@"
+else
+    uv run --project "$ROOT/bridge" pytest "$ROOT/tests/live" \
+        --guest 127.0.0.1 --guest-port "$PORT" "$@"
+fi
 result=$?
 
 echo "wine-smoke: stopping the daemon"

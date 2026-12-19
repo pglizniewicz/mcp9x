@@ -1,9 +1,14 @@
-"""The exit scenarios of phase 2, through the tools of the bridge.
+"""The exit scenarios of phases 2 and 3, through the tools of the bridge.
 
 Each test drives a program of the guest with the MCP tools only: no
-screenshot and no synthetic input. The tests need a Windows 9x guest
-(the common-control tools need its shared arena) and the fixture
-HANG32.EXE in C:\\MCP9X; on another daemon they are skipped.
+screenshot and no synthetic input. The scenarios of phase 2 need a
+Windows 9x guest (the common-control tools need its shared arena) and
+the fixture HANG32.EXE in C:\\MCP9X; on another daemon they are skipped.
+
+The scenarios of phase 3 are at the end: a COM call that does not
+return, and the two ways that the hint of the tool names to make it
+return. They need the test servers of the fixture `com_servers`
+(tests/live/conftest.py).
 
     uv run --project bridge pytest tests/live/test_scenarios.py --guest 10.0.9.98
 """
@@ -17,10 +22,23 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from mcp9x_bridge import proto
 from mcp9x_bridge.errors import BridgeError
+from test_com_tools import (
+    CREATE_MS,
+    LOCAL,
+    SERVERS,
+    as_pid,
+    boxes,
+    create,
+    late_result,
+    run_com,
+    server_pids,
+    value_of,
+)
 
 if TYPE_CHECKING:
-    from conftest import Guest, GuestRun
+    from conftest import ComServers, Guest, GuestRun
 
 TEST_KEY = "Software\\MCP9X-Test"
 NOTE_PATH = "C:\\MCP9X\\SCENARIO.TXT"
@@ -478,3 +496,104 @@ def test_a_window_that_does_not_answer_fails_alone(guest_run: GuestRun) -> None:
             await attempt(guest, "proc_kill", pid=pid)
 
     run_on_windows_9x(guest_run, scenario)
+
+
+# -- COM: a call that does not return -----------------------------------
+#
+# The hint of a com_* tool that returns `pending` names what to do, in
+# this order: look at the windows of the guest and close the dialog that
+# the call waits for; end the process of a local server that does not
+# return; restart Windows for an in-process server that does not return.
+# The first two are the scenarios here. The bridge has the request
+# timeout that it has without a setting.
+
+IDOK = 1
+
+
+@SERVERS
+def test_a_com_call_that_waits_for_a_dialog_returns_after_a_click_on_its_button(
+    guest_run: GuestRun, com_servers: ComServers, server: str
+) -> None:
+    """The exit scenario of phase 3 (PLAN.md): ShowModal of the test
+    object shows a message box and returns when the box is closed. The
+    box of the local server belongs to MODALSRV.EXE, that of the
+    in-process server to the worker of the daemon.
+    """
+
+    async def scenario(guest: Guest) -> None:
+        handle = await create(guest, server, timeout_ms=CREATE_MS)
+        pid = as_pid(await value_of(guest, "com_get", handle, "ProcessId"))
+        began = time.monotonic()
+        answer = await guest.call(
+            "com_call", handle=handle, member="ShowModal", args=["close me"]
+        )
+        print(f"pending after {time.monotonic() - began:.1f} s")
+        assert answer["pending"] is True, answer
+        assert "ui_click" in answer["hint"]
+        call = answer["call"]
+
+        async def box_of_the_server() -> list[dict[str, Any]]:
+            return [box for box in await boxes(guest) if box["pid"] == pid]
+
+        (box,) = await wait_for(box_of_the_server, "the message box of ShowModal")
+        button = control(await children(guest, box["hwnd"]), "Button", IDOK)
+        clicked = await guest.call("ui_click", hwnd=button)
+        assert clicked["posted"] is True
+        late = await late_result(guest, call)
+        assert (late["state"], late["call"], late["ok"]) == ("this", call, True), late
+        assert late["value"] == IDOK, late
+        assert not await box_of_the_server()
+        # The object is as before the call, and the server of its own
+        # process ends with it (run_com waits for that).
+        assert await value_of(guest, "com_call", handle, "Counter") == 1
+        await guest.call("com_release", handle=handle)
+
+    run_com(guest_run, scenario, proto.DEFAULT_TIMEOUT_MS)
+
+
+def test_a_local_server_that_does_not_return_is_ended_with_proc_kill(
+    guest_run: GuestRun, com_servers: ComServers
+) -> None:
+    async def scenario(guest: Guest) -> None:
+        # Under Wine the class of a server that proc_kill has ended cannot
+        # be created for a time (tests/live/test_com.py,
+        # test_get_active_attaches_to_a_running_server).
+        guest.need_win9x("the HRESULTs are those of the OLE of Windows 9x")
+        handle = await create(guest, LOCAL, timeout_ms=CREATE_MS)
+        pid = as_pid(await value_of(guest, "com_get", handle, "ProcessId"))
+        answer = await guest.call(
+            "com_call", handle=handle, member="Sleep", args=[120000]
+        )
+        assert answer["pending"] is True, answer
+        assert "proc_kill" in answer["hint"]
+        # The server is the process that proc_list shows.
+        assert await server_pids(guest) == [pid]
+        await guest.call("proc_kill", pid=pid)
+        # The call returns: within 1 s on Windows 95, 3 to 4 s after the
+        # end of the process on Windows 98, 98 SE and Me (docs/TESTING.md,
+        # M11).
+        late = await late_result(guest, answer["call"])
+        assert (late["state"], late["status"], late["ok"]) == (
+            "this",
+            "E_HRESULT",
+            False,
+        ), late
+        assert late["error"] == {
+            "hresult": "0x800706BE",
+            "name": "RPC_S_CALL_FAILED",
+            "step": "COM_STEP_INVOKE",
+        }, late
+        assert "The server process ended while the call waited." in late["note"]
+        # The handle is still one: a call through it fails at once, and
+        # its release does not wait.
+        text = await guest.error("com_call", handle=handle, member="Counter")
+        assert "HRESULT 0x800706BA (RPC_S_SERVER_UNAVAILABLE)" in text, text
+        assert "still needs com_release" in text, text
+        await guest.call("com_release", handle=handle)
+        assert not await server_pids(guest)
+        # A new object starts a new server.
+        again = await create(guest, LOCAL, timeout_ms=CREATE_MS)
+        assert await value_of(guest, "com_call", again, "Counter") == 1
+        await guest.call("com_release", handle=again)
+
+    run_com(guest_run, scenario, proto.DEFAULT_TIMEOUT_MS)

@@ -42,12 +42,14 @@ tools of a server built in this process. Their rules:
 * A test that needs a window is skipped when the program shows none
   (Wine without a display).
 
-The tests of the COM commands (test_com.py) use the fixture `com_servers`.
-It copies MODALSRV.EXE and TESTSRV.DLL from build/fixtures to the guest
-and registers them, and copies HANG16.EXE and COMPROBE.EXE, which some
-tests run; after the last test of the module it removes the registration
-and the files. Without CAP_COM in the hello, or without these files on
-the host (`make fixtures`), these tests are skipped.
+The tests of the COM commands (test_com.py), of the COM tools
+(test_com_tools.py) and the COM scenarios of test_scenarios.py use the
+fixture `com_servers`. It copies MODALSRV.EXE and TESTSRV.DLL from
+build/fixtures to the guest and registers them, and copies HANG16.EXE and
+COMPROBE.EXE, which some tests run; after the last test of the run it
+removes the registration and the files. Without CAP_COM in the hello, or
+without these files on the host (`make fixtures`), these tests are
+skipped.
 """
 
 from __future__ import annotations
@@ -60,7 +62,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar
 
 import pytest
 from mcp import Client
@@ -628,7 +630,16 @@ class Guest:
 
 
 Scenario = Callable[[Guest], Awaitable[None]]
-GuestRun = Callable[[Scenario], None]
+
+# The request timeout of the bridge in a tool test: room for a file read
+# of 1 MiB over the network of a VM.
+REQUEST_TIMEOUT_MS = 20000
+
+
+class GuestRun(Protocol):
+    def __call__(
+        self, scenario: Scenario, *, request_timeout_ms: int = REQUEST_TIMEOUT_MS
+    ) -> None: ...
 
 
 @pytest.fixture
@@ -638,11 +649,16 @@ def guest_run(
     """Runs a coroutine with a `Guest`: `guest_run(scenario)`.
 
     The bridge of the run has every write class on; the classes of the
-    daemon are those of its MCP9X.INI.
+    daemon are those of its MCP9X.INI. `request_timeout_ms` is the
+    request timeout of that bridge: a test of a COM call that outlasts
+    its deadline gives a shorter one, because the tool returns `pending`
+    only when that time has passed.
     """
     host, port = guest_address
 
-    def run(scenario: Scenario) -> None:
+    def run(
+        scenario: Scenario, *, request_timeout_ms: int = REQUEST_TIMEOUT_MS
+    ) -> None:
         async def main() -> None:
             client = GuestClient(host, port, secret, connect_timeout=answer_timeout)
             config = Config(
@@ -650,8 +666,7 @@ def guest_run(
                 port=port,
                 secret=secret,
                 connect_timeout=answer_timeout,
-                # Room for a file read of 1 MiB over the network of a VM.
-                request_timeout_ms=20000,
+                request_timeout_ms=request_timeout_ms,
                 write_classes=proto.W_GENERAL
                 | proto.W_PROCMEM
                 | proto.W_PORT
@@ -743,15 +758,17 @@ async def _run_server(client: GuestClient, servers: ComServers, switch: str) -> 
     return int(str(result["exit_code"]))
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def com_servers(
     guest_address: tuple[str, int], secret: bytes, answer_timeout: float
 ) -> Iterator[ComServers]:
-    """Registers MODALSRV.EXE and TESTSRV.DLL on the guest for one module.
+    """Registers MODALSRV.EXE and TESTSRV.DLL on the guest for the run.
 
     HANG16.EXE and COMPROBE.EXE are copied to the same directory. The
     fixture has a session of its own while it sets up and while it cleans
-    up, and none in between: the tests open theirs.
+    up, and none in between: the tests open theirs. Three modules use
+    it, and the servers stay registered from the first test that asks
+    for them to the end of the run.
     """
     missing = [name for name in COM_FILES if not (FIXTURES / name).is_file()]
     if missing:
