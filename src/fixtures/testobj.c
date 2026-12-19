@@ -68,6 +68,44 @@
  *   Linger(ms)       returns no value. From then on the Release of the
  *                    last reference to this object sleeps for ms
  *                    milliseconds before it frees the object.
+ *   Describe(what)   returns the text of the argument as a VT_BSTR, in
+ *                    the notation of describe.h: the type and the value,
+ *                    and of an array the bounds and every element, read
+ *                    with SafeArrayGetElement. A text of more than 4000
+ *                    characters gives DISP_E_OVERFLOW.
+ *   MakeTyped(vt, n, [lower], [label])  a one-dimensional SAFEARRAY of
+ *                    the element type vt with n elements (0 to 10000)
+ *                    from the index lower (0 when absent). The result has
+ *                    the type VT_ARRAY | vt, or with label the type
+ *                    VT_ARRAY | label, which then does not say what the
+ *                    array has: for a test of a reader, in the process
+ *                    of the server only. Element k, counted from 0:
+ *                    VT_I2, VT_I4 and VT_UI1 the number k; VT_BOOL true
+ *                    for an odd k; VT_ERROR the SCODE 0x80040000 + k;
+ *                    VT_R4 the number with the bits 0x3F000000 + k (0.5
+ *                    for k 0); VT_R8 the number whose high half is
+ *                    0x3FE00000 and whose low half is k; VT_DATE the same
+ *                    with the high half 0x3FD00000; VT_CY the amount
+ *                    k + 0.5; VT_BSTR the text "s" and k;
+ *                    VT_VARIANT the VT_I4 k; VT_DISPATCH and VT_UNKNOWN a
+ *                    new object each. For another type the low byte of
+ *                    each element is k. A type that SafeArrayCreate makes
+ *                    no array of gives DISP_E_BADVARTYPE.
+ *   MakeNested(levels)  a SAFEARRAY of VARIANT with one element, which is
+ *                    such an array again, levels (1 to 8) deep; the
+ *                    innermost element is the VT_I4 7.
+ *   MakeGrid(dims)   a SAFEARRAY of VARIANT with dims (1 to 3)
+ *                    dimensions. Dimension d, counted from 1, has the
+ *                    lower bound 10 * d and d + 1 elements. The element
+ *                    at the indexes (i, j, k) is the VT_I4
+ *                    i * 10000 + j * 100 + k, with 0 for an index that
+ *                    the array does not have.
+ *   MakeMixed(objects, texts, chars, [ms])  a SAFEARRAY of VARIANT,
+ *                    lower bound 0: first `objects` (0 to 100) new
+ *                    objects as VT_DISPATCH, then `texts` (0 to 1000)
+ *                    VT_BSTR of `chars` (0 to 65535) times the letter x,
+ *                    then `objects` new objects again. With ms it sleeps
+ *                    for ms milliseconds first.
  *   Hidden()         returns the VT_I4 7. The type library gives the
  *                    function the flag FUNCFLAG_FRESTRICTED; GetIDsOfNames
  *                    and Invoke of the object treat it like any other
@@ -97,6 +135,7 @@
 #include <string.h>
 #include "modalsrv.h"
 #include "testobj.h"
+#include "describe.h"
 
 #define BOX_CAPTION     "MODALSRV"
 #define SOURCE_W        L"MCP9X.TestObj"
@@ -160,6 +199,18 @@ const TestFunc g_testobj_funcs[] = {
       { VT_I4, VT_EMPTY, VT_EMPTY }, { "kind", NULL, NULL }, 0 },
     { "Linger", DISPID_LINGER, INVOKE_FUNC, VT_VOID, 1, 0,
       { VT_I4, VT_EMPTY, VT_EMPTY }, { "ms", NULL, NULL }, 0 },
+    { "Describe", DISPID_DESCRIBE, INVOKE_FUNC, VT_BSTR, 1, 0,
+      { VT_VARIANT, VT_EMPTY, VT_EMPTY }, { "what", NULL, NULL }, 0 },
+    { "MakeTyped", DISPID_MAKETYPED, INVOKE_FUNC, VT_VARIANT, 4, 2,
+      { VT_I4, VT_I4, VT_VARIANT, VT_VARIANT }, { "vt", "n", "lower", "label" },
+      0 },
+    { "MakeNested", DISPID_MAKENESTED, INVOKE_FUNC, VT_VARIANT, 1, 0,
+      { VT_I4, VT_EMPTY, VT_EMPTY }, { "levels", NULL, NULL }, 0 },
+    { "MakeGrid", DISPID_MAKEGRID, INVOKE_FUNC, VT_VARIANT, 1, 0,
+      { VT_I4, VT_EMPTY, VT_EMPTY }, { "dims", NULL, NULL }, 0 },
+    { "MakeMixed", DISPID_MAKEMIXED, INVOKE_FUNC, VT_VARIANT, 4, 1,
+      { VT_I4, VT_I4, VT_I4, VT_VARIANT }, { "objects", "texts", "chars", "ms" },
+      0 },
     { "Hidden", DISPID_HIDDEN, INVOKE_FUNC, VT_I4, 0, 0, NOP, NONAMES,
       FUNCFLAG_FRESTRICTED },
     { "Release", DISPID_BASERELEASE, INVOKE_FUNC, VT_I4, 0, 0, NOP, NONAMES,
@@ -551,6 +602,306 @@ static HRESULT make_objects(long n, VARIANT *result)
     return S_OK;
 }
 
+/* Describe(what): see the comment at the top of the file. */
+static HRESULT describe(const VARIANT *what, VARIANT *result)
+{
+    static DescText s_text;     /* too large for the stack of a call */
+    VARIANT value;
+    HRESULT hr;
+
+    VariantInit(&value);
+    hr = VariantCopyInd(&value, (VARIANT *)what);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    s_text.len = 0;
+    s_text.cut = FALSE;
+    s_text.text[0] = 0;
+    desc_value(&s_text, &value, 0);
+    VariantClear(&value);
+    if (s_text.cut) {
+        return DISP_E_OVERFLOW;
+    }
+    if (result) {
+        V_BSTR(result) = SysAllocStringLen(s_text.text, s_text.len);
+        if (!V_BSTR(result)) {
+            return E_OUTOFMEMORY;
+        }
+        V_VT(result) = VT_BSTR;
+    }
+    return S_OK;
+}
+
+/* Puts element k of MakeTyped at the index idx of the array. */
+static HRESULT put_typed(SAFEARRAY *psa, VARTYPE vt, long idx, long k)
+{
+    BYTE raw[32];
+    VARIANT v;
+    OLECHAR text[16];
+    char ansi[16];
+    IDispatch *obj;
+    BSTR s;
+    HRESULT hr;
+    int i;
+
+    memset(raw, 0, sizeof(raw));
+    switch (vt) {
+    case VT_I2:
+        *(SHORT *)raw = (SHORT)k;
+        break;
+    case VT_I4:
+        *(LONG *)raw = k;
+        break;
+    case VT_UI1:
+        raw[0] = (BYTE)k;
+        break;
+    case VT_BOOL:
+        *(VARIANT_BOOL *)raw = (k & 1) ? VARIANT_TRUE : VARIANT_FALSE;
+        break;
+    case VT_ERROR:
+        *(LONG *)raw = (LONG)(0x80040000UL + (ULONG)k);
+        break;
+    case VT_R4:
+        /* The bits of the numbers, so that this module has no floating
+           point code. */
+        *(ULONG *)raw = 0x3F000000UL + (ULONG)k;
+        break;
+    case VT_R8:
+        ((ULONG *)raw)[0] = (ULONG)k;
+        ((ULONG *)raw)[1] = 0x3FE00000UL;
+        break;
+    case VT_DATE:
+        ((ULONG *)raw)[0] = (ULONG)k;
+        ((ULONG *)raw)[1] = 0x3FD00000UL;
+        break;
+    case VT_CY:
+        /* The amount times 10000, as a 64-bit integer. */
+        *(ULONG *)raw = (ULONG)k * 10000UL + 5000UL;
+        break;
+    case VT_BSTR:
+        wsprintfA(ansi, "s%ld", k);
+        for (i = 0; ansi[i]; i++) {
+            text[i] = (OLECHAR)ansi[i];
+        }
+        s = SysAllocStringLen(text, (UINT)i);
+        if (!s) {
+            return E_OUTOFMEMORY;
+        }
+        /* For a BSTR and for an object SafeArrayPutElement takes the
+           pointer itself, and copies the text or adds a reference. */
+        hr = SafeArrayPutElement(psa, &idx, s);
+        SysFreeString(s);
+        return hr;
+    case VT_DISPATCH:
+    case VT_UNKNOWN:
+        obj = testobj_create();
+        if (!obj) {
+            return E_OUTOFMEMORY;
+        }
+        hr = SafeArrayPutElement(psa, &idx, obj);
+        obj->lpVtbl->Release(obj);
+        return hr;
+    case VT_VARIANT:
+        VariantInit(&v);
+        V_VT(&v) = VT_I4;
+        V_I4(&v) = k;
+        return SafeArrayPutElement(psa, &idx, &v);
+    default:
+        raw[0] = (BYTE)k;
+        break;
+    }
+    return SafeArrayPutElement(psa, &idx, raw);
+}
+
+/* MakeTyped(vt, n, [lower], [label]): see the comment at the top of the
+   file. label is 0 for none. */
+static HRESULT make_typed(long vt, long n, long lower, long label,
+                          VARIANT *result)
+{
+    SAFEARRAYBOUND bound;
+    SAFEARRAY *psa;
+    HRESULT hr = S_OK;
+    long k;
+
+    if (vt <= 0 || vt > 0x0FFF || n < 0 || n > MAX_ELEMENTS || label < 0 ||
+        label > 0x0FFF) {
+        return E_INVALIDARG;
+    }
+    bound.lLbound = lower;
+    bound.cElements = (ULONG)n;
+    psa = SafeArrayCreate((VARTYPE)vt, 1, &bound);
+    if (!psa) {
+        return DISP_E_BADVARTYPE;
+    }
+    if (psa->cbElements > 32) {
+        SafeArrayDestroy(psa);
+        return DISP_E_BADVARTYPE;
+    }
+    for (k = 0; k < n && SUCCEEDED(hr); k++) {
+        hr = put_typed(psa, (VARTYPE)vt, lower + k, k);
+    }
+    if (FAILED(hr) || !result) {
+        SafeArrayDestroy(psa);
+        return hr;
+    }
+    V_VT(result) = (VARTYPE)(VT_ARRAY | (label ? label : vt));
+    V_ARRAY(result) = psa;
+    return S_OK;
+}
+
+/* MakeNested(levels): see the comment at the top of the file. */
+static HRESULT make_nested(long levels, VARIANT *result)
+{
+    SAFEARRAYBOUND bound;
+    SAFEARRAY *psa;
+    VARIANT v;
+    HRESULT hr;
+    long zero = 0;
+    long level;
+
+    if (levels < 1 || levels > 8) {
+        return E_INVALIDARG;
+    }
+    VariantInit(&v);
+    V_VT(&v) = VT_I4;
+    V_I4(&v) = 7;
+    bound.lLbound = 0;
+    bound.cElements = 1;
+    for (level = 0; level < levels; level++) {
+        psa = SafeArrayCreate(VT_VARIANT, 1, &bound);
+        if (!psa) {
+            VariantClear(&v);
+            return E_OUTOFMEMORY;
+        }
+        /* SafeArrayPutElement copies v, the array of the level below
+           with it. */
+        hr = SafeArrayPutElement(psa, &zero, &v);
+        VariantClear(&v);
+        if (FAILED(hr)) {
+            SafeArrayDestroy(psa);
+            return hr;
+        }
+        V_VT(&v) = VT_ARRAY | VT_VARIANT;
+        V_ARRAY(&v) = psa;
+    }
+    if (result) {
+        *result = v;
+    } else {
+        VariantClear(&v);
+    }
+    return S_OK;
+}
+
+/* MakeGrid(dims): see the comment at the top of the file. */
+static HRESULT make_grid(long dims, VARIANT *result)
+{
+    SAFEARRAYBOUND bound[3];
+    SAFEARRAY *psa;
+    VARIANT v;
+    long idx[3];
+    long last[3];
+    HRESULT hr = S_OK;
+    long d;
+
+    if (dims < 1 || dims > 3) {
+        return E_INVALIDARG;
+    }
+    for (d = 0; d < 3; d++) {
+        bound[d].lLbound = 10 * (d + 1);
+        bound[d].cElements = (ULONG)(d + 2);
+        /* A dimension that the array does not have is walked once, with
+           the index 0. */
+        idx[d] = d < dims ? bound[d].lLbound : 0;
+        last[d] = d < dims ? bound[d].lLbound + d + 1 : 0;
+    }
+    psa = SafeArrayCreate(VT_VARIANT, (UINT)dims, bound);
+    if (!psa) {
+        return E_OUTOFMEMORY;
+    }
+    VariantInit(&v);
+    V_VT(&v) = VT_I4;
+    while (SUCCEEDED(hr)) {
+        V_I4(&v) = idx[0] * 10000 + idx[1] * 100 + idx[2];
+        hr = SafeArrayPutElement(psa, idx, &v);
+        /* The next element: the last index changes fastest. */
+        d = dims - 1;
+        while (d >= 0 && idx[d] == last[d]) {
+            idx[d] = bound[d].lLbound;
+            d--;
+        }
+        if (d < 0) {
+            break;
+        }
+        idx[d]++;
+    }
+    if (FAILED(hr) || !result) {
+        SafeArrayDestroy(psa);
+        return hr;
+    }
+    V_VT(result) = VT_ARRAY | VT_VARIANT;
+    V_ARRAY(result) = psa;
+    return S_OK;
+}
+
+/* MakeMixed(objects, texts, chars): see the comment at the top of the
+   file. */
+static HRESULT make_mixed(long objects, long texts, long chars, VARIANT *result)
+{
+    SAFEARRAYBOUND bound;
+    SAFEARRAY *psa;
+    VARIANT v;
+    BSTR text;
+    long total;
+    long i;
+    long k;
+    HRESULT hr = S_OK;
+
+    if (objects < 0 || objects > MAX_OBJECTS || texts < 0 || texts > 1000 ||
+        chars < 0 || chars > 65535) {
+        return E_INVALIDARG;
+    }
+    total = 2 * objects + texts;
+    bound.lLbound = 0;
+    bound.cElements = (ULONG)total;
+    psa = SafeArrayCreate(VT_VARIANT, 1, &bound);
+    if (!psa) {
+        return E_OUTOFMEMORY;
+    }
+    for (i = 0; i < total && SUCCEEDED(hr); i++) {
+        VariantInit(&v);
+        if (i >= objects && i < objects + texts) {
+            text = SysAllocStringLen(NULL, (UINT)chars);
+            if (!text) {
+                hr = E_OUTOFMEMORY;
+                break;
+            }
+            for (k = 0; k < chars; k++) {
+                text[k] = 'x';
+            }
+            V_VT(&v) = VT_BSTR;
+            V_BSTR(&v) = text;
+        } else {
+            V_DISPATCH(&v) = testobj_create();
+            if (!V_DISPATCH(&v)) {
+                hr = E_OUTOFMEMORY;
+                break;
+            }
+            V_VT(&v) = VT_DISPATCH;
+        }
+        /* SafeArrayPutElement copies the VARIANT: the text, or a
+           reference to the object. */
+        hr = SafeArrayPutElement(psa, &i, &v);
+        VariantClear(&v);
+    }
+    if (FAILED(hr) || !result) {
+        SafeArrayDestroy(psa);
+        return hr;
+    }
+    V_VT(result) = VT_ARRAY | VT_VARIANT;
+    V_ARRAY(result) = psa;
+    return S_OK;
+}
+
 /* The object of Exotic(5): it has IUnknown only. */
 typedef struct PlainObj {
     IUnknown unk;       /* first member, as in TestObj */
@@ -838,6 +1189,8 @@ static HRESULT invoke_method(TestObj *obj, DISPID id, WORD flags,
     UINT hi;
     long a;
     long b;
+    long c;
+    long d;
     HRESULT hr;
 
     switch (id) {
@@ -847,7 +1200,18 @@ static HRESULT invoke_method(TestObj *obj, DISPID id, WORD flags,
     case DISPID_MAKEOBJECTS:
     case DISPID_EXOTIC:
     case DISPID_LINGER:
+    case DISPID_DESCRIBE:
+    case DISPID_MAKENESTED:
+    case DISPID_MAKEGRID:
         lo = hi = 1;
+        break;
+    case DISPID_MAKETYPED:
+        lo = 2;
+        hi = 4;
+        break;
+    case DISPID_MAKEMIXED:
+        lo = 3;
+        hi = 4;
         break;
     case DISPID_COUNTER:
     case DISPID_HIDDEN:
@@ -956,6 +1320,62 @@ static HRESULT invoke_method(TestObj *obj, DISPID id, WORD flags,
             return hr;
         }
         return make_objects(a, result);
+    case DISPID_DESCRIBE:
+        return describe(&params->rgvarg[0], result);
+    case DISPID_MAKENESTED:
+    case DISPID_MAKEGRID:
+        hr = arg_long(params, 0, &a, arg_err);
+        if (FAILED(hr)) {
+            return hr;
+        }
+        return id == DISPID_MAKENESTED ? make_nested(a, result) : make_grid(a, result);
+    case DISPID_MAKETYPED:
+        hr = arg_long(params, 0, &a, arg_err);
+        if (SUCCEEDED(hr)) {
+            hr = arg_long(params, 1, &b, arg_err);
+        }
+        if (FAILED(hr)) {
+            return hr;
+        }
+        c = 0;
+        if (params->cArgs >= 3 && !is_missing(arg_at(params, 2))) {
+            hr = arg_long(params, 2, &c, arg_err);
+            if (FAILED(hr)) {
+                return hr;
+            }
+        }
+        d = 0;
+        if (params->cArgs == 4 && !is_missing(arg_at(params, 3))) {
+            hr = arg_long(params, 3, &d, arg_err);
+            if (FAILED(hr)) {
+                return hr;
+            }
+        }
+        return make_typed(a, b, c, d, result);
+    case DISPID_MAKEMIXED:
+        hr = arg_long(params, 0, &a, arg_err);
+        if (SUCCEEDED(hr)) {
+            hr = arg_long(params, 1, &b, arg_err);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = arg_long(params, 2, &c, arg_err);
+        }
+        if (FAILED(hr)) {
+            return hr;
+        }
+        if (params->cArgs == 4 && !is_missing(arg_at(params, 3))) {
+            long ms;
+
+            hr = arg_long(params, 3, &ms, arg_err);
+            if (FAILED(hr)) {
+                return hr;
+            }
+            if (ms < 0) {
+                return E_INVALIDARG;
+            }
+            Sleep((DWORD)ms);
+        }
+        return make_mixed(a, b, c, result);
     case DISPID_REJECT:
         hr = arg_long(params, 0, &a, arg_err);
         if (FAILED(hr)) {

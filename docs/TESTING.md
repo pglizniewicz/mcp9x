@@ -1104,6 +1104,11 @@ same object (`IDispatch` only):
 | `ProcessId`, `ThreadId` | where the code of the object runs |
 | `Exotic(kind)` | returns a value by `kind`: 1 `VT_UI2` 65535, 2 `VT_UI4` 4000000000, 3 `VT_I1` -5, 4 `VT_UNKNOWN` with a new test object, 5 `VT_UNKNOWN` with an object that has `IUnknown` only, 6 `VT_UNKNOWN` with a null pointer, 7 `VT_DISPATCH` with a null pointer, 8 `VT_BYREF \| VT_I4`, 9 the type number 29 (`VT_USERDEFINED`); another kind gives `E_INVALIDARG` |
 | `Linger(ms)` | from then on the `Release` of the last reference to the object sleeps `ms` before the object is freed |
+| `Describe(what)` | returns the text of its argument in the notation of `src/fixtures/describe.h`: the type and the value, and of an array the bounds and every element, each read with `SafeArrayGetElement` by its indexes |
+| `MakeTyped(vt, n, [lower], [label])` | an array of one dimension with `n` elements of the type `vt` from the index `lower`; with `label` the result says `VT_ARRAY \| label` whatever the array has |
+| `MakeNested(levels)` | an array of one element that is such an array again, `levels` deep; the innermost element is the number 7 |
+| `MakeGrid(dims)` | an array of 1 to 3 dimensions; dimension `d` has the lower bound `10 * d` and `d + 1` elements, and each element is a number made of its indexes |
+| `MakeMixed(objects, texts, chars, [ms])` | an array of `objects` new objects, then `texts` texts of `chars` characters, then `objects` new objects again; with `ms` it sleeps that long first |
 | `Hidden()` | returns 7; its function description has `FUNCFLAG_FRESTRICTED` |
 
 `MODALSRV.EXE /regserver` registers both classes (that of `TESTSRV.DLL`
@@ -1179,17 +1184,26 @@ processes and in-process, and the type information has 21 functions, of
 which only `Hidden` has a flag. `CreateTypeLib` of both systems and of
 Wine 11.23 took a function with that id for a dispatch interface.
 
+`Describe`, `MakeTyped`, `MakeNested`, `MakeGrid` and `MakeMixed` were
+added on 2026-12-19 for the arrays, and the table of functions of the
+fixture got room for a fourth parameter. `MODALCLI` with a step for the
+arrays ran on Windows 95 retail and Windows 98 SE (labels
+`win95rtm-arrays` and `win98se-arrays`): every step succeeded, and the
+type information has 26 functions, of which only `Hidden` has a flag.
+"Arrays" below has what the step found.
+
 Under Wine 11.23 (`make fixsmoke`, `tools/wine-fixtures.sh`) the run
-passes with two switches of `MODALCLI`: `/nomodal` (no `ShowModal`) and
-`/nodeferred`. Without `/nodeferred` the deferred `Raise` on the local
-server fails: Wine hands the client an `EXCEPINFO` whose
-`pfnDeferredFillIn` is the address that the function has in the server
-process. Wine also does not consult the message filter of the server
-(the call during `Reject` succeeds), and `GetTypeAttr` reports 7
-functions more than Windows does (28 with the 21 of the fixture), and
-`GetFuncDesc(21)` fails there (`MODALCLI` stops at the first failure).
+passes with three switches of `MODALCLI`: `/nomodal` (no `ShowModal`),
+`/nodeferred` and `/typedlocal`. Without `/nodeferred` the deferred
+`Raise` on the local server fails: Wine hands the client an `EXCEPINFO`
+whose `pfnDeferredFillIn` is the address that the function has in the
+server process. Without `/typedlocal` three arrays of the local server
+fail ("Arrays"). Wine also does not consult the message filter of the
+server (the call during `Reject` succeeds), and `GetTypeAttr` reports 7
+functions more than Windows does (33 with the 26 of the fixture), and
+`GetFuncDesc(26)` fails there (`MODALCLI` stops at the first failure).
 The `Release` after `Linger(400)` took 402 ms across processes and
-401 ms in-process.
+401 ms in-process on 2026-12-18.
 
 ### The probe and its procedure
 
@@ -1943,12 +1957,12 @@ No test of this section lets a deadline pass, and none calls
 `ShowModal`, `Sleep` or `Reject`; see "The deadlines of COM requests and
 the late result" below.
 
-**Not implemented in the daemon.**
+**Not implemented in the daemon** on 2026-12-18.
 
-* Arrays: an `ARRAY` argument that passes the grammar gives
-  `E_UNSUPPORTED`, and an array in a result is sent as `UNSUPPORTED`
-  with its type (0x200C for the array of `MakeArray`). One test checks
-  this state.
+* Arrays: an `ARRAY` argument that passes the grammar gave
+  `E_UNSUPPORTED`, and an array in a result was sent as `UNSUPPORTED`
+  with its type (0x200C for the array of `MakeArray`). One test checked
+  this state. The daemon converts arrays since 2026-12-19 ("Arrays").
 
 **Under Wine.** In the first run of the step `values` the call
 `Exotic(8)` to the local server left a line in `build/wine/heap.log`
@@ -3127,3 +3141,257 @@ at their shutdown.
 * Control build F on Windows 95 retail: its two tests of the test
   object ran against the real build there, and against F on Windows 98
   SE and under Wine.
+
+### Arrays
+
+2026-12-19. The daemon converts arrays in both directions
+(`docs/PROTOCOL.md`, COM, "Values"). `MODALCLI` first did with OLE what
+the daemon was to do, on Windows 95 retail and Windows 98 SE; the rules
+of the daemon and the text of the protocol follow what it found.
+
+**The measurement.** `MODALCLI` makes arrays of `VARIANT` with
+`SafeArrayCreate` and writes, for each: whether OLE gave an array, the
+`HRESULT` of `SafeArrayAccessData` and whether the pointer to the data
+is null, the text of the array as `MODALCLI` reads it, the text that
+`Describe` of the server returns for it, and the text of what `Echo`
+returns. It then asks the server for arrays and compares each with the
+text expected, and with the text that `Describe` returns when the array
+is sent back. Records: `records/comprobe/win95rtm-arrays` and
+`win98se-arrays`; Wine: `make fixsmoke`. Each case ran with the local
+server and with the in-process server, and on Windows 95 retail and
+Windows 98 SE the two gave the same lines in every case.
+
+| Array that `MODALCLI` makes | Windows 95 retail | Windows 98 SE | Wine 11.23 |
+| :--- | :--- | :--- | :--- |
+| 3 elements from the index -3; 2 x 3 from 5 and -1; 3 x 1 | the three texts are equal: bounds, elements and their order | the same | the same |
+| no element: one dimension from 0, from 7 and from 2147483647; 0 x 3; 3 x 0; 0 x 0 from 4 and 5 | made, the pointer to the data is not null, the three texts are equal: the bounds are kept | the same | the same |
+| no element, 0 x N and N x 0 for N = 65536, 16777216, 134217727, 134217728 and 268435455 | made in both orders, the bounds are kept | the same | the same |
+| 0 x 268435456 and 0 x 2147483647 | made | `SafeArrayCreate` gives no array | made |
+| 268435456 x 0 and 2147483647 x 0 | `SafeArrayCreate` gives no array | made | made |
+| 0 x 4294967295 | made; `SafeArrayGetUBound` gives -2 for the second dimension | `SafeArrayCreate` gives no array | made, as on Windows 95 |
+
+| Array that the server makes | Windows 95 retail | Windows 98 SE | Wine 11.23 |
+| :--- | :--- | :--- | :--- |
+| `MakeArray(0, 0)`, `MakeTyped(8, 0)` | no element, lower bound 0 | the same | the same |
+| `MakeTyped(vt, 3, 10)` for `VT_I2`, `VT_I4`, `VT_R4`, `VT_R8`, `VT_CY`, `VT_DATE`, `VT_BSTR`, `VT_DISPATCH`, `VT_ERROR`, `VT_BOOL`, `VT_VARIANT`, `VT_UNKNOWN`, `VT_UI1` | the elements and the lower bound 10 arrive, and `Describe` returns the same text for the array that is sent back | the same | in-process the same. Between two processes: the elements of `VT_ERROR` arrive as 0, and `Describe` of the array of `VT_DISPATCH` or `VT_UNKNOWN` that is sent back fails with 0x800703E6 |
+| `MakeTyped(vt, 3, 10)` for `VT_I1` (16), `VT_UI2` (18), `VT_UI4` (19), `VT_INT` (22), `VT_UINT` (23) | `DISP_E_BADVARTYPE`, the answer of the member when `SafeArrayCreate` gives no array | made, and handed over between two processes | made |
+| `MakeMixed(1, 2, 3)`, `MakeNested(5)`, `MakeGrid(1)`, `(2)`, `(3)` | arrive as made: objects and texts in one array, five arrays inside each other, three dimensions | the same | the same |
+
+`MODALCLI` only writes the lines of the cases whose result differs by
+system (a count of 268435456 or more, the five other element types),
+and with `/typedlocal` the three cases of the local server that Wine
+hands over otherwise.
+
+**The functions.** Step `m10` of `tools/comprobe_run.py` asks `apichk`
+for 10 more functions since this day (51 in all): `SafeArrayPtrOfIndex`,
+`SafeArrayLock`, `SafeArrayUnlock`, `SafeArrayGetElemsize`,
+`SafeArrayCopy`, `SafeArrayAllocDescriptor`, `SafeArrayAllocData`,
+`SafeArrayDestroyData`, `SafeArrayDestroyDescriptor` and
+`SafeArrayRedim`. The OLEAUT32 of Windows 95 retail and of Windows 98
+SE has the 19 `SafeArray` functions of the list. The daemon imports
+eight of them (`SafeArrayCreate`, `SafeArrayDestroy`, `SafeArrayGetDim`,
+`SafeArrayGetLBound`, `SafeArrayGetUBound`, `SafeArrayLock`,
+`SafeArrayPtrOfIndex`, `SafeArrayUnlock`); step `allowed` confirmed the
+200 entries of `tools/allowed-imports.txt` on Windows 95 retail
+(`tools/apichk-win95rtm.txt`). The linker maps of both builds name
+neither `math387` nor `fltused`.
+
+**What follows for the daemon.**
+
+* An array of no elements needs no rule of its own: OLE makes it and
+  hands it over with its bounds.
+* A dimension of a request has at most `COM_MAX_COUNT` (268435455)
+  elements. Above it, which of the two orders OLE takes depends on the
+  system, so the daemon takes neither (`E_BAD_ARGS`). 268435455 times
+  the 16 bytes of a `VARIANT` is the largest such product below 2^32;
+  that this product is why `SafeArrayCreate` gives no array is an
+  inference from the two limits, not something the measurement shows.
+* The daemon reads and writes an element at the address that
+  `SafeArrayPtrOfIndex` gives for its indexes, in a locked array, and
+  calls neither `SafeArrayGetElement` nor `SafeArrayPutElement`. Those
+  two copy the element, with an `AddRef` of an object in it, which for
+  an in-process server is a call into the server outside
+  `com_guarded()`. The references: an object in an array of a request
+  is the object of a handle, the array holds no reference, and the
+  daemon empties these elements before `SafeArrayDestroy`; the handle
+  of a `VT_DISPATCH` in an array of a result takes the reference of
+  the element, which is emptied, and `VariantClear` of the result
+  (inside `com_guarded()`) releases what the array still holds.
+
+**The tests** (`tests/live/test_com.py`, "arrays" and three tests of
+"deadlines and the late result"; 16 functions, 34 tests with their
+parameters). `Echo` returns what the daemon made from what the daemon
+then reads, so an error that the two directions share does not show in
+it. The tests of the arguments therefore compare the
+text of `Describe`, and the tests of the results read arrays that the
+server filled with `SafeArrayPutElement`:
+
+* arguments: 14 arrays with their texts, among them two dimensions with
+  different lower bounds and counts, an array with a value of every
+  type, four levels, and the arrays of no elements of the table with
+  268435455 in either dimension;
+* requests that are refused: the two orders with 268435456 and with
+  2147483647, a last index above 2147483647, five levels;
+* results: `MakeArray`, `MakeGrid(1)` and `(2)`, `MakeGrid(3)` as
+  `UNSUPPORTED`, `MakeNested(4)`, and `MakeNested(5)` with its innermost
+  array as `UNSUPPORTED`; the 11 element types that are no objects; the
+  arrays of `VT_DISPATCH` and of `VT_UNKNOWN`, whose three objects get
+  three handles; the five other element types; an array whose elements
+  have 4 bytes under the type `VT_ARRAY | VT_R8` (`MakeTyped` with
+  `label`, in-process);
+* objects in an array of a request: the handles name their objects
+  after the call, `Echo` gives a new handle for each element, a value
+  that is no handle after elements that were made gives `E_BAD_ARGS`,
+  and the local server ends when the last handle is released;
+* an array that the server keeps: a put of `Value` with an array that
+  has an object, then the release of the handle of that object. Three
+  gets of `Value` each return the array with a new handle, and the
+  object answers through each with the next number of its `Counter`;
+* a response that is not sent: `MakeObjects(100)` with room for 10
+  handles in the table, and `MakeMixed(5, 70, 30000)`, whose 70 texts
+  are 4200350 bytes of a response that may have 4194304. Both give
+  `E_TOO_LARGE`, the 10 entries are free again, and the local server
+  ends when the object that was called is released, so none of the
+  objects of either array is held;
+* the late result: `MakeMixed` with `ms` 1000 and a deadline of 200 ms
+  gives `E_TIMEOUT`, and `COM_RESULT` then returns the array with four
+  handles that work; six such objects take the last six entries of the
+  table before a `COM_RESULT` has returned them; a late result with six
+  objects that is replaced unread leaves the local server without an
+  object.
+
+**Control builds.** Each is the daemon of this step with one rule
+changed, deployed to the Windows 98 SE guest. The 34 tests that the
+`-k` expression `array` selected ran against it: the array tests
+without `test_an_array_argument_that_the_server_keeps`, which was
+written after these runs, and two cases of
+`test_invoke_requests_that_are_not_valid`.
+
+| Build | Tests that failed |
+| :--- | :--- |
+| the elements in the order of the columns (in the function that gives the address of an element, which both directions use) | 4: the test of the arguments and the test of the results, each with both servers. `test_echo_returns_an_array_as_it_was` passed |
+| the bounds of an argument with the two dimensions exchanged | 4: the test of the arguments and the `Echo` test, each with both servers |
+| the bounds of a result with the two dimensions exchanged | 4: the test of the results and the `Echo` test, each with both servers |
+| no limit of the count of a dimension | 4 of `test_array_arguments_that_are_not_valid`: with no rows and 268435456 or 2147483647 columns the answer was `E_WIN32`, with the counts the other way round it was `OK` |
+| no limit of the levels in a result | 2: the test of the results with both servers, at `MakeNested(5)` |
+| the size of the elements is not compared with the type | 1: `test_an_array_whose_elements_do_not_have_the_size_of_its_type` |
+| the objects stay in the array of an argument when it is destroyed | 1 failed and 11 errors: in `test_objects_in_an_array_argument` with the local server the daemon closed the connection, and the log has `worker: unhandled exception 0xC0000005`; the check after that test found a `MODALSRV.EXE` process left, and the next 10 tests could not connect until the supervisor had started the next worker. In a run of its own against this build `test_an_array_argument_that_the_server_keeps` failed with both servers: `RPC_E_SERVERFAULT` with the fault 0xC0000005, from the `COM_RELEASE` of the handle of the object (local) and from the first get of `Value` (in-process) |
+| the element of an array of `VT_DISPATCH` keeps its pointer | 2: `test_the_objects_of_an_array_of_objects_get_handles` for `VT_DISPATCH` with both servers: the first call through a handle gave 0x800401FD (local) and `RPC_E_SERVERFAULT` with the fault 0xC0000005 (in-process), both at `COM_STEP_NAME` |
+
+`tests/vectors/comvalues.txt` has 5 more values for the limit (67 in
+all): the two orders with 268435455, which a request may have, the two
+with 268435456, and no rows with 4294967295 columns. `make hosttest` in
+the tree without the limit of the count: 2 of 1413 checks failed, the
+vectors `array_no_rows_too_many_columns` and
+`array_too_many_rows_no_columns`. After each control build the daemon of
+the guest was replaced by the build of this step.
+
+**Wine.** Three findings, none of which is behaviour of Windows 95
+retail or Windows 98 SE:
+
+* An array of `VT_DISPATCH` or `VT_UNKNOWN` that arrives from another
+  process has `fFeatures` 0 (in-process: 0x0440 and 0x0240). Measured
+  with a build that wrote the field to the log. `VariantClear` then
+  releases none of the objects of the array. For `VT_DISPATCH` the
+  handles have taken the references and nothing is left; for
+  `VT_UNKNOWN` the array keeps them, and the local server stays. The
+  test of `VT_UNKNOWN` with the local server is skipped under Wine; on
+  both guests the server ends.
+* The elements of an array of `VT_ERROR` arrive as 0 from another
+  process. `test_an_array_of_one_type_is_sent_with_the_tag_of_each_element`
+  expects that under Wine.
+* An array of objects that `MODALCLI` sends back to the local server
+  fails with 0x800703E6 (`/typedlocal`). The daemon's arrays of a
+  request are arrays of `VARIANT`, which Wine takes.
+
+**The bridge.** `comjson` wrote an array of two dimensions without
+columns as one empty list for each row. The vector
+`array_most_rows_no_columns` (268435455 rows) made the run of
+`bridge/tests` take 19.8 GB until the kernel ended the process. A server
+sets that number, up to 4294967295, so the form changed: an array of
+two dimensions without elements is `rows: []` with `columns` and, when
+it has rows, `row_count`; as an argument the rows may still be listed.
+`bridge/tests/test_comjson.py` has the case with 4294967295 rows, and
+the brief of the full runs gave the Python processes an address space
+limit (`ulimit -v`).
+
+**The results**, with the daemon of the commit that adds this section:
+
+| Check | Result |
+| :--- | :--- |
+| `make`, `make hosttest`, `make check-proto`, `make cppcheck`, `make analyze`, `make lint` | passed; `make hosttest` has 1413 checks |
+| `bridge/tests` | 952 passed |
+| `make fixsmoke` | passed |
+| `MODALCLI` on Windows 95 retail and on Windows 98 SE | every step succeeded |
+| `tests/live` on Windows 95 retail, debug build | 287 passed, 10 skipped (8 of them the tests of the stock classes) |
+| `tests/live` on Windows 98 SE, debug build | 295 passed, 2 skipped |
+| `tests/live` under Wine, debug build | 268 passed, 29 skipped, no heap message |
+| `tests/live` under Wine, release build | 241 passed, 56 skipped, no heap message |
+
+`tests/live` has 297 tests. Each of the four runs was made twice, the
+first time without `test_an_array_argument_that_the_server_keeps`, and
+no test failed in either.
+
+**A second `FatalExit` at the shutdown of Windows 98 SE.** The shutdown
+of the Windows 98 SE guest after the session of this step ended at the
+text screen `FatalExit code = 0x0200`, as on 2026-12-18 ("`COM_MEMBERS`"
+has that record). Windows 95 retail reached the "safe" screen. What the
+daemon log of the guest has for that session, which began with a start
+of the guest:
+
+| | |
+| :--- | :--- |
+| tick count of the last line | 4209896 (70 minutes) |
+| `net: stop requested`, one for each replacement of the daemon | 19, the control builds above among them |
+| `worker: start` | 40 |
+| `worker: unhandled exception` | 14: 6 with an address in `MCP9XD.EXE` and 6 in `TESTSRV.DLL`, which tests of `tests/live` raise, and 2 in the control build that leaves the objects in the array of an argument |
+| the last lines | the sessions of the last tests of the second run of `tests/live`; no line of the worker or of the `net` thread after them |
+
+Between 5 and 6 minutes lay between the end of that run and the
+shutdown. The guest then started as usual (the daemon listened after
+25 s), and its log grew.
+
+One measurement followed, from that start of the guest: 20 replacements
+of the daemon in a row with the build of this step, no test, and a
+shutdown 10 s after the log was read. The guest reached the "safe"
+screen. The replacement of the daemon alone, 20 times, does not lead to
+the `FatalExit`. The two sessions that ended with it had 11 and 19
+replacements, control builds and the tests between them; the session of
+"The functions of `IUnknown` and `IDispatch`", with 4 replacements, and
+every run from a start of the guest reached "safe". The cause is not
+known.
+
+**Not covered.**
+
+* The other five systems of the bench. The arrays were measured on
+  Windows 95 retail and Windows 98 SE, and `COM_MAX_COUNT` rests on
+  what these two take.
+* An array of an in-process server that is not what OLE makes: a
+  pointer to the data that is not valid, or a descriptor whose counts
+  the data does not have. The daemon compares the size of the elements
+  and nothing else, and reads the elements outside `com_guarded()`; a
+  fault there ends the worker, as any fault of an in-process server
+  outside a call does.
+* A result with the dimension of 4294967295 elements that Windows 95
+  retail makes (upper bound -2). The daemon counts the elements in
+  unsigned arithmetic for it, and the vector
+  `array_no_rows_columns_past_i32` has the bytes; no member of the
+  fixture returns such an array.
+* `E_WIN32` for an array that OLE does not make. With the limit of the
+  count no request at hand makes `SafeArrayCreate` give none; the
+  status was seen in the control build without the limit.
+* A `SafeArrayLock` or `SafeArrayPtrOfIndex` that fails: no test makes
+  either fail.
+* The two places that answer `E_TOO_LARGE` before `run()` compares the
+  size of the response: an array of more elements than `max_response`
+  has bytes is not read at all, and the elements after the one that
+  made the response too large are not read. `run()` gives the same
+  status without them, so no test tells them apart from it; the test
+  with 70 texts passes the second place.
+* An array passed by reference (`VT_BYREF | VT_ARRAY`) in a result:
+  `UNSUPPORTED` by the rule of every value by reference, and `Exotic(8)`
+  is the only such value of the fixture.
+* The control builds on Windows 95 retail and under Wine: each ran on
+  Windows 98 SE only.
+* The `VT_UNKNOWN` array of the local server under Wine (skipped, see
+  above).

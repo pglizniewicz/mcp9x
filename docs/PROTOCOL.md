@@ -755,24 +755,56 @@ its `VARTYPE`. `i16`, `i32` and `i64` are signed integers.
 `ARRAY`: `u8 dims` (1 or 2), then for each dimension `i32 lower` (the
 lower bound) and `u32 count`, then the elements, each a value with its
 tag. The elements of two dimensions come row by row: the second index
-changes fastest. A `SAFEARRAY` keeps them the other way round, and the
-daemon reorders.
+changes fastest. The daemon reads and writes each element of a
+`SAFEARRAY` by its indexes (`SafeArrayPtrOfIndex`).
 
 * An array has as many elements as the product of its counts. A
   `count` of 0 makes an array of no elements, whatever the other count
-  is.
-* In a request the daemon makes a `SAFEARRAY` of `VARIANT`. More
-  elements than the bytes left in the payload give `E_BAD_ARGS` before
-  anything is allocated; every element takes at least one byte. A
-  dimension whose last index, `lower` + `count` - 1, is above
-  2147483647 gives `E_BAD_ARGS` as well.
+  is. Such an array keeps its bounds in both directions: measured on
+  Windows 95 retail and Windows 98 SE with one dimension and with two,
+  for a count of 0 in the first, in the second and in both, with an
+  in-process server and with a local one (`docs/TESTING.md`, "Arrays").
+* In a request the daemon makes a `SAFEARRAY` of `VARIANT`. These
+  requests give `E_BAD_ARGS` before anything is allocated:
+  * more elements than the bytes left in the payload; every element
+    takes at least one byte;
+  * a dimension whose last index, `lower` + `count` - 1, is above
+    2147483647;
+  * a dimension with a `count` above `COM_MAX_COUNT` (268435455). Only
+    an array of no elements can have such a count. The limit is what
+    both measured systems take: with 268435456 and a count of 0 in the
+    other dimension, `SafeArrayCreate` of Windows 95 retail makes no
+    array when the first dimension has the large count, and that of
+    Windows 98 SE makes none when the second has it. With 268435455
+    both make the array in both orders.
+* When OLE makes no array for the bounds (`SafeArrayCreate` returns
+  none), the answer is `E_WIN32` with 8, as for an argument for which
+  the daemon has no memory (`COM_INVOKE`).
+* An object in an array of a request is a handle of the session, as an
+  object argument is. The array holds no reference of its own to it.
 * In a response an `ARRAY` stands for a `SAFEARRAY` of `VARIANT`, or of
   one type of the table; every element then has the tag of that type.
+  The element types are `VT_I2`, `VT_I4`, `VT_R4`, `VT_R8`, `VT_CY`,
+  `VT_DATE`, `VT_BSTR`, `VT_DISPATCH`, `VT_ERROR`, `VT_BOOL`,
+  `VT_VARIANT`, `VT_UNKNOWN` and `VT_UI1`. An element of `VT_UNKNOWN`
+  is sent as the value of that type is.
+* Every object in an array of a response gets a handle, under the rules
+  of "Handles". When the session cannot hold them all, the response is
+  replaced by `E_TOO_LARGE` and every object of the array is released,
+  those that had got a handle too. The same holds for an array that
+  makes the response larger than `max_response`.
 * An array may contain arrays, to `COM_MAX_DEPTH` (4) levels in all. A
   deeper one gives `E_BAD_ARGS` in a request; in a response the array at
   the fifth level is `UNSUPPORTED`.
-* An array of more than two dimensions, or of another element type, is
-  `UNSUPPORTED` in a response.
+* These arrays are `UNSUPPORTED` in a response, with the `VARTYPE` of
+  the array (`VT_ARRAY`, 0x2000, and the element type) as `vt`: an array
+  of more than two dimensions; one of another element type; one whose
+  elements do not have the size of the element type.
+* Which element types an array can have depends on the OLE of the
+  system. Measured on 2026-12-19 with `VT_I1`, `VT_UI2`, `VT_UI4`,
+  `VT_INT` and `VT_UINT`: `SafeArrayCreate` of Windows 98 SE makes such
+  an array, and it is sent as `UNSUPPORTED`; that of Windows 95 retail
+  makes none.
 
 ### Deadlines and the late result
 
@@ -1020,10 +1052,10 @@ member for no result, and the value is `EMPTY`.
   object: a member of the object's own that has one of the seven ids is
   not called either. The ids from 0x60020000 on, which the members of
   `Shell.Application` of Windows 98 SE have, are called.
-* When the daemon has no memory for the arguments or for the name,
-  the answer is `E_WIN32` with 8 (`ERROR_NOT_ENOUGH_MEMORY`), and the
-  member was not called. No other answer to this command has that
-  status.
+* When the daemon has no memory for the arguments or for the name, or
+  OLE makes no array for an `ARRAY` argument, the answer is `E_WIN32`
+  with 8 (`ERROR_NOT_ENOUGH_MEMORY`), and the member was not called. No
+  other answer to this command has that status.
 * An object in the result that raises an exception when the daemon asks
   it for `IDispatch` gives `E_HRESULT` with `COM_STEP_QUERY`. The member
   was called.

@@ -51,22 +51,26 @@ typedef struct {
  * Makes in *v the VARIANT of the argument at r. cw_check() has accepted
  * the bytes. Returns MCP9X_OK, or the status of the request:
  * MCP9X_E_BAD_ARGS for a handle that is no handle of the session,
- * MCP9X_E_UNSUPPORTED for an array, MCP9X_E_WIN32 when the text of a BSTR
- * cannot be allocated. *v is VT_EMPTY after a failure.
+ * MCP9X_E_WIN32 when the text of a BSTR cannot be allocated or OLE makes
+ * no array. *v is VT_EMPTY after a failure.
  */
 u16 cv_arg(const Job *job, Reader *r, VARIANT *v);
-/* Frees what cv_arg() allocated for *v. An object in *v is not released:
-   the table of handles holds the reference to it. */
+/* Frees what cv_arg() allocated for *v. An object in *v or in an array
+   in *v is not released: the table of handles holds the reference to
+   it. */
 void cv_arg_free(VARIANT *v);
 
 /*
  * Appends the value of *v, the result of a member, to the response of
- * the job. An object in *v gets a handle. The handle of a VT_DISPATCH
- * takes the reference out of *v; the handle of a VT_UNKNOWN holds the
- * reference that QueryInterface gave, and *v keeps its own. Returns
- * MCP9X_OK, MCP9X_E_TOO_LARGE when com_handle_new() made no handle (the
- * table is full, or the session has ended), or MCP9X_E_HRESULT with *why
- * filled in when a call of the object raised an exception.
+ * the job. An object in *v, or in an array in *v, gets a handle. The
+ * handle of a VT_DISPATCH takes the reference out of *v; the handle of a
+ * VT_UNKNOWN holds the reference that QueryInterface gave, and *v keeps
+ * its own. Returns MCP9X_OK, MCP9X_E_TOO_LARGE when com_handle_new()
+ * made no handle (the table is full, or the session has ended) or an
+ * array has more elements than the response may have bytes, or
+ * MCP9X_E_HRESULT with *why filled in when a call of the object raised
+ * an exception. After a failure the response is not complete, and *v
+ * holds what no handle took.
  */
 u16 cv_result(Job *job, VARIANT *v, CvFailure *why);
 /* VariantClear inside com_guarded(): the release of an object that *v

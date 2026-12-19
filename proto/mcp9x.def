@@ -129,6 +129,7 @@ const FS_WRITE_NEW         0x0002 -- fail when the file exists
 const COM_MAX_HANDLES      1024 -- objects that one session holds
 const COM_MAX_ARGS         32   -- arguments of one COM_INVOKE
 const COM_MAX_DEPTH        4    -- arrays inside arrays
+const COM_MAX_COUNT        0x0FFFFFFF -- elements of one dimension of an array in a request
 const COM_RESULT_OVERHEAD  16   -- a COM response is this much below max_response
 
 # COM_CREATE: where the server may run (the CLSCTX values of OLE).

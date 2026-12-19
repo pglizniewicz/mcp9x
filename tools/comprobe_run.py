@@ -115,6 +115,16 @@ oleaut32!SafeArrayGetElement
 oleaut32!SafeArrayPutElement
 oleaut32!SafeArrayAccessData
 oleaut32!SafeArrayUnaccessData
+oleaut32!SafeArrayPtrOfIndex
+oleaut32!SafeArrayLock
+oleaut32!SafeArrayUnlock
+oleaut32!SafeArrayGetElemsize
+oleaut32!SafeArrayCopy
+oleaut32!SafeArrayAllocDescriptor
+oleaut32!SafeArrayAllocData
+oleaut32!SafeArrayDestroyData
+oleaut32!SafeArrayDestroyDescriptor
+oleaut32!SafeArrayRedim
 oleaut32!GetActiveObject
 oleaut32!RegisterActiveObject
 oleaut32!RevokeActiveObject

@@ -229,6 +229,11 @@ def _pack_array(content: object, request: bool, depth: int) -> bytes:
     for lower, count in content.bounds:
         if not -0x80000000 <= lower <= 0x7FFFFFFF or not 0 <= count <= 0xFFFFFFFF:
             raise ValueError(f"array bounds {lower}, {count} do not fit 32 bits")
+        if request and count > proto.COM_MAX_COUNT:
+            raise ValueError(
+                f"an array dimension of {count} elements: an argument has at "
+                f"most {proto.COM_MAX_COUNT}"
+            )
         if request and count and lower + count - 1 > 0x7FFFFFFF:
             raise ValueError(
                 f"the last index of an array dimension, {lower + count - 1}, "
@@ -313,6 +318,10 @@ def _parse_array(cursor: Cursor, request: bool, depth: int) -> Array:
     total = 1
     for _ in range(dims):
         lower, count = cursor.i32(), cursor.u32()
+        if request and count > proto.COM_MAX_COUNT:
+            raise PayloadError(
+                f"an array dimension of more than {proto.COM_MAX_COUNT} elements"
+            )
         if request and count and lower + count - 1 > 0x7FFFFFFF:
             raise PayloadError(
                 "the last index of an array dimension is above 2147483647"

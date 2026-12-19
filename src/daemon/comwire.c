@@ -159,17 +159,21 @@ void cw_write(Buf *b, const CwValue *v)
     }
 }
 
-/* Whether the last index of every dimension, lower + count - 1, fits an
-   i32. In 32-bit unsigned arithmetic 0x7FFFFFFF - lower is the distance
-   from the lower bound to the highest index, for a negative lower bound
-   too. */
-static int indexes_fit(const CwValue *v)
+/* Whether the bounds are ones that a request may have: no dimension has
+   more than MCP9X_COM_MAX_COUNT elements, and the last index of every
+   dimension, lower + count - 1, fits an i32. In 32-bit unsigned
+   arithmetic 0x7FFFFFFF - lower is the distance from the lower bound to
+   the highest index, for a negative lower bound too. */
+static int bounds_fit(const CwValue *v)
 {
     u32 i;
 
     for (i = 0; i < v->dims; i++) {
         u32 room = (0x7FFFFFFFUL - v->lower[i]) & 0xFFFFFFFFUL;
 
+        if (v->count[i] > MCP9X_COM_MAX_COUNT) {
+            return 0;
+        }
         if (v->count[i] != 0 && v->count[i] - 1 > room) {
             return 0;
         }
@@ -201,7 +205,7 @@ static int check_values(Reader *r, u32 count, int side, u32 depth)
             break;
         case MCP9X_COM_V_ARRAY:
             if (depth >= MCP9X_COM_MAX_DEPTH ||
-                (side == CW_REQUEST && !indexes_fit(&v)) ||
+                (side == CW_REQUEST && !bounds_fit(&v)) ||
                 !check_values(r, v.elements, side, depth + 1)) {
                 return 0;
             }

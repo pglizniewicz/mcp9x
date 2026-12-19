@@ -223,6 +223,14 @@ ole32!CoInitialize                     ?  # start of the com thread
 ole32!CoRegisterMessageFilter          ?  # start and end of the com thread: the filter that repeats a rejected call
 ole32!CoUninitialize                   ?  # end of the com thread
 oleaut32!GetActiveObject               ?  # COM_GET_ACTIVE
+oleaut32!SafeArrayCreate               ?  # COM_INVOKE: an ARRAY argument
+oleaut32!SafeArrayDestroy              ?  # COM_INVOKE: an ARRAY argument, after the call
+oleaut32!SafeArrayGetDim               ?  # COM_INVOKE: the dimensions of an array
+oleaut32!SafeArrayGetLBound            ?  # COM_INVOKE: the bounds of an array
+oleaut32!SafeArrayGetUBound            ?  # COM_INVOKE: the bounds of an array
+oleaut32!SafeArrayLock                 ?  # COM_INVOKE: an array while its elements are read or written
+oleaut32!SafeArrayPtrOfIndex           ?  # COM_INVOKE: the address of an element of an array
+oleaut32!SafeArrayUnlock               ?  # COM_INVOKE: an array while its elements are read or written
 oleaut32!SysAllocStringLen             ?  # COM_INVOKE: a BSTR argument
 oleaut32!SysFreeString                 ?  # COM_INVOKE: a BSTR argument, the strings of an EXCEPINFO, the text of a COERCED value
 oleaut32!SysStringLen                  ?  # COM_INVOKE: the length of a BSTR in a result or in an EXCEPINFO

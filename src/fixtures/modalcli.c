@@ -5,7 +5,7 @@
  * returns to its caller only after the message box of the server is
  * closed.
  *
- * Usage: MODALCLI.EXE [outfile] [/nomodal] [/nodeferred]
+ * Usage: MODALCLI.EXE [outfile] [/nomodal] [/nodeferred] [/typedlocal]
  *        MODALCLI.EXE [outfile] /active
  *
  * The program has no window and no console. It writes one line per step
@@ -35,7 +35,8 @@
  *   Windows 95 and 98 SE call the function in the server and return the
  *   filled EXCEPINFO;
  *   Child, Opt (three argument shapes), MakeArray (one and two
- *   dimensions), MakeObjects, Linger(400) on a Child object and the time
+ *   dimensions), MakeObjects, the arrays (below), Linger(400) on a Child
+ *   object and the time
  *   that the Release of that object took (in-process it must be 300 ms
  *   or more; for the local server the time is only written), Hidden
  *   (restricted function, returns 7), Release (a member with the id of
@@ -50,6 +51,31 @@
  *   no failure whatever it is), then a local sleep of 500 ms, then Counter
  *   again, which must work;
  *   Quit, then Release of the object.
+ *
+ * The arrays. Each line begins with "Array" and the name of the case.
+ * The text of an array is that of describe.h.
+ *   Arrays that this program makes with SafeArrayCreate, of VARIANT, with
+ *   elements and without: whether SafeArrayCreate gave an array, the
+ *   HRESULT of SafeArrayAccessData and whether the pointer to the data is
+ *   null, the text of the array here, the text that Describe of the
+ *   server returns for it, and the text of what Echo returns. A case with
+ *   elements, and a case with none in one dimension or in the first or
+ *   the second of two, must give the same text three times; of the two
+ *   cases that have 2147483647 for the other count the lines are only
+ *   written.
+ *   Arrays that the server makes: MakeArray(0, 0), MakeTyped(vt, 3, 10)
+ *   for the element types of the table of types of docs/PROTOCOL.md,
+ *   MakeMixed(1, 2, 3), MakeNested(5), and MakeGrid(1), (2) and (3). Each
+ *   must have the text
+ *   that this program expects, and Describe must return the same text for
+ *   the array when it is sent back. MakeTyped for the element types 16,
+ *   18, 19, 22 and 23 is only written.
+ *   /typedlocal: on the local server the lines of MakeTyped for the
+ *   element types 9, 10 and 13 are only written, for runs under Wine.
+ *   Between two processes Wine 11.23 hands over an array of VT_ERROR with
+ *   every element 0, and Describe of an array of objects that is sent
+ *   back fails with 0x800703E6; Windows 95 and 98 SE hand over all
+ *   three.
  *
  * Then the same steps on the in-process object (ProgID "MCP9X.TestSrv",
  * CLSCTX_INPROC_SERVER), without ShowModal and Reject. Their lines begin
@@ -85,10 +111,12 @@
 #include <oleauto.h>
 #include <initguid.h>
 #include "modalsrv.h"
+#include "describe.h"
 
 static HANDLE     s_out = INVALID_HANDLE_VALUE;
 static int        s_failed;
 static BOOL       s_nodeferred;       /* the switch /nodeferred */
+static BOOL       s_typedlocal;       /* the switch /typedlocal */
 static const char *s_prefix = "";   /* at the start of every line */
 
 /*
@@ -130,10 +158,10 @@ static void wrong(const char *step, const char *what)
 }
 
 /*
- * Takes the words of the command line: the switches /nomodal, /nodeferred
- * and /active (also with -) and the name of the output file. A word in quotation
- * marks may have spaces. When there is no name, the file is MODALCLI.TXT
- * in the directory of the EXE.
+ * Takes the words of the command line: the switches /nomodal,
+ * /nodeferred, /typedlocal and /active (also with -) and the name of the
+ * output file. A word in quotation marks may have spaces. When there is
+ * no name, the file is MODALCLI.TXT in the directory of the EXE.
  */
 static BOOL parse_command(const char *cmd, char *path, DWORD size,
                           BOOL *nomodal, BOOL *active)
@@ -174,6 +202,9 @@ static BOOL parse_command(const char *cmd, char *path, DWORD size,
         } else if (stop == ' ' && (word[0] == '/' || word[0] == '-') &&
                    lstrcmpiA(word + 1, "nodeferred") == 0) {
             s_nodeferred = TRUE;
+        } else if (stop == ' ' && (word[0] == '/' || word[0] == '-') &&
+                   lstrcmpiA(word + 1, "typedlocal") == 0) {
+            s_typedlocal = TRUE;
         } else if (stop == ' ' && (word[0] == '/' || word[0] == '-') &&
                    lstrcmpiA(word + 1, "active") == 0) {
             *active = TRUE;
@@ -947,6 +978,297 @@ static void step_make_objects(IDispatch *disp)
     VariantClear(&result);
 }
 
+#define ARRAY_TEXT  800     /* line() writes at most 1024 characters */
+
+/* The text of a value (describe.h) as ANSI, cut to ARRAY_TEXT characters. */
+static void value_text(const VARIANT *v, char *out)
+{
+    static DescText s_text;     /* too large for the stack */
+    UINT i;
+    UINT n;
+
+    s_text.len = 0;
+    s_text.cut = FALSE;
+    s_text.text[0] = 0;
+    desc_value(&s_text, v, 0);
+    n = s_text.len < ARRAY_TEXT ? s_text.len : ARRAY_TEXT;
+    for (i = 0; i < n; i++) {
+        out[i] = s_text.text[i] < 128 ? (char)s_text.text[i] : '?';
+    }
+    out[n] = '\0';
+}
+
+/*
+ * Calls Describe of the server with the value and writes the line
+ * "<step>: the server has <text>". Returns FALSE when the call failed or
+ * the text is not the one given.
+ */
+static BOOL server_has(IDispatch *disp, const char *step, VARIANT *value,
+                       const char *text)
+{
+    static char s_remote[ARRAY_TEXT + 1];
+    VARIANT result;
+    HRESULT hr;
+    BOOL same = FALSE;
+
+    hr = call(disp, L"Describe", DISPATCH_METHOD, value, &result);
+    if (FAILED(hr)) {
+        line("%s: Describe failed 0x%08lX", step, (unsigned long)hr);
+    } else if (V_VT(&result) != VT_BSTR) {
+        line("%s: Describe returned the type %u", step, (UINT)V_VT(&result));
+    } else {
+        bstr_text(V_BSTR(&result), s_remote, sizeof(s_remote));
+        line("%s: the server has %s", step, s_remote);
+        same = lstrcmpA(s_remote, text) == 0;
+    }
+    VariantClear(&result);
+    return same;
+}
+
+/* An array that this program makes: the bounds of its one or two
+   dimensions, and the text that it must have, or NULL for a case whose
+   lines are only written. */
+typedef struct ArrayCase {
+    const char *name;
+    UINT        dims;
+    long        lower0;
+    ULONG       count0;
+    long        lower1;
+    ULONG       count1;
+    const char *expect;
+} ArrayCase;
+
+static const ArrayCase s_array_cases[] = {
+    { "3 from -3", 1, -3, 3, 0, 0,
+      "A1[-3:3](I4:-300,I4:-200,I4:-100)" },
+    { "2 x 3 from 5 and -1", 2, 5, 2, -1, 3,
+      "A2[5:2][-1:3](I4:499,I4:500,I4:501,I4:599,I4:600,I4:601)" },
+    { "3 x 1 from 0 and 0", 2, 0, 3, 0, 1,
+      "A2[0:3][0:1](I4:0,I4:100,I4:200)" },
+    { "none", 1, 0, 0, 0, 0, "A1[0:0]()" },
+    { "none from 7", 1, 7, 0, 0, 0, "A1[7:0]()" },
+    { "0 x 3", 2, 0, 0, 0, 3, "A2[0:0][0:3]()" },
+    { "3 x 0", 2, 0, 3, 0, 0, "A2[0:3][0:0]()" },
+    { "0 x 0 from 4 and 5", 2, 4, 0, 5, 0, "A2[4:0][5:0]()" },
+    { "0 x 65536", 2, 0, 0, 0, 65536UL, NULL },
+    { "65536 x 0", 2, 0, 65536UL, 0, 0, NULL },
+    { "0 x 16777216", 2, 0, 0, 0, 16777216UL, NULL },
+    { "16777216 x 0", 2, 0, 16777216UL, 0, 0, NULL },
+    { "0 x 134217727", 2, 0, 0, 0, 134217727UL, NULL },
+    { "134217727 x 0", 2, 0, 134217727UL, 0, 0, NULL },
+    { "0 x 134217728", 2, 0, 0, 0, 134217728UL, NULL },
+    { "134217728 x 0", 2, 0, 134217728UL, 0, 0, NULL },
+    { "0 x 268435455", 2, 0, 0, 0, 268435455UL, NULL },
+    { "268435455 x 0", 2, 0, 268435455UL, 0, 0, NULL },
+    { "0 x 268435456", 2, 0, 0, 0, 268435456UL, NULL },
+    { "268435456 x 0", 2, 0, 268435456UL, 0, 0, NULL },
+    { "0 x 2147483647", 2, 0, 0, 0, 2147483647UL, NULL },
+    { "2147483647 x 0", 2, 0, 2147483647UL, 0, 0, NULL },
+    { "0 x 4294967295", 2, 0, 0, 0, 4294967295UL, NULL },
+    { "2147483647 from 1, none", 1, 2147483647L, 0, 0, 0, NULL }
+};
+
+/* One array of s_array_cases: see the comment at the top of the file. */
+static void array_case(IDispatch *disp, const ArrayCase *c)
+{
+    static char s_local[ARRAY_TEXT + 1];
+    static char s_back[ARRAY_TEXT + 1];
+    char step[80];
+    SAFEARRAYBOUND bound[2];
+    SAFEARRAY *psa;
+    VARIANT arg;
+    VARIANT v;
+    VARIANT result;
+    void *data = NULL;
+    long idx[2];
+    ULONG i;
+    ULONG j;
+    ULONG columns = c->dims == 2 ? c->count1 : 1;
+    HRESULT hr = S_OK;
+    BOOL same = TRUE;
+
+    wsprintfA(step, "Array %s", c->name);
+    bound[0].lLbound = c->lower0;
+    bound[0].cElements = c->count0;
+    bound[1].lLbound = c->lower1;
+    bound[1].cElements = c->count1;
+    psa = SafeArrayCreate(VT_VARIANT, c->dims, bound);
+    if (!psa) {
+        line("%s: SafeArrayCreate gave no array", step);
+        if (c->expect) {
+            s_failed = 1;
+        }
+        return;
+    }
+    VariantInit(&v);
+    V_VT(&v) = VT_I4;
+    /* An array without elements has the count 0 in a dimension, and no
+       pass of the inner loop. */
+    for (i = 0; i < c->count0 && columns != 0 && SUCCEEDED(hr); i++) {
+        for (j = 0; j < columns && SUCCEEDED(hr); j++) {
+            idx[0] = c->lower0 + (long)i;
+            idx[1] = c->dims == 2 ? c->lower1 + (long)j : 0;
+            V_I4(&v) = idx[0] * 100 + idx[1];
+            hr = SafeArrayPutElement(psa, idx, &v);
+        }
+    }
+    if (FAILED(hr)) {
+        failed(step, hr);
+        SafeArrayDestroy(psa);
+        return;
+    }
+    hr = SafeArrayAccessData(psa, &data);
+    line("%s: SafeArrayAccessData 0x%08lX, the pointer to the data is %s",
+         step, (unsigned long)hr, data ? "not null" : "null");
+    if (SUCCEEDED(hr)) {
+        SafeArrayUnaccessData(psa);
+    }
+    VariantInit(&arg);
+    V_VT(&arg) = VT_ARRAY | VT_VARIANT;
+    V_ARRAY(&arg) = psa;
+    value_text(&arg, s_local);
+    line("%s: the client has %s", step, s_local);
+    if (!server_has(disp, step, &arg, s_local)) {
+        same = FALSE;
+    }
+    hr = call(disp, L"Echo", DISPATCH_METHOD, &arg, &result);
+    if (FAILED(hr)) {
+        line("%s: Echo failed 0x%08lX", step, (unsigned long)hr);
+        same = FALSE;
+    } else {
+        value_text(&result, s_back);
+        line("%s: Echo returns %s", step, s_back);
+        if (lstrcmpA(s_back, s_local) != 0) {
+            same = FALSE;
+        }
+    }
+    VariantClear(&result);
+    hr = VariantClear(&arg);
+    if (FAILED(hr)) {
+        line("%s: VariantClear of the array failed 0x%08lX", step,
+             (unsigned long)hr);
+        same = FALSE;
+    }
+    if (c->expect && (!same || lstrcmpA(s_local, c->expect) != 0)) {
+        wrong(step, "the three texts are not the one expected");
+    }
+}
+
+/*
+ * An array that the server makes: calls the member with the n arguments
+ * and writes the text of the result, then the text that Describe returns
+ * for the result. expect is the text that both must be, or NULL for a
+ * case whose lines are only written.
+ */
+static void made_case(IDispatch *disp, const char *step, OLECHAR *member,
+                      VARIANT *args, UINT n, const char *expect)
+{
+    static char s_local[ARRAY_TEXT + 1];
+    VARIANT result;
+    HRESULT hr;
+
+    hr = invoke(disp, member, DISPATCH_METHOD, args, n, FALSE, &result, NULL);
+    if (FAILED(hr)) {
+        line("%s: failed 0x%08lX", step, (unsigned long)hr);
+        if (expect) {
+            s_failed = 1;
+        }
+        return;
+    }
+    value_text(&result, s_local);
+    line("%s: %s", step, s_local);
+    if (expect && lstrcmpA(s_local, expect) != 0) {
+        wrong(step, "the array is not the one expected");
+    }
+    if (!server_has(disp, step, &result, s_local) && expect) {
+        wrong(step, "the server does not get the array back as it was");
+    }
+    VariantClear(&result);
+}
+
+/* MakeTyped(vt, 3, 10) for the element types and the texts expected. */
+typedef struct TypedCase {
+    long        vt;
+    const char *expect;
+} TypedCase;
+
+static const TypedCase s_typed_cases[] = {
+    { VT_I2, "A1/2[10:3](I2:0,I2:1,I2:2)" },
+    { VT_I4, "A1/3[10:3](I4:0,I4:1,I4:2)" },
+    { VT_R4, "A1/4[10:3](R4:3F000000,R4:3F000001,R4:3F000002)" },
+    { VT_R8, "A1/5[10:3](R8:3FE0000000000000,R8:3FE0000000000001,"
+             "R8:3FE0000000000002)" },
+    { VT_CY, "A1/6[10:3](CY:0000000000001388,CY:0000000000003A98,"
+             "CY:00000000000061A8)" },
+    { VT_DATE, "A1/7[10:3](D:3FD0000000000000,D:3FD0000000000001,"
+               "D:3FD0000000000002)" },
+    { VT_BSTR, "A1/8[10:3](S:s0,S:s1,S:s2)" },
+    { VT_DISPATCH, "A1/9[10:3](O,O,O)" },
+    { VT_ERROR, "A1/10[10:3](X:80040000,X:80040001,X:80040002)" },
+    { VT_BOOL, "A1/11[10:3](B:0,B:1,B:0)" },
+    { VT_VARIANT, "A1[10:3](I4:0,I4:1,I4:2)" },
+    { VT_UNKNOWN, "A1/13[10:3](K,K,K)" },
+    { VT_UI1, "A1/17[10:3](U1:0,U1:1,U1:2)" },
+    { VT_I1, NULL },
+    { VT_UI2, NULL },
+    { VT_UI4, NULL },
+    { VT_INT, NULL },
+    { VT_UINT, NULL }
+};
+
+/* The arrays: see the comment at the top of the file. */
+static void step_arrays(IDispatch *disp, BOOL local)
+{
+    VARIANT args[3];
+    char step[80];
+    const char *expect;
+    UINT i;
+
+    for (i = 0; i < sizeof(s_array_cases) / sizeof(s_array_cases[0]); i++) {
+        array_case(disp, &s_array_cases[i]);
+    }
+
+    set_i4(&args[0], 0);
+    set_i4(&args[1], 0);
+    made_case(disp, "Array MakeArray(0, 0)", L"MakeArray", args, 2,
+              "A1[0:0]()");
+    for (i = 0; i < sizeof(s_typed_cases) / sizeof(s_typed_cases[0]); i++) {
+        wsprintfA(step, "Array MakeTyped(%ld, 3, 10)", s_typed_cases[i].vt);
+        set_i4(&args[0], s_typed_cases[i].vt);
+        set_i4(&args[1], 3);
+        set_i4(&args[2], 10);
+        expect = s_typed_cases[i].expect;
+        if (local && s_typedlocal &&
+            (s_typed_cases[i].vt == VT_DISPATCH || s_typed_cases[i].vt == VT_ERROR ||
+             s_typed_cases[i].vt == VT_UNKNOWN)) {
+            expect = NULL;
+        }
+        made_case(disp, step, L"MakeTyped", args, 3, expect);
+    }
+    set_i4(&args[0], VT_BSTR);
+    set_i4(&args[1], 0);
+    made_case(disp, "Array MakeTyped(8, 0)", L"MakeTyped", args, 2,
+              "A1/8[0:0]()");
+    set_i4(&args[0], 1);
+    set_i4(&args[1], 2);
+    set_i4(&args[2], 3);
+    made_case(disp, "Array MakeMixed(1, 2, 3)", L"MakeMixed", args, 3,
+              "A1[0:4](O,S:xxx,S:xxx,O)");
+    set_i4(&args[0], 5);
+    made_case(disp, "Array MakeNested(5)", L"MakeNested", args, 1,
+              "A1[0:1](A1[0:1](A1[0:1](A1[0:1](A1[0:1](I4:7)))))");
+    set_i4(&args[0], 1);
+    made_case(disp, "Array MakeGrid(1)", L"MakeGrid", args, 1,
+              "A1[10:2](I4:100000,I4:110000)");
+    set_i4(&args[0], 2);
+    made_case(disp, "Array MakeGrid(2)", L"MakeGrid", args, 1,
+              "A2[10:2][20:3](I4:102000,I4:102100,I4:102200,"
+              "I4:112000,I4:112100,I4:112200)");
+    set_i4(&args[0], 3);
+    made_case(disp, "Array MakeGrid(3)", L"MakeGrid", args, 1,
+              "A3[10:2][20:3][30:4](...)");
+}
+
 /*
  * Linger(400) on a Child object: the Release of that object returns after
  * the object has slept. For the local server the time is only written:
@@ -1230,15 +1552,16 @@ static void append_name(char *list, int size, const char *text)
 }
 
 /* The functions and the variables that the type library describes. */
-#define EXPECT_FUNCS    21
+#define EXPECT_FUNCS    26
 #define EXPECT_VARS     2
 #define EXPECT_FUNC_NAMES \
     "Echo ShowModal Sleep Counter Value Value Value Raise Child Opt " \
     "MakeArray MakeObjects Reject Crash Quit ProcessId ThreadId Exotic " \
-    "Linger Hidden Release "
+    "Linger Describe MakeTyped MakeNested MakeGrid MakeMixed Hidden " \
+    "Release "
 /* The FUNCFLAG_ value of each function, in the same order. */
 #define EXPECT_FUNC_FLAGS \
-    "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 "
+    "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 "
 #define EXPECT_VAR_NAMES "Tag LastPut "
 
 /*
@@ -1429,6 +1752,7 @@ static void run_steps(IDispatch *disp, BOOL local, BOOL nomodal)
     step_opt(disp);
     step_make_array(disp);
     step_make_objects(disp);
+    step_arrays(disp, local);
     step_exotic(disp, local);
     step_linger(disp, local);
     step_hidden(disp);

@@ -6,7 +6,10 @@
 # Wine is not the OLE of Windows 9x. Two steps of MODALCLI are left out:
 # ShowModal (/nomodal: nobody closes the box) and the deferred Raise on
 # the local server (/nodeferred: Wine 11.23 hands the client the address
-# that the fill-in function has in the server process). Wine also does
+# that the fill-in function has in the server process). Three arrays of
+# the local server are only written (/typedlocal: between two processes
+# Wine 11.23 hands over an array of VT_ERROR with every element 0, and
+# does not take an array of objects back). Wine also does
 # not consult the message filter of the server, so the Reject line shows
 # a call that was not rejected; MODALCLI counts that line as no failure.
 # The test VMs run every step (docs/TESTING.md).
@@ -41,10 +44,10 @@ wineserver -w
 wine MODALSRV.EXE /regserver || fail "MODALSRV.EXE /regserver"
 [ -s MODALSRV.TLB ] || fail "/regserver wrote no MODALSRV.TLB"
 
-timeout 120 wine MODALCLI.EXE local.txt /nomodal /nodeferred
+timeout 120 wine MODALCLI.EXE local.txt /nomodal /nodeferred /typedlocal
 rc=$?
 cat local.txt
-[ "$rc" -eq 0 ] || fail "MODALCLI.EXE /nomodal /nodeferred ended with exit code $rc"
+[ "$rc" -eq 0 ] || fail "MODALCLI.EXE /nomodal /nodeferred /typedlocal ended with exit code $rc"
 
 wine MODALSRV.EXE /active &
 server=$!

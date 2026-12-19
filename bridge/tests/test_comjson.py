@@ -642,13 +642,41 @@ def test_an_array_without_rows_names_its_columns() -> None:
     result = as_json(value)
     assert result == {"type": "array", "lower": [0, 0], "rows": [], "columns": 3}
     assert comjson.to_value(result) == value
-    # Rows without elements need no `columns`.
-    rows = Value(proto.COM_V_ARRAY, Array(((2, 2), (5, 0)), ()))
-    assert as_json(rows) == {"type": "array", "lower": [2, 5], "rows": [[], []]}
-    assert comjson.to_value(as_json(rows)) == rows
     assert comjson.to_value({"type": "array", "rows": []}) == Value(
         proto.COM_V_ARRAY, Array(((0, 0), (0, 0)), ())
     )
+
+
+def test_an_array_without_columns_names_its_rows() -> None:
+    rows = Value(proto.COM_V_ARRAY, Array(((2, 2), (5, 0)), ()))
+    result = as_json(rows)
+    assert result == {
+        "type": "array",
+        "lower": [2, 5],
+        "rows": [],
+        "columns": 0,
+        "row_count": 2,
+    }
+    assert comjson.to_value(result) == rows
+    # As an argument the rows may be listed, each without elements.
+    listed = {"type": "array", "lower": [2, 5], "rows": [[], []]}
+    assert comjson.to_value(listed) == rows
+    assert comjson.to_value({**listed, "row_count": 2, "columns": 0}) == rows
+
+
+def test_an_array_of_many_rows_without_columns_is_no_list_of_its_rows() -> None:
+    """A server sets the number of rows; the JSON form of the array does
+    not grow with it."""
+    value = Value(proto.COM_V_ARRAY, Array(((0, 0xFFFFFFFF), (0, 0)), ()))
+    assert as_json(value) == {
+        "type": "array",
+        "lower": [0, 0],
+        "rows": [],
+        "columns": 0,
+        "row_count": 0xFFFFFFFF,
+    }
+    most = Value(proto.COM_V_ARRAY, Array(((0, proto.COM_MAX_COUNT), (0, 0)), ()))
+    assert comjson.to_value(as_json(most)) == most
 
 
 @pytest.mark.parametrize(
@@ -665,6 +693,22 @@ def test_an_array_without_rows_names_its_columns() -> None:
         (
             {"type": "array", "rows": [[1, 2]], "columns": 3},
             "`columns` is 3 and the rows have 2 elements",
+        ),
+        (
+            {"type": "array", "rows": [[1, 2]], "row_count": 2},
+            "`row_count` is 2 and `rows` has 1 rows",
+        ),
+        (
+            {"type": "array", "rows": [], "row_count": 2, "columns": 3},
+            "2 rows of 3 elements, and `rows` has none",
+        ),
+        (
+            {"type": "array", "rows": [], "row_count": 0x10000000},
+            "a dimension of 268435456 elements; an argument has at most 268435455",
+        ),
+        (
+            {"type": "array", "rows": [], "columns": 0x10000000},
+            "a dimension of 268435456 elements; an argument has at most 268435455",
         ),
         (
             {"type": "array", "rows": [[1]], "lower": 1},
@@ -768,5 +812,8 @@ def test_the_vectors_cover_the_values_that_only_a_response_has() -> None:
         "unsupported",
         "unsupported_byref",
         "array_index_past_i32",
+        "array_no_rows_columns_past_i32",
+        "array_no_rows_too_many_columns",
+        "array_too_many_rows_no_columns",
         "array_with_unsupported",
     }

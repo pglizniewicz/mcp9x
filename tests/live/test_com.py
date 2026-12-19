@@ -1213,13 +1213,516 @@ def test_values_that_cannot_be_sent(com: Link) -> None:
     handle = create(com, INPROC)
     assert call(com, handle, "Exotic", commsg.i4(8)) == commsg.unsupported(VT_BYREF_I4)
     assert call(com, handle, "Exotic", commsg.i4(9)) == commsg.unsupported(VT_USERDEFINED)
-    # The daemon does not convert arrays.
-    made = call(com, handle, "MakeArray", commsg.i4(2), commsg.i4(0))
-    assert made == commsg.unsupported(VT_ARRAY_VARIANT)
-    answer = invoke(com, handle, "Echo", commsg.array([commsg.i4(1)]))
-    assert answer.status == proto.E_UNSUPPORTED, answer.describe()
     assert call(com, handle, "Counter") == commsg.i4(1)
     released(com, handle)
+
+
+# ---- arrays ---------------------------------------------------------------
+#
+# docs/PROTOCOL.md, COM, "Values". Describe of the test object returns the
+# text of its argument (src/fixtures/describe.h): of an array the bounds
+# and every element, each read with SafeArrayGetElement by its indexes.
+# The members MakeArray, MakeGrid, MakeTyped, MakeNested and MakeMixed
+# write each element with SafeArrayPutElement by its indexes. So an array
+# that the daemon made is compared with what OLE finds in it, and the
+# daemon reads arrays that it did not make; Echo alone would compare the
+# daemon with itself.
+
+
+def describe(link: Link, handle: int, value: Value) -> str:
+    got = call(link, handle, "Describe", value)
+    assert got.tag == proto.COM_V_BSTR, got
+    assert isinstance(got.value, str)
+    return got.value
+
+
+def array_of(*bounds: tuple[int, int]) -> Value:
+    """An array without elements, with these (lower bound, count) pairs."""
+    return commsg.Value(proto.COM_V_ARRAY, commsg.Array(tuple(bounds), ()))
+
+
+def items_of(value: Value) -> tuple[Value, ...]:
+    assert value.tag == proto.COM_V_ARRAY, value
+    assert isinstance(value.value, commsg.Array)
+    return value.value.items
+
+
+def from_bits(tag: int, layout: str, bits: int) -> Value:
+    """The R4, R8 or DATE whose bytes are those of the integer."""
+    source = "<I" if layout == "<f" else "<Q"
+    return commsg.Value(tag, struct.unpack(layout, struct.pack(source, bits))[0])
+
+
+# Different lower bounds and counts in the two dimensions: bounds that
+# changed places, or elements in the order of the columns, give another
+# text.
+ARRAYS = [
+    (
+        commsg.array([commsg.i4(-300), commsg.i4(-200), commsg.i4(-100)], lower=-3),
+        "A1[-3:3](I4:-300,I4:-200,I4:-100)",
+    ),
+    (
+        commsg.array2(
+            [
+                [commsg.i4(499), commsg.i4(500), commsg.i4(501)],
+                [commsg.i4(599), commsg.i4(600), commsg.i4(601)],
+            ],
+            lower=(5, -1),
+        ),
+        "A2[5:2][-1:3](I4:499,I4:500,I4:501,I4:599,I4:600,I4:601)",
+    ),
+    (
+        commsg.array2([[commsg.i4(0)], [commsg.i4(100)], [commsg.i4(200)]]),
+        "A2[0:3][0:1](I4:0,I4:100,I4:200)",
+    ),
+    (
+        commsg.array(
+            [
+                commsg.empty(),
+                commsg.null(),
+                commsg.i2(-5),
+                commsg.i4(7),
+                commsg.ui1(255),
+                commsg.boolean(True),
+                commsg.boolean(False),
+                commsg.error(0x800A000D),
+                commsg.r4(0.5),
+                commsg.r8(0.5),
+                commsg.cy(5000),
+                commsg.date(0.25),
+                commsg.bstr("za\u017c"),
+                commsg.bstr(""),
+                commsg.dispatch(0),
+            ]
+        ),
+        (
+            "A1[0:15](E,N,I2:-5,I4:7,U1:255,B:1,B:0,X:800A000D,R4:3F000000,"
+            "R8:3FE0000000000000,CY:0000000000001388,D:3FD0000000000000,"
+            "S:za\u017c,S:,O0)"
+        ),
+    ),
+    (
+        commsg.array(
+            [commsg.array([commsg.array([commsg.array([commsg.i4(7)])])])]
+        ),
+        "A1[0:1](A1[0:1](A1[0:1](A1[0:1](I4:7))))",
+    ),
+    (
+        commsg.array(
+            [
+                commsg.array2([[commsg.i2(1), commsg.i2(2)]], lower=(3, 4)),
+                commsg.bstr("x"),
+                array_of((0, 0)),
+            ],
+            lower=1,
+        ),
+        "A1[1:3](A2[3:1][4:2](I2:1,I2:2),S:x,A1[0:0]())",
+    ),
+    # Without elements. The bounds are kept; the last two have the most
+    # elements that a dimension of an argument may have.
+    (array_of((0, 0)), "A1[0:0]()"),
+    (array_of((7, 0)), "A1[7:0]()"),
+    (array_of((0x7FFFFFFF, 0)), "A1[2147483647:0]()"),
+    (array_of((0, 0), (0, 3)), "A2[0:0][0:3]()"),
+    (array_of((0, 3), (0, 0)), "A2[0:3][0:0]()"),
+    (array_of((4, 0), (5, 0)), "A2[4:0][5:0]()"),
+    (array_of((0, 0), (0, proto.COM_MAX_COUNT)), "A2[0:0][0:268435455]()"),
+    (array_of((0, proto.COM_MAX_COUNT), (0, 0)), "A2[0:268435455][0:0]()"),
+]
+
+
+@SERVERS
+def test_an_array_argument_has_its_bounds_and_its_elements_in_order(
+    com: Link, server: str
+) -> None:
+    handle = create(com, server)
+    for value, text in ARRAYS:
+        assert describe(com, handle, value) == text
+    released(com, handle)
+
+
+@SERVERS
+def test_echo_returns_an_array_as_it_was(com: Link, server: str) -> None:
+    handle = create(com, server)
+    for value, text in ARRAYS:
+        got = call(com, handle, "Echo", value)
+        assert same_bytes(got, value), f"{text} was returned as {got!r}"
+    released(com, handle)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        struct.pack("<BBiIiI", 0x83, 2, 0, 0, 0, proto.COM_MAX_COUNT + 1),
+        struct.pack("<BBiIiI", 0x83, 2, 0, proto.COM_MAX_COUNT + 1, 0, 0),
+        struct.pack("<BBiIiI", 0x83, 2, 0, 0, 0, 0x7FFFFFFF),
+        struct.pack("<BBiIiI", 0x83, 2, 0, 0x7FFFFFFF, 0, 0),
+        struct.pack("<BBiI", 0x83, 1, 0x7FFFFFFF, 2) + b"\x00\x00",
+        bytes.fromhex("83010000000001000000" * 5 + "00"),
+    ],
+    ids=[
+        "no-rows-too-many-columns",
+        "too-many-rows-no-columns",
+        "no-rows-2147483647-columns",
+        "2147483647-rows-no-columns",
+        "index-past-2147483647",
+        "five-levels",
+    ],
+)
+def test_array_arguments_that_are_not_valid(com: Link, values: bytes) -> None:
+    """An array of no elements with 2147483647 in the other dimension is
+    one that the OLE of Windows 95 makes in one order of the dimensions
+    and the OLE of Windows 98 SE in the other (docs/TESTING.md); the
+    daemon takes neither."""
+    handle = create(com, INPROC)
+    answer = com.call(
+        proto.COM_INVOKE,
+        raw_invoke(handle, proto.COM_METHOD, name16("Echo"), 1, values),
+        ANSWER_MS,
+    )
+    assert answer.status == proto.E_BAD_ARGS, answer.describe()
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+@SERVERS
+def test_an_array_in_a_result_has_its_bounds_and_its_elements_in_order(
+    com: Link, server: str
+) -> None:
+    handle = create(com, server)
+
+    def made(member: str, *numbers: int) -> Value:
+        return call(com, handle, member, *[commsg.i4(n) for n in numbers])
+
+    assert made("MakeArray", 3, 0) == commsg.array(
+        [commsg.i4(0), commsg.i4(1), commsg.i4(2)]
+    )
+    assert made("MakeArray", 2, 3) == commsg.array2(
+        [
+            [commsg.i4(101), commsg.i4(102), commsg.i4(103)],
+            [commsg.i4(201), commsg.i4(202), commsg.i4(203)],
+        ],
+        lower=(1, 1),
+    )
+    assert made("MakeArray", 0, 0) == commsg.array([])
+    assert made("MakeGrid", 1) == commsg.array(
+        [commsg.i4(100000), commsg.i4(110000)], lower=10
+    )
+    assert made("MakeGrid", 2) == commsg.array2(
+        [
+            [commsg.i4(102000), commsg.i4(102100), commsg.i4(102200)],
+            [commsg.i4(112000), commsg.i4(112100), commsg.i4(112200)],
+        ],
+        lower=(10, 20),
+    )
+    # Three dimensions.
+    assert made("MakeGrid", 3) == commsg.unsupported(VT_ARRAY_VARIANT)
+    # Four arrays inside each other are sent; of five, the innermost is
+    # not.
+    assert made("MakeNested", 4) == commsg.array(
+        [commsg.array([commsg.array([commsg.array([commsg.i4(7)])])])]
+    )
+    assert made("MakeNested", 5) == commsg.array(
+        [
+            commsg.array(
+                [commsg.array([commsg.array([commsg.unsupported(VT_ARRAY_VARIANT)])])]
+            )
+        ]
+    )
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+# MakeTyped(vt, 3, 10): the element type and the elements 0 to 2.
+TYPED_ARRAYS = [
+    (2, [commsg.i2(k) for k in range(3)]),
+    (3, [commsg.i4(k) for k in range(3)]),
+    (4, [from_bits(proto.COM_V_R4, "<f", 0x3F000000 + k) for k in range(3)]),
+    (5, [from_bits(proto.COM_V_R8, "<d", 0x3FE0000000000000 + k) for k in range(3)]),
+    (6, [commsg.cy(5000 + 10000 * k) for k in range(3)]),
+    (7, [from_bits(proto.COM_V_DATE, "<d", 0x3FD0000000000000 + k) for k in range(3)]),
+    (8, [commsg.bstr(f"s{k}") for k in range(3)]),
+    (10, [commsg.error(0x80040000 + k) for k in range(3)]),
+    (11, [commsg.boolean(k == 1) for k in range(3)]),
+    (12, [commsg.i4(k) for k in range(3)]),
+    (17, [commsg.ui1(k) for k in range(3)]),
+]
+VT_ERROR = 10
+VT_ARRAY = 0x2000
+
+
+@SERVERS
+def test_an_array_of_one_type_is_sent_with_the_tag_of_each_element(
+    com: Link, server: str
+) -> None:
+    handle = create(com, server)
+    for vt, items in TYPED_ARRAYS:
+        expected = commsg.array(items, lower=10)
+        if vt == VT_ERROR and server == LOCAL and not on_windows_9x(com):
+            # Wine 11.23 hands an array of VT_ERROR from one process to
+            # another with every element 0 (MODALCLI /typedlocal).
+            expected = commsg.array([commsg.error(0)] * 3, lower=10)
+        got = call(com, handle, "MakeTyped", commsg.i4(vt), commsg.i4(3), commsg.i4(10))
+        assert same_bytes(got, expected), f"element type {vt}: {got!r}"
+    # No elements, and the lower bound that MakeTyped has without its
+    # third argument.
+    assert call(com, handle, "MakeTyped", commsg.i4(8), commsg.i4(0)) == commsg.array([])
+    released(com, handle)
+
+
+@SERVERS
+@pytest.mark.parametrize("vt", [9, VT_UNKNOWN], ids=["VT_DISPATCH", "VT_UNKNOWN"])
+def test_the_objects_of_an_array_of_objects_get_handles(
+    com: Link, server: str, vt: int
+) -> None:
+    if vt == VT_UNKNOWN and server == LOCAL:
+        # Measured with a build that wrote the flags of the array to the
+        # log (docs/TESTING.md): the array that Wine 11.23 makes in the
+        # client has fFeatures 0, and VariantClear then releases none of
+        # its objects, so the server would stay.
+        need_windows_9x(
+            com, "Wine hands over an array of VT_UNKNOWN without FADF_UNKNOWN"
+        )
+    handle = create(com, server)
+    made = call(com, handle, "MakeTyped", commsg.i4(vt), commsg.i4(3), commsg.i4(10))
+    assert isinstance(made.value, commsg.Array)
+    assert made.value.bounds == ((10, 3),)
+    objects = [object_handle(item) for item in items_of(made)]
+    assert len({handle, *objects}) == 4
+    for obj in objects:
+        assert call(com, obj, "Counter") == commsg.i4(1)
+    released(com, handle)
+    for obj in objects:
+        assert call(com, obj, "Counter") == commsg.i4(2)
+        released(com, obj)
+    if server == LOCAL:
+        assert wait_for_no_server(com), "an object of the array is held"
+
+
+def test_an_array_whose_elements_do_not_have_the_size_of_its_type(com: Link) -> None:
+    """MakeTyped(3, 3, 10, 5): the result says VT_ARRAY | VT_R8, and the
+    array has three elements of 4 bytes. In-process only: between two
+    processes OLE would read the array by the type of the result."""
+    handle = create(com, INPROC)
+    made = call(
+        com,
+        handle,
+        "MakeTyped",
+        commsg.i4(3),
+        commsg.i4(3),
+        commsg.i4(10),
+        commsg.i4(5),
+    )
+    assert made == commsg.unsupported(VT_ARRAY | 5)
+    # With the type that the array has, it is sent.
+    made = call(
+        com,
+        handle,
+        "MakeTyped",
+        commsg.i4(3),
+        commsg.i4(3),
+        commsg.i4(10),
+        commsg.i4(3),
+    )
+    assert made == commsg.array([commsg.i4(0), commsg.i4(1), commsg.i4(2)], lower=10)
+    released(com, handle)
+
+
+def makes_other_arrays(link: Link) -> bool | None:
+    """Whether SafeArrayCreate of the system makes an array of VT_I1,
+    VT_UI2, VT_UI4, VT_INT or VT_UINT, as measured (docs/TESTING.md); None
+    for a system that was not measured."""
+    assert link.hello is not None
+    if not on_windows_9x(link):
+        return True  # Wine
+    return {(0, 950): False, (10, 2222): True}.get(
+        (link.hello.os_minor, link.hello.os_build)
+    )
+
+
+@SERVERS
+def test_an_array_of_a_type_outside_the_table(com: Link, server: str) -> None:
+    handle = create(com, server)
+    made = []
+    for vt in (VT_I1, VT_UI2, VT_UI4, 22, 23):
+        answer = invoke(
+            com, handle, "MakeTyped", commsg.i4(vt), commsg.i4(3), commsg.i4(10)
+        )
+        if answer.status != proto.OK:
+            # MakeTyped answers so when SafeArrayCreate makes no array.
+            failure = invoke_failure(answer)
+            assert (failure.hresult, failure.step) == (
+                DISP_E_BADVARTYPE,
+                proto.COM_STEP_INVOKE,
+            )
+            made.append(False)
+            continue
+        value = commsg.parse_invoke(answer.payload)[1]
+        assert value == commsg.unsupported(VT_ARRAY | vt)
+        made.append(True)
+    assert len(set(made)) == 1, made
+    measured = makes_other_arrays(com)
+    if measured is not None:
+        assert made[0] == measured
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+
+
+@SERVERS
+def test_objects_in_an_array_argument(com: Link, server: str) -> None:
+    handle = create(com, server)
+    child = object_handle(call(com, handle, "Child"))
+    other = object_handle(call(com, handle, "Child"))
+    value = commsg.array(
+        [
+            commsg.dispatch(child),
+            commsg.bstr("text"),
+            commsg.array([commsg.dispatch(other), commsg.dispatch(0)]),
+            commsg.dispatch(child),
+        ]
+    )
+    assert describe(com, handle, value) == "A1[0:4](O,S:text,A1[0:2](O,O0),O)"
+    # The array held no reference of its own: the handles name the
+    # objects as before.
+    assert call(com, child, "Counter") == commsg.i4(1)
+    assert call(com, other, "Counter") == commsg.i4(1)
+
+    # Echo returns the objects: a new handle for each element.
+    back = items_of(call(com, handle, "Echo", value))
+    assert back[1] == commsg.bstr("text")
+    first, last = object_handle(back[0]), object_handle(back[3])
+    inner = items_of(back[2])
+    again = object_handle(inner[0])
+    assert inner[1] == commsg.dispatch(0)
+    assert len({handle, child, other, first, last, again}) == 6
+    assert call(com, first, "Counter") == commsg.i4(2)
+    assert call(com, last, "Counter") == commsg.i4(3)
+    assert call(com, again, "Counter") == commsg.i4(2)
+
+    # A value that is no handle of the session, after elements that the
+    # daemon has made: the member is not called.
+    for bad in (child ^ 0x400, 0xFFFFFFFF):
+        answer = invoke(
+            com,
+            handle,
+            "Describe",
+            commsg.array(
+                [
+                    commsg.dispatch(child),
+                    commsg.bstr("text"),
+                    commsg.array([commsg.dispatch(other), commsg.dispatch(bad)]),
+                ]
+            ),
+        )
+        assert answer.status == proto.E_BAD_ARGS, answer.describe()
+    assert call(com, child, "Counter") == commsg.i4(4)
+    assert call(com, other, "Counter") == commsg.i4(3)
+    for obj in (first, last, again, other, handle):
+        released(com, obj)
+    assert call(com, child, "Counter") == commsg.i4(5)
+    if server == LOCAL:
+        # The child is the last object of the server.
+        assert len(server_pids(com)) == 1
+    released(com, child)
+    if server == LOCAL:
+        assert wait_for_no_server(com), "a reference to an object is left"
+
+
+@SERVERS
+def test_an_array_argument_that_the_server_keeps(com: Link, server: str) -> None:
+    """A put of Value: the server keeps a copy of the array after the
+    call. The array of the daemon held no reference to the object in it,
+    and the copy of the server has one of its own."""
+    handle = create(com, server)
+    child = object_handle(call(com, handle, "Child"))
+    assert call(com, child, "Counter") == commsg.i4(1)
+    value = commsg.array([commsg.bstr("kept"), commsg.dispatch(child)], lower=3)
+    assert call(com, handle, "Value", value, flags=proto.COM_PUT) == commsg.empty()
+    assert get(com, handle, "LastPut") == commsg.i4(1)
+    # The handle was the only reference of the daemon to the object.
+    released(com, child)
+    for count in (2, 3):
+        kept = get(com, handle, "Value")
+        again = object_handle(items_of(kept)[1])
+        assert kept == commsg.array(
+            [commsg.bstr("kept"), commsg.dispatch(again)], lower=3
+        )
+        assert call(com, again, "Counter") == commsg.i4(count)
+        released(com, again)
+    # The object lives in the array of the server and nowhere else.
+    kept = get(com, handle, "Value")
+    assert call(com, object_handle(items_of(kept)[1]), "Counter") == commsg.i4(4)
+    released(com, object_handle(items_of(kept)[1]))
+    released(com, handle)
+    if server == LOCAL:
+        assert wait_for_no_server(com), "a reference to an object is left"
+
+
+@SERVERS
+def test_objects_and_texts_in_one_array_of_a_result(com: Link, server: str) -> None:
+    handle = create(com, server)
+    made = items_of(
+        call(com, handle, "MakeMixed", commsg.i4(2), commsg.i4(2), commsg.i4(3))
+    )
+    assert len(made) == 6
+    assert made[2:4] == (commsg.bstr("xxx"), commsg.bstr("xxx"))
+    objects = [object_handle(made[n]) for n in (0, 1, 4, 5)]
+    assert len({handle, *objects}) == 5
+    for obj in objects:
+        assert call(com, obj, "Counter") == commsg.i4(1)
+    for obj in (handle, *objects):
+        released(com, obj)
+    if server == LOCAL:
+        assert wait_for_no_server(com), "an object of the array is held"
+
+
+def test_an_array_with_more_objects_than_the_table_has_room_for(com: Link) -> None:
+    """The table has room for 10 of the 100 objects. The objects of the
+    in-process server fill it; the array comes from the local server,
+    whose process ends when none of its objects is held."""
+    room = 10
+    local = create(com, LOCAL)
+    parent = create(com, INPROC)
+    children = [
+        object_handle(call(com, parent, "Child"))
+        for _ in range(proto.COM_MAX_HANDLES - 2 - room)
+    ]
+    answer = invoke(com, local, "MakeObjects", commsg.i4(100))
+    assert answer.status == proto.E_TOO_LARGE, answer.describe()
+    assert answer.payload == b""
+    # The 10 handles that the response had got are free again.
+    children += [object_handle(call(com, parent, "Child")) for _ in range(room)]
+    assert len({local, parent, *children}) == proto.COM_MAX_HANDLES
+    assert invoke(com, parent, "Child").status == proto.E_TOO_LARGE
+    # None of the 100 objects is held: the first 10, which had a handle,
+    # and the 90 that the array still had.
+    assert len(server_pids(com)) == 1
+    released(com, local)
+    assert wait_for_no_server(com), "an object of the array is held"
+    # The end of the session releases the objects of the in-process
+    # server.
+
+
+@SERVERS
+def test_an_array_that_makes_the_response_too_large(com: Link, server: str) -> None:
+    """70 texts of 30000 characters are 4200350 bytes of a response that
+    may have 4194304. The array has 5 objects before the texts and 5
+    after them."""
+    handle = create(com, server)
+    answer = invoke(
+        com, handle, "MakeMixed", commsg.i4(5), commsg.i4(70), commsg.i4(30000)
+    )
+    assert answer.status == proto.E_TOO_LARGE, answer.describe()
+    assert answer.payload == b""
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    released(com, handle)
+    if server == LOCAL:
+        # The 10 objects of the response that was not sent are not held:
+        # the 5 that had a handle, and the 5 that the array still had.
+        assert wait_for_no_server(com), "an object of an array is held"
+
+
+# ---- COM_INVOKE requests that are not valid, and the limits ----------------
 
 
 def name16(name: str) -> bytes:
@@ -1866,6 +2369,98 @@ def test_a_late_result_that_is_replaced_unread_releases_its_object(
     # parent is the last object of the server.
     released(com, parent)
     assert wait_for_no_server(com), "the object of the replaced result is held"
+
+
+@SERVERS
+def test_the_objects_of_an_array_in_a_late_result(com: Link, server: str) -> None:
+    parent = create(com, server)
+    target = start(
+        com,
+        parent,
+        "MakeMixed",
+        commsg.i4(2),
+        commsg.i4(1),
+        commsg.i4(3),
+        commsg.i4(1000),
+        timeout_ms=SHORT_MS,
+    )
+    expect_timeout(com, target)
+    result = collect(com, target)
+    made = items_of(result_value(result))
+    assert len(made) == 5
+    assert made[2] == commsg.bstr("xxx")
+    objects = [object_handle(made[n]) for n in (0, 1, 3, 4)]
+    assert len({parent, *objects}) == 5
+    for obj in objects:
+        assert call(com, obj, "Counter") == commsg.i4(1)
+    # A second COM_RESULT returns the same handles and makes no object.
+    assert late_result(com, target) == result
+    released(com, parent)
+    for obj in objects:
+        assert call(com, obj, "Counter") == commsg.i4(2)
+        released(com, obj)
+    if server == LOCAL:
+        assert wait_for_no_server(com), "the server has an object left"
+    assert late_result(com, target) == result
+    assert release(com, objects[0]).status == proto.E_BAD_ARGS
+
+
+def test_the_objects_of_an_array_in_a_late_result_are_no_handles_before_com_result(
+    com: Link,
+) -> None:
+    """The 6 objects of the array take the 6 entries that the table has
+    left, before a COM_RESULT has returned their handles."""
+    parent = create(com, INPROC)
+    children = [
+        object_handle(call(com, parent, "Child"))
+        for _ in range(proto.COM_MAX_HANDLES - 1 - 6)
+    ]
+    target = start(
+        com,
+        parent,
+        "MakeMixed",
+        commsg.i4(3),
+        commsg.i4(0),
+        commsg.i4(0),
+        commsg.i4(1000),
+        timeout_ms=SHORT_MS,
+    )
+    expect_timeout(com, target)
+    wait_for_return(com)
+    assert invoke(com, parent, "Child").status == proto.E_TOO_LARGE
+    objects = [object_handle(item) for item in items_of(result_value(collect(com, target)))]
+    assert len({parent, *children, *objects}) == proto.COM_MAX_HANDLES
+    for obj in objects:
+        assert call(com, obj, "Counter") == commsg.i4(1)
+    # The end of the session releases the 1024 objects.
+
+
+def test_a_late_result_with_an_array_that_is_replaced_unread_releases_its_objects(
+    com: Link,
+) -> None:
+    parent = create(com, LOCAL)
+    first = start(
+        com,
+        parent,
+        "MakeMixed",
+        commsg.i4(3),
+        commsg.i4(1),
+        commsg.i4(3),
+        commsg.i4(1000),
+        timeout_ms=SHORT_MS,
+    )
+    expect_timeout(com, first)
+    wait_for_return(com)
+    second = start(com, parent, "Sleep", commsg.i4(1000), timeout_ms=SHORT_MS)
+    expect_timeout(com, second)
+    assert result_value(collect(com, second)) == commsg.empty()
+    assert late_result(com, first) == commsg.LateResult(
+        proto.COM_RES_OTHER, second, proto.COM_INVOKE
+    )
+    # The 6 objects of the first result were released with it: the
+    # parent is the last object of the server.
+    released(com, parent)
+    assert wait_for_no_server(com), "an object of the replaced result is held"
 
 
 def test_a_late_result_ends_with_its_session(
@@ -2600,7 +3195,7 @@ TYPELIB_KEY = "TypeLib\\{9ECA9FDA-676A-45AF-821E-E590E4F0B988}\\1.0\\0\\win32"
 
 _METHOD, _GET = proto.COM_METHOD, proto.COM_GET
 _PUT, _PUTREF = proto.COM_PUT, proto.COM_PUTREF
-_I4, _DISPATCH, _VARIANT, _VOID = 3, 9, 12, 24
+_I4, _BSTR, _DISPATCH, _VARIANT, _VOID = 3, 8, 9, 12, 24
 
 # What COM_MEMBERS lists for the test object (g_testobj_funcs and
 # g_testobj_vars of src/fixtures/testobj.c): the functions without Hidden,
@@ -2627,12 +3222,21 @@ TEST_MEMBERS = (
     commsg.Member(17, _GET, _I4, 0, 0, ("ThreadId",)),
     commsg.Member(18, _METHOD, _VARIANT, 1, 0, ("Exotic", "kind")),
     commsg.Member(20, _METHOD, _VOID, 1, 0, ("Linger", "ms")),
+    commsg.Member(21, _METHOD, _BSTR, 1, 0, ("Describe", "what")),
+    commsg.Member(
+        22, _METHOD, _VARIANT, 4, 2, ("MakeTyped", "vt", "n", "lower", "label")
+    ),
+    commsg.Member(23, _METHOD, _VARIANT, 1, 0, ("MakeNested", "levels")),
+    commsg.Member(24, _METHOD, _VARIANT, 1, 0, ("MakeGrid", "dims")),
+    commsg.Member(
+        25, _METHOD, _VARIANT, 4, 1, ("MakeMixed", "objects", "texts", "chars", "ms")
+    ),
     commsg.Member(DISPID_TAG, _GET | _PUT, _VARIANT, 0, 0, ("Tag",)),
     commsg.Member(DISPID_LASTPUT, _GET, _I4, 0, 0, ("LastPut",)),
 )
 # Hidden and Release are the last two functions of the type: with this
 # limit the list ends before them, and the variables follow them.
-FUNCTIONS_LISTED = 19
+FUNCTIONS_LISTED = 24
 
 
 def members_request(
@@ -2687,7 +3291,7 @@ def test_a_function_with_the_id_of_a_function_of_iunknown_is_no_member(
     # variables after them do.
     cut = members(com, handle, FUNCTIONS_LISTED)
     assert cut.truncated
-    assert [member.id for member in cut.members][-1] == 20
+    assert [member.id for member in cut.members][-1] == 25
     whole = members(com, handle, len(TEST_MEMBERS))
     assert not whole.truncated
     released(com, handle)

@@ -185,6 +185,14 @@ ole32!CoInitialize OK
 ole32!CoRegisterMessageFilter OK
 ole32!CoUninitialize OK
 oleaut32!GetActiveObject OK
+oleaut32!SafeArrayCreate OK
+oleaut32!SafeArrayDestroy OK
+oleaut32!SafeArrayGetDim OK
+oleaut32!SafeArrayGetLBound OK
+oleaut32!SafeArrayGetUBound OK
+oleaut32!SafeArrayLock OK
+oleaut32!SafeArrayPtrOfIndex OK
+oleaut32!SafeArrayUnlock OK
 oleaut32!SysAllocStringLen OK
 oleaut32!SysFreeString OK
 oleaut32!SysStringLen OK

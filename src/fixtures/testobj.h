@@ -31,10 +31,15 @@
 #define DISPID_EXOTIC       18
 #define DISPID_HIDDEN       19
 #define DISPID_LINGER       20
+#define DISPID_DESCRIBE     21
+#define DISPID_MAKETYPED    22
+#define DISPID_MAKENESTED   23
+#define DISPID_MAKEGRID     24
+#define DISPID_MAKEMIXED    25
 /* The id that a type library gives IUnknown::Release. */
 #define DISPID_BASERELEASE  0x60000002L
 
-#define TESTOBJ_MAXPARAMS   3
+#define TESTOBJ_MAXPARAMS   4
 
 /* A member that the type library describes as a function. */
 typedef struct TestFunc {

@@ -112,6 +112,7 @@ FS_WRITE_NEW = 0x0002  # fail when the file exists
 COM_MAX_HANDLES = 1024  # objects that one session holds
 COM_MAX_ARGS = 32  # arguments of one COM_INVOKE
 COM_MAX_DEPTH = 4  # arrays inside arrays
+COM_MAX_COUNT = 0x0FFFFFFF  # elements of one dimension of an array in a request
 COM_RESULT_OVERHEAD = 16  # a COM response is this much below max_response
 COM_CTX_INPROC = 0x01  # in the process of the daemon
 COM_CTX_LOCAL = 0x04  # in a process of its own

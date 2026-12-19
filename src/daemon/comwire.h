@@ -49,9 +49,10 @@ void cw_write(Buf *b, const CwValue *v);
  * as arguments; CW_RESPONSE: what a client accepts). Beyond cw_read():
  * MISSING only in a request and not inside an array; COERCED and
  * UNSUPPORTED only in a response; arrays inside arrays to
- * MCP9X_COM_MAX_DEPTH levels; in a request no dimension whose last index
- * is above 2147483647. Returns 1 and the bytes that the values take in
- * *used, or 0.
+ * MCP9X_COM_MAX_DEPTH levels; in a request no dimension of more than
+ * MCP9X_COM_MAX_COUNT elements, and none whose last index is above
+ * 2147483647. Returns 1 and the bytes that the values take in *used, or
+ * 0.
  */
 int cw_check(const u8 *data, u32 len, u32 count, int side, u32 *used);
 

@@ -30,6 +30,14 @@ An argument:
     {"type": "array", "lower": 1, "items": [...]}
     {"type": "array", "lower": [1, 1], "rows": [[...], [...]]}
 
+An array of two dimensions that has no element cannot show both of its
+counts in `rows`. As an argument it is `rows` with a list for each row,
+which is empty, or an empty `rows` with `columns`, the number of columns,
+and `row_count`, the number of rows; a key that is absent stands for 0. A
+result has the second form: {"type": "array", "lower": [0, 0], "rows": [],
+"columns": 0, "row_count": 3}, without `row_count` when the array has no
+row.
+
 A result has the short form when the same JSON, passed back as an
 argument, gives a value that is equal for a server that converts numbers:
 an I2, I4 or UI1 is an integer, an R4 or R8 is a number, a BSTR is a
@@ -281,6 +289,11 @@ def _content(data: Mapping[str, object], what: str, kind: str) -> object:
 
 def _bound(lower: object, count: int, what: str) -> int:
     start = _integer(lower, what, _I4_MIN, _I4_MAX, "a lower bound")
+    if count > proto.COM_MAX_COUNT:
+        raise NotAValue(
+            f"{what}: a dimension of {count} elements; an argument has at most "
+            f"{proto.COM_MAX_COUNT}"
+        )
     if count and start + count - 1 > _I4_MAX:
         raise NotAValue(
             f"{what}: the last index, {start + count - 1}, is above {_I4_MAX}"
@@ -314,7 +327,7 @@ def _array(items: object, lower: object, what: str, depth: int) -> Value:
 
 def _table(data: Mapping[str, object], what: str, depth: int) -> Value:
     """An array of two dimensions from `rows`."""
-    _keys(data, what, "array", "lower", "rows", "columns")
+    _keys(data, what, "array", "lower", "rows", "columns", "row_count")
     rows = data["rows"]
     if not isinstance(rows, (list, tuple)) or not all(
         isinstance(row, (list, tuple)) for row in rows
@@ -334,13 +347,24 @@ def _table(data: Mapping[str, object], what: str, depth: int) -> Value:
                 f"{what}: `columns` is {columns} and the rows have {width} elements"
             )
         width = columns
+    height = len(rows)
+    if "row_count" in data:
+        height = _integer(data["row_count"], what, 0, _U32_MAX, "`row_count`")
+        if rows and height != len(rows):
+            raise NotAValue(
+                f"{what}: `row_count` is {height} and `rows` has {len(rows)} rows"
+            )
+        if not rows and height and width:
+            raise NotAValue(
+                f"{what}: {height} rows of {width} elements, and `rows` has none"
+            )
     lower = data.get("lower", (0, 0))
     if not isinstance(lower, (list, tuple)) or len(lower) != 2:
         raise NotAValue(
             f"{what}: `lower` of an array with `rows` is a list of two lower bounds"
         )
     bounds = (
-        (_bound(lower[0], len(rows), what), len(rows)),
+        (_bound(lower[0], height, what), height),
         (_bound(lower[1], width, what), width),
     )
     items: list[Value] = []
@@ -590,14 +614,19 @@ def _from_array(content: Array) -> object:
             return items
         return {"type": "array", "lower": lower, "items": items}
     (first, rows), (second, columns) = content.bounds
-    table: dict[str, object] = {
-        "type": "array",
-        "lower": [first, second],
-        "rows": [items[row * columns : (row + 1) * columns] for row in range(rows)],
-    }
-    if not rows:
-        # No row shows how many columns the array has.
-        table["columns"] = columns
+    table: dict[str, object] = {"type": "array", "lower": [first, second]}
+    if items:
+        table["rows"] = [
+            items[row * columns : (row + 1) * columns] for row in range(rows)
+        ]
+        return table
+    # No element: `rows` is empty, and the two counts are named. A list
+    # with one empty list for each row would have as many entries as the
+    # server gave the array rows, which is up to 4294967295.
+    table["rows"] = []
+    table["columns"] = columns
+    if rows:
+        table["row_count"] = rows
     return table
 
 

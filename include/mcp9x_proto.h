@@ -120,6 +120,7 @@
 #define MCP9X_COM_MAX_HANDLES      1024          /* objects that one session holds */
 #define MCP9X_COM_MAX_ARGS         32            /* arguments of one COM_INVOKE */
 #define MCP9X_COM_MAX_DEPTH        4             /* arrays inside arrays */
+#define MCP9X_COM_MAX_COUNT        0x0FFFFFFFUL  /* elements of one dimension of an array in a request */
 #define MCP9X_COM_RESULT_OVERHEAD  16            /* a COM response is this much below max_response */
 #define MCP9X_COM_CTX_INPROC       0x01          /* in the process of the daemon */
 #define MCP9X_COM_CTX_LOCAL        0x04          /* in a process of its own */
