@@ -72,6 +72,10 @@
  *                    function the flag FUNCFLAG_FRESTRICTED; GetIDsOfNames
  *                    and Invoke of the object treat it like any other
  *                    member.
+ *   Release()        returns the VT_I4 8 and releases nothing. Its id is
+ *                    0x60000002, the id of IUnknown::Release in the type
+ *                    library of a dual interface. The daemon calls no
+ *                    member with that id, so its client never gets the 8.
  *
  * OLE delivers every call of a local server to the thread that called
  * CoInitialize, so the counters need no interlocked access. The code
@@ -157,7 +161,9 @@ const TestFunc g_testobj_funcs[] = {
     { "Linger", DISPID_LINGER, INVOKE_FUNC, VT_VOID, 1, 0,
       { VT_I4, VT_EMPTY, VT_EMPTY }, { "ms", NULL, NULL }, 0 },
     { "Hidden", DISPID_HIDDEN, INVOKE_FUNC, VT_I4, 0, 0, NOP, NONAMES,
-      FUNCFLAG_FRESTRICTED }
+      FUNCFLAG_FRESTRICTED },
+    { "Release", DISPID_BASERELEASE, INVOKE_FUNC, VT_I4, 0, 0, NOP, NONAMES,
+      0 }
 };
 const UINT g_testobj_nfuncs = sizeof(g_testobj_funcs) /
                               sizeof(g_testobj_funcs[0]);
@@ -845,6 +851,7 @@ static HRESULT invoke_method(TestObj *obj, DISPID id, WORD flags,
         break;
     case DISPID_COUNTER:
     case DISPID_HIDDEN:
+    case DISPID_BASERELEASE:
     case DISPID_CRASH:
     case DISPID_QUIT:
         lo = hi = 0;
@@ -990,9 +997,10 @@ static HRESULT invoke_method(TestObj *obj, DISPID id, WORD flags,
         obj->linger = (DWORD)a;
         return S_OK;
     case DISPID_HIDDEN:
+    case DISPID_BASERELEASE:
         if (result) {
             V_VT(result) = VT_I4;
-            V_I4(result) = 7;
+            V_I4(result) = id == DISPID_HIDDEN ? 7 : 8;
         }
         return S_OK;
     case DISPID_CRASH:

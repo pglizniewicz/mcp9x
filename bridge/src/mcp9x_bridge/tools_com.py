@@ -206,6 +206,15 @@ _INVOKE_HINTS = _HINTS | {
         "The daemon had no memory for the arguments or for the name of the "
         "member: the member was not called."
     ),
+    proto.E_BAD_ARGS: (
+        "The daemon refuses the request, and no member was called. Either an "
+        "argument is not valid or the daemon does not hold the handle. Or the "
+        "member is a function of IUnknown or IDispatch (QueryInterface, AddRef, "
+        "Release, GetTypeInfoCount, GetTypeInfo, GetIDsOfNames, Invoke: the "
+        "DISPIDs 0x60000000 to 0x60000002 and 0x60010000 to 0x60010003), which "
+        "the daemon calls for no object: the handle is then still valid, and "
+        "com_release is the tool that releases an object."
+    ),
 }
 _RELEASE_HINTS = _HINTS | {
     status: f"{_HINTS[status]} The handle is still valid." for status in NOT_STARTED
@@ -288,7 +297,9 @@ _VALUE_REF = (
 _MEMBER_RULE = (
     "The member is named by `member`, its name, or by `dispid`, its DISPID "
     "(0 is the default member). `lcid` is the locale of the name and of the "
-    "call; 0 is the default locale of the user. "
+    "call; 0 is the default locale of the user. The daemon calls no function "
+    "of IUnknown or IDispatch (such as AddRef or Release) and answers "
+    "E_BAD_ARGS for one: com_release releases an object. "
 )
 
 

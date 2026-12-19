@@ -990,6 +990,27 @@ static OLECHAR *copy_name(const u8 *p, u32 len)
     return name;
 }
 
+/*
+ * Whether the id is one that a type library gives a function of IUnknown
+ * (QueryInterface, AddRef, Release: 0x60000000 to 0x60000002) or of
+ * IDispatch (GetTypeInfoCount, GetTypeInfo, GetIDsOfNames, Invoke:
+ * 0x60010000 to 0x60010003). COM_INVOKE calls no member with such an id,
+ * and COM_MEMBERS lists none: the reference of a handle changes through
+ * COM_RELEASE only. The Invoke of WScript.Shell of Windows 98 SE takes
+ * these ids; AddRef and Release through it returned 2 and 1 for an
+ * object that only the handle of the daemon referred to
+ * (docs/TESTING.md, "COM_MEMBERS"). The members that an interface adds
+ * to IDispatch have the ids from 0x60020000 on (Shell.Application of
+ * Windows 98 SE), and they are called.
+ */
+static int base_member(DISPID id)
+{
+    u32 n = (u32)id;
+
+    return (n >= 0x60000000UL && n <= 0x60000002UL) ||
+           (n >= 0x60010000UL && n <= 0x60010003UL);
+}
+
 /* Calls the member and writes the response. The arguments are already
    converted. */
 static void invoke(Job *job, Invocation *c, u32 nargs)
@@ -1006,6 +1027,12 @@ static void invoke(Job *job, Invocation *c, u32 nargs)
             fail_hresult(job, MCP9X_COM_STEP_NAME, hr, fault);
             return;
         }
+    }
+    if (base_member(c->id)) {
+        /* With a name the object has been asked for the id; the member
+           is not called. */
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
     }
     mem_zero(&result, sizeof(result));
     V_VT(&result) = VT_EMPTY;
@@ -1353,23 +1380,26 @@ static int walk_attr(Job *job, Walk *w)
 
 /*
  * The members of the type information: the functions, then the
- * variables, without those that have the restricted flag, `limit` at
- * most. One more member than that sets `truncated` in the response.
+ * variables, without those that have the restricted flag and without
+ * those that COM_INVOKE does not call (base_member()), `limit` at most.
+ * One more member than that sets `truncated` in the response.
  *
  * GetTypeInfo of an object with a dual interface can give the
  * description of the interface (TKIND_INTERFACE), in which every
  * function returns an HRESULT and has its result as one more parameter.
  * WScript.Shell and Shell.Application of Windows 98 SE do. The walk
  * takes the dispatch view of such a type, which describes the members as
- * Invoke takes them.
+ * Invoke takes them. That view also has entries for the functions of
+ * IUnknown and IDispatch; the type library of WScript.Shell gives them no
+ * restricted flag.
  *
  * A function or variable below the count of the TYPEATTR for which
  * GetFuncDesc or GetVarDesc answers TYPE_E_ELEMENTNOTFOUND is left out,
- * and the walk goes on. Wine 11.23 counts 27 functions for the type of
- * the test servers, which has 20, and answers so for the last 7
+ * and the walk goes on. Wine 11.23 counts 7 functions more for the type
+ * of the test servers than the type has, and answers so for the last 7
  * (docs/TESTING.md, "The fixtures"); Windows 95 retail and Windows 98 SE
- * count 20. Every other failure of a call ends the walk with that
- * failure.
+ * count the functions that the type has. Every other failure of a call
+ * ends the walk with that failure.
  */
 static void members(Job *job, Walk *w, u32 limit)
 {
@@ -1445,7 +1475,7 @@ static void members(Job *job, Walk *w, u32 limit)
             fail_hresult(job, MCP9X_COM_STEP_TYPEINFO, E_UNEXPECTED, 0);
             return;
         }
-        if (!(w->func->wFuncFlags & FUNCFLAG_FRESTRICTED)) {
+        if (!(w->func->wFuncFlags & FUNCFLAG_FRESTRICTED) && !base_member(w->func->memid)) {
             if (count == limit) {
                 truncated = 1;
             } else {
@@ -1476,7 +1506,7 @@ static void members(Job *job, Walk *w, u32 limit)
             fail_hresult(job, MCP9X_COM_STEP_TYPEINFO, E_UNEXPECTED, 0);
             return;
         }
-        if (!(w->var->wVarFlags & VARFLAG_FRESTRICTED)) {
+        if (!(w->var->wVarFlags & VARFLAG_FRESTRICTED) && !base_member(w->var->memid)) {
             if (count == limit) {
                 truncated = 1;
             } else {

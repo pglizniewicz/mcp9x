@@ -196,6 +196,12 @@ def objref(obj: FakeObject | None) -> Value:
 
 MemberCall = Callable[[int, list[Value]], Awaitable[Value]]
 
+# The DISPIDs that a type library gives the functions of IUnknown and of
+# IDispatch. The daemon calls no member with one of them, and lists none
+# (docs/PROTOCOL.md, COM_INVOKE and COM_MEMBERS).
+BASE_RELEASE = 0x60000002
+BASE_IDS = frozenset((*range(0x60000000, 0x60000003), *range(0x60010000, 0x60010004)))
+
 
 @dataclass(frozen=True)
 class Member:
@@ -223,7 +229,9 @@ class FakeObject:
     Add(a, b), Name, Item(index) (get and put), Cells(row, column) (a
     method), Child, Fail(), Fault(), Wait(what), Describe(...), Many(n),
     Quit(), Broken(), Unsigned, LateValue (Value after a wait), the
-    variables Tag and Version, and the restricted _Hidden.
+    variables Tag and Version, the restricted _Hidden, and Release with
+    the DISPID of IUnknown::Release, which returns 1 to a caller of
+    invoke() and which the model of the daemon never calls.
     """
 
     type_name = "ITestObject"
@@ -296,6 +304,9 @@ class FakeObject:
                 21, "Version", proto.COM_GET, self._version, vt=VT_I4, variable=True
             ),
             Member(30, "_Hidden", proto.COM_METHOD, self._quit, restricted=True),
+            Member(
+                BASE_RELEASE, "Release", proto.COM_METHOD, self._base_release, vt=VT_I4
+            ),
         ]
 
     def __repr__(self) -> str:
@@ -457,11 +468,14 @@ class FakeObject:
     async def _version(self, _flags: int, _args: list[Value]) -> Value:
         return commsg.i4(3)
 
+    async def _base_release(self, _flags: int, _args: list[Value]) -> Value:
+        return commsg.i4(1)
+
     def type_members(self) -> list[bytes]:
         """The members of COM_MEMBERS: the functions, then the variables."""
         functions, variables = [], []
         for member in self.members:
-            if member.restricted:
+            if member.restricted or member.dispid in BASE_IDS:
                 continue
             names = (member.name, *member.params)
             if member.variable:
@@ -1033,6 +1047,10 @@ class FakeCom:
         except ComFailure as failure:
             failure.step = proto.COM_STEP_NAME
             raise
+        if dispid in BASE_IDS:
+            # After the object was asked for the id of a name; the member
+            # is not called.
+            raise _Refused(proto.E_BAD_ARGS)
         called = next(
             (member.name for member in obj.members if member.dispid == dispid), ""
         )

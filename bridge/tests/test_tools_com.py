@@ -643,6 +643,44 @@ async def test_a_member_is_named_by_its_name_or_its_dispid(guest: FakeGuest) -> 
         assert tool_commands(guest) == before
 
 
+async def test_a_function_of_iunknown_or_idispatch_is_not_called(
+    guest: FakeGuest,
+) -> None:
+    # The object of the model has a member Release with the DISPID of
+    # IUnknown::Release, as the object of a dual interface can have.
+    async with tools_for(guest) as tools:
+        handle, obj = await create(tools, guest)
+        refused = (
+            ("com_call", {"member": "Release"}),
+            ("com_call", {"member": "release"}),
+            ("com_call", {"dispid": fakecom.BASE_RELEASE}),
+            ("com_get", {"dispid": 0x60000000}),
+            ("com_get", {"dispid": 0x60010003}),
+            ("com_set", {"dispid": 0x60000001, "args": [1]}),
+        )
+        for tool, arguments in refused:
+            text = await tools.error(tool, handle=handle, **arguments)
+            assert "E_BAD_ARGS" in text, (tool, arguments)
+            assert "function of IUnknown or IDispatch" in text
+            assert "com_release is the tool that releases an object" in text
+        assert guest.com.invoked == []
+        # The ids next to the seven go to the object.
+        for dispid in (0x5FFFFFFF, 0x60000003, 0x6000FFFF, 0x60010004, 0x60020000):
+            text = await tools.error("com_call", handle=handle, dispid=dispid)
+            assert "DISP_E_MEMBERNOTFOUND" in text, hex(dispid)
+        assert len(guest.com.invoked) == 5
+        # The handle is as before, and the list of the members has no
+        # such function.
+        assert not obj.released
+        name = await tools.call("com_get", handle=handle, member="Name")
+        assert name["value"] == fakecom.INPROC
+        listing = await tools.call("com_members", handle=handle)
+        assert "Release" not in [member["name"] for member in listing["members"]]
+        assert all(member["id"] < 0x60000000 for member in listing["members"])
+        assert (await tools.call("com_release", handle=handle))["released"] is True
+        assert obj.released
+
+
 # ---- objects in results, and the handles of the session ----------------------------
 
 

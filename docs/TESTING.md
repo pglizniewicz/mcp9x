@@ -1170,6 +1170,15 @@ across processes and 412 ms in-process on Windows 95 retail, and 405
 and 404 ms on Windows 98 SE. `MODALCLI` calls `Child` without an
 argument only.
 
+`Release` was added on 2026-12-19: a member with the id 0x60000002, the
+id that a type library gives `IUnknown::Release`. Its `Invoke` returns
+the `VT_I4` 8 and releases nothing. `MODALCLI` with a step for it ran on
+Windows 95 retail and Windows 98 SE (labels `win95rtm-release` and
+`win98se-release`): every step succeeded, `Release` returned 8 across
+processes and in-process, and the type information has 21 functions, of
+which only `Hidden` has a flag. `CreateTypeLib` of both systems and of
+Wine 11.23 took a function with that id for a dispatch interface.
+
 Under Wine 11.23 (`make fixsmoke`, `tools/wine-fixtures.sh`) the run
 passes with two switches of `MODALCLI`: `/nomodal` (no `ShowModal`) and
 `/nodeferred`. Without `/nodeferred` the deferred `Raise` on the local
@@ -1177,8 +1186,8 @@ server fails: Wine hands the client an `EXCEPINFO` whose
 `pfnDeferredFillIn` is the address that the function has in the server
 process. Wine also does not consult the message filter of the server
 (the call during `Reject` succeeds), and `GetTypeAttr` reports 7
-functions more than Windows does (27 with the 20 of the fixture), and
-`GetFuncDesc(20)` fails there (`MODALCLI` stops at the first failure).
+functions more than Windows does (28 with the 21 of the fixture), and
+`GetFuncDesc(21)` fails there (`MODALCLI` stops at the first failure).
 The `Release` after `Linger(400)` took 402 ms across processes and
 401 ms in-process.
 
@@ -2832,7 +2841,7 @@ out and goes on. Windows 95 retail and Windows 98 SE count 20.
 | :--- | :--- | :--- | :--- | :--- |
 | `Scripting.Dictionary` | kind 4, 22 functions | | restricted, as `_NewEnum` | `IDictionary`, 14 members |
 | `Scripting.FileSystemObject` | kind 4, 32 functions | | restricted | `IFileSystem`, 25 members |
-| `WScript.Shell` | kind 3 (`TKIND_INTERFACE`), 9 functions, type flags 0x1140 | kind 4, 16 functions | function flags 0 | `IWshShell`, 16 members |
+| `WScript.Shell` | kind 3 (`TKIND_INTERFACE`), 9 functions, type flags 0x1140 | kind 4, 16 functions | function flags 0 | `IWshShell`, 16 members (9 from 2026-12-19 on, see "The functions of `IUnknown` and `IDispatch`") |
 | `Shell.Application` | kind 3, 23 functions, type flags 0x1150 | kind 4, 30 functions | restricted | `IShellDispatch`, 23 members |
 
 In the description of kind 3 every function returns `VT_HRESULT` (25)
@@ -2851,10 +2860,10 @@ Windows 98 SE, `COM_INVOKE` on `WScript.Shell`: `AddRef` returned 2 and
 0x60000002; `GetTypeInfoCount` without an argument gave 0x8002000E
 (`DISP_E_BADPARAMCOUNT`). On `Scripting.Dictionary` and
 `Shell.Application` the same five requests gave 0x80020003
-(`DISP_E_MEMBERNOTFOUND`). `COM_INVOKE` calls what the client names;
-the daemon refuses none of these members. A `Release` without an
-`AddRef` before it takes the reference that the daemon holds. Whether
-the daemon should refuse the seven ids is an open question.
+(`DISP_E_MEMBERNOTFOUND`). The daemon of this step called what the
+client named and refused none of these members. A `Release` without an
+`AddRef` before it was not called. From 2026-12-19 on the daemon
+refuses the seven ids ("The functions of `IUnknown` and `IDispatch`").
 
 **Waiting.** `COM_MEMBERS` of the local server:
 
@@ -2963,7 +2972,8 @@ on both guests.
   server with a dual interface (`InternetExplorer.Application`): no
   object of it was created.
 * What a `COM_INVOKE` of `Release` or `QueryInterface` does to an object
-  beyond the two calls above.
+  beyond the two calls above. From 2026-12-19 on the daemon refuses
+  both.
 * The tool `com_members` of the bridge against this daemon.
 
 **A `FatalExit` at the shutdown of Windows 98 SE.** After the session of
@@ -2996,3 +3006,119 @@ the fifth run does before its 13 minutes, and has no line of the worker
 or of the `net` thread after them. The guest started in 24 to 25 s after
 the `FatalExit`, as after a shutdown that reached the "safe" screen, and
 its daemon log grew in every later session.
+
+### The functions of `IUnknown` and `IDispatch`
+
+2026-12-19. `COM_INVOKE` calls no member with one of the ids 0x60000000
+to 0x60000002 and 0x60010000 to 0x60010003, and `COM_MEMBERS` lists
+none (`docs/PROTOCOL.md`, `COM_INVOKE`). The reason is the measurement
+of 2026-12-18 in "`COM_MEMBERS`": `Invoke` of `WScript.Shell` of Windows
+98 SE called `AddRef` and `Release` of the object, which returned 2 and
+1. A `Release` that no `AddRef` precedes was not called on any system:
+what it does to the object and to the worker is not measured.
+
+**The test object** has a member `Release` with the id 0x60000002 ("The
+fixtures"), which returns 8 and releases nothing, so that a test of the
+refusal can also run against a daemon that calls the member.
+
+**What the daemon answers**, debug build:
+
+| Request | Windows 95 retail | Windows 98 SE | Wine 11.23 |
+| :--- | :--- | :--- | :--- |
+| `Release` of the test object, by name and by id | `E_BAD_ARGS` | `E_BAD_ARGS` | `E_BAD_ARGS` |
+| `AddRef` and `Release` by name on the four stock classes | no stock class | `E_BAD_ARGS` for each | `E_BAD_ARGS` for each |
+| `COM_MEMBERS` of `WScript.Shell` | | `IWshShell`, 9 members | `IWshShell3`, 15 members |
+
+`GetIDsOfNames` of all four classes gave an id for both names on both
+systems: no request failed at `COM_STEP_NAME`. The lists of the other
+three classes are those of 2026-12-18: `IDictionary` 14 members,
+`IFileSystem` 25 and `IShellDispatch` 23 on Windows 98 SE, and
+`IDictionary` 14, `IFileSystem3` 27 and `IShellDispatch6` 39 under
+Wine.
+
+**The same requests without the rule** (control build F below):
+
+| Request | Windows 98 SE | Wine 11.23 |
+| :--- | :--- | :--- |
+| `Release` of the test object by name | 8 | 8 |
+| `AddRef` by name on `WScript.Shell` | 2 (`VT_UI4`) | 0x80020003 (`DISP_E_MEMBERNOTFOUND`) at `COM_STEP_INVOKE` |
+| `AddRef` by name on `Scripting.Dictionary`, `Scripting.FileSystemObject` and `Shell.Application` | 0x80020003 at `COM_STEP_INVOKE` | 0x80020003 at `COM_STEP_INVOKE` |
+
+The test of the stock classes ends at the first answer that is no
+refusal, so no `Release` was sent to a stock class in these runs.
+
+**The tests** (`tests/live/test_com.py`; 7 new with their parameters,
+263 in `tests/live`):
+
+| Test | What it checks |
+| :--- | :--- |
+| `test_a_function_of_iunknown_or_idispatch_is_not_called` (both servers) | `Release` as `Release`, as `release` and by its id, with `COM_METHOD`, with `COM_GET` and with both: `E_BAD_ARGS` and an empty payload. Each of the seven ids as a method and as a put: `E_BAD_ARGS`. The ids 0x5FFFFFFF, 0x60000003, 0x6000FFFF, 0x60010004 and 0x60020000 reach the object, which answers `DISP_E_MEMBERNOTFOUND` at `COM_STEP_INVOKE`. `Counter` is 1 afterwards, and the session has no late result |
+| `test_a_function_with_the_id_of_a_function_of_iunknown_is_no_member` | the list of the test object has none of the seven ids and no `Release`; a limit of 19 gives `truncated` 1 and ends with `Linger`, a limit of 21 gives `truncated` 0 |
+| `test_addref_and_release_of_a_stock_class_are_not_called` (4 classes) | skipped where `COM_CREATE` fails at `COM_STEP_CLASS`. `AddRef`, then `Release`, by name: `E_BAD_ARGS`, or a failure at `COM_STEP_NAME` where the object has no id for the name. Each of the seven ids: `E_BAD_ARGS`. The object then gives its list, and the release is answered `OK` |
+| `test_the_members_of_a_stock_class_are_those_that_invoke_takes` (4 classes; one more assertion) | no member has one of the seven ids |
+
+`test_the_members_of_the_test_object` and
+`test_max_items_cuts_the_list_of_members` compare the same 21 members
+as before: the type has two functions after `Linger` that are no
+members, `Hidden` and `Release`. `bridge/tests/test_tools_com.py` has
+`test_a_function_of_iunknown_or_idispatch_is_not_called` for the tools:
+the model of the daemon (`fakecom.py`) refuses the seven ids and has an
+object with a member `Release`, and the error of `com_call`, `com_get`
+and `com_set` names the functions and `com_release`.
+
+**Control builds.** Each is the daemon of this step with one of the two
+conditions switched off; the 29 tests of the `-k` expression `iunknown
+or stock or members or max_items or does_not_have` ran against it (26
+under Wine and 3 skipped):
+
+| Build | Where | Tests that failed |
+| :--- | :--- | :--- |
+| F: `COM_INVOKE` calls a member with one of the seven ids | Windows 98 SE | 6: `test_a_function_of_iunknown_or_idispatch_is_not_called` for both servers (the first request returned 8) and `test_addref_and_release_of_a_stock_class_are_not_called` for the four classes, with the answers of the table above |
+| F | Wine | the same 6 |
+| G: `COM_MEMBERS` lists a function or variable with one of the seven ids | Windows 98 SE | 7: `test_a_function_with_the_id_of_a_function_of_iunknown_is_no_member`; the five tests that compare a list with the 21 members (`Release` at index 19, 22 members); and `test_the_members_of_a_stock_class_are_those_that_invoke_takes` for `WScript.Shell` |
+| G | Wine | 4: as on Windows 98 SE without the two tests that Wine skips and without the stock class, whose description has no such entry under Wine |
+
+After each control build on Windows 98 SE the daemon was replaced, and
+the worker with the object whose `AddRef` had been called ended with
+it.
+
+**The results**, with the daemon of the commit that adds this section:
+
+| Check | Result |
+| :--- | :--- |
+| `make`, `make hosttest`, `make check-proto`, `make cppcheck`, `make analyze`, `make lint` | passed |
+| `bridge/tests` | 936 passed |
+| `make fixsmoke` | passed |
+| `tests/live` on Windows 95 retail, debug build | 253 passed, 10 skipped (8 of them the tests of the stock classes) |
+| `tests/live` on Windows 98 SE, debug build | 261 passed, 2 skipped |
+| `tests/live` under Wine, debug build | 235 passed, 28 skipped, no heap message |
+| `tests/live` under Wine, release build | 208 passed, 55 skipped, no heap message |
+
+One run of each. In the session of this step the daemon of the Windows
+98 SE guest was replaced 4 times, 2 of them by control builds, and that
+of Windows 95 retail once; both guests then reached the "safe" screen
+at their shutdown.
+
+**Not covered.**
+
+* A `Release` through `Invoke` that no `AddRef` precedes. The rule rests
+  on the two counts that `AddRef` and `Release` returned.
+* The four functions of `IDispatch` through `Invoke` of `WScript.Shell`
+  with arguments: `GetTypeInfoCount` without one gave
+  `DISP_E_BADPARAMCOUNT` on 2026-12-18, and nothing else was sent.
+* An object with a member of its own that has one of the seven ids,
+  other than the `Release` of the test object. The ids that were read
+  are 0x60000000 to 0x60000002 for `IUnknown`, 0x60010000 to 0x60010003
+  for `IDispatch`, and 0x60020000 on for the interface that derives
+  from `IDispatch` (`WScript.Shell`, `Shell.Application`). If an
+  interface that derives from `IUnknown` alone gets the ids from
+  0x60010000 on by the same scheme, an object that dispatches such an
+  interface has its first four members refused. No object at hand does.
+* A request by name whose `GetIDsOfNames` outlasts the deadline, so
+  that the refusal is the late result: `run()` keeps every response of
+  a started request, and no test makes this one.
+* A variable with one of the seven ids: the daemon leaves it out, and
+  no type at hand has one.
+* Control build F on Windows 95 retail: its two tests of the test
+  object ran against the real build there, and against F on Windows 98
+  SE and under Wine.

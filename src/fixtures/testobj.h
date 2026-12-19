@@ -31,6 +31,8 @@
 #define DISPID_EXOTIC       18
 #define DISPID_HIDDEN       19
 #define DISPID_LINGER       20
+/* The id that a type library gives IUnknown::Release. */
+#define DISPID_BASERELEASE  0x60000002L
 
 #define TESTOBJ_MAXPARAMS   3
 

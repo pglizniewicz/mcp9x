@@ -38,7 +38,8 @@
  *   dimensions), MakeObjects, Linger(400) on a Child object and the time
  *   that the Release of that object took (in-process it must be 300 ms
  *   or more; for the local server the time is only written), Hidden
- *   (restricted function, returns 7),
+ *   (restricted function, returns 7), Release (a member with the id of
+ *   IUnknown::Release, returns 8),
  *   Exotic (results of types that the other members do not return: kinds
  *   1 to 7 on the local server, 1 to 9 in-process, and kind 10, which
  *   must fail with E_INVALIDARG), ProcessId (differs from the process of this
@@ -980,7 +981,11 @@ static void step_linger(IDispatch *disp, BOOL local)
     }
 }
 
-/* Hidden(): a restricted function that returns the VT_I4 7. */
+/*
+ * Hidden(): a restricted function that returns the VT_I4 7. Release(): a
+ * member of the object with the id 0x60000002 that returns the VT_I4 8;
+ * this program calls Invoke itself, so it gets the 8.
+ */
 static void step_hidden(IDispatch *disp)
 {
     long n;
@@ -990,6 +995,14 @@ static void step_hidden(IDispatch *disp)
             line("Hidden: 7");
         } else {
             line("Hidden: returned %ld, expected 7", n);
+            s_failed = 1;
+        }
+    }
+    if (get_long(disp, L"Release", DISPATCH_METHOD, NULL, 0, "Release", &n)) {
+        if (n == 8) {
+            line("Release(): 8");
+        } else {
+            line("Release(): returned %ld, expected 8", n);
             s_failed = 1;
         }
     }
@@ -1217,15 +1230,15 @@ static void append_name(char *list, int size, const char *text)
 }
 
 /* The functions and the variables that the type library describes. */
-#define EXPECT_FUNCS    20
+#define EXPECT_FUNCS    21
 #define EXPECT_VARS     2
 #define EXPECT_FUNC_NAMES \
     "Echo ShowModal Sleep Counter Value Value Value Raise Child Opt " \
     "MakeArray MakeObjects Reject Crash Quit ProcessId ThreadId Exotic " \
-    "Linger Hidden "
+    "Linger Hidden Release "
 /* The FUNCFLAG_ value of each function, in the same order. */
 #define EXPECT_FUNC_FLAGS \
-    "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 "
+    "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 "
 #define EXPECT_VAR_NAMES "Tag LastPut "
 
 /*

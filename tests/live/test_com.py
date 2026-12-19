@@ -911,6 +911,53 @@ def test_a_member_that_the_object_does_not_have(com: Link, server: str) -> None:
     released(com, handle)
 
 
+# The ids that a type library gives the functions of IUnknown and of
+# IDispatch (docs/PROTOCOL.md, COM_INVOKE). The test object has a member
+# Release with the third of them, which returns 8 and releases nothing.
+BASE_IDS = (
+    0x60000000,
+    0x60000001,
+    0x60000002,
+    0x60010000,
+    0x60010001,
+    0x60010002,
+    0x60010003,
+)
+DISPID_BASERELEASE = 0x60000002
+
+
+@SERVERS
+def test_a_function_of_iunknown_or_idispatch_is_not_called(
+    com: Link, server: str
+) -> None:
+    handle = create(com, server)
+    # Invoke of the test object would answer each of these with 8.
+    for flags in (proto.COM_METHOD, proto.COM_GET, proto.COM_METHOD | proto.COM_GET):
+        for member in ("Release", "release", DISPID_BASERELEASE):
+            answer = invoke(com, handle, member, flags=flags)
+            assert answer.status == proto.E_BAD_ARGS, (member, flags, answer.describe())
+            assert answer.payload == b""
+    # The object has no member with the other six ids, and would answer
+    # DISP_E_MEMBERNOTFOUND.
+    for dispid in BASE_IDS:
+        for answer in (
+            invoke(com, handle, dispid),
+            invoke(com, handle, dispid, commsg.i4(1), flags=proto.COM_PUT),
+        ):
+            assert answer.status == proto.E_BAD_ARGS, (hex(dispid), answer.describe())
+    # The ids next to the seven go to the object.
+    for dispid in (0x5FFFFFFF, 0x60000003, 0x6000FFFF, 0x60010004, 0x60020000):
+        failure = invoke_failure(invoke(com, handle, dispid))
+        assert (failure.hresult, failure.step) == (
+            DISP_E_MEMBERNOTFOUND,
+            proto.COM_STEP_INVOKE,
+        ), hex(dispid)
+    # The handle is as before, and no request left a late result.
+    assert call(com, handle, "Counter") == commsg.i4(1)
+    assert late_result(com) == NO_RESULT
+    released(com, handle)
+
+
 @SERVERS
 def test_the_arguments_arrive_in_the_order_of_the_request(com: Link, server: str) -> None:
     handle = create(com, server)
@@ -2557,8 +2604,9 @@ _I4, _DISPATCH, _VARIANT, _VOID = 3, 9, 12, 24
 
 # What COM_MEMBERS lists for the test object (g_testobj_funcs and
 # g_testobj_vars of src/fixtures/testobj.c): the functions without Hidden,
-# which has the restricted flag, then the variables. The type library has
-# names of parameters for the methods only.
+# which has the restricted flag, and without Release, which has the id of
+# IUnknown::Release, then the variables. The type library has names of
+# parameters for the methods only.
 TEST_MEMBERS = (
     commsg.Member(1, _METHOD, _VARIANT, 1, 0, ("Echo", "what")),
     commsg.Member(2, _METHOD, _I4, 1, 0, ("ShowModal", "text")),
@@ -2582,8 +2630,8 @@ TEST_MEMBERS = (
     commsg.Member(DISPID_TAG, _GET | _PUT, _VARIANT, 0, 0, ("Tag",)),
     commsg.Member(DISPID_LASTPUT, _GET, _I4, 0, 0, ("LastPut",)),
 )
-# Hidden is the last function of the type: with this limit the list ends
-# before it, and the variables follow it.
+# Hidden and Release are the last two functions of the type: with this
+# limit the list ends before them, and the variables follow them.
 FUNCTIONS_LISTED = 19
 
 
@@ -2628,6 +2676,23 @@ def test_a_restricted_function_is_no_member(com: Link) -> None:
     released(com, handle)
 
 
+def test_a_function_with_the_id_of_a_function_of_iunknown_is_no_member(
+    com: Link,
+) -> None:
+    handle = create(com, INPROC)
+    listed = members(com, handle).members
+    assert not [member for member in listed if member.id in BASE_IDS]
+    assert "Release" not in [member.names[0] for member in listed]
+    # Neither it nor Hidden counts as a member that a cut list lacks: the
+    # variables after them do.
+    cut = members(com, handle, FUNCTIONS_LISTED)
+    assert cut.truncated
+    assert [member.id for member in cut.members][-1] == 20
+    whole = members(com, handle, len(TEST_MEMBERS))
+    assert not whole.truncated
+    released(com, handle)
+
+
 def test_a_read_only_variable_is_listed_without_put(com: Link) -> None:
     handle = create(com, INPROC)
     kinds = {
@@ -2642,8 +2707,9 @@ def test_a_read_only_variable_is_listed_without_put(com: Link) -> None:
 def test_max_items_cuts_the_list_of_members(com: Link) -> None:
     handle = create(com, INPROC)
     count = len(TEST_MEMBERS)
-    # The type has one entry more than the list, the restricted Hidden:
-    # it is no member that a list of `count` lacks.
+    # The type has two entries more than the list, the restricted Hidden
+    # and Release with the id of IUnknown::Release: neither is a member
+    # that a list of `count` lacks.
     for limit, truncated in (
         (count + 1, False),
         (count, False),
@@ -2897,6 +2963,43 @@ def test_the_members_of_a_stock_class_are_those_that_invoke_takes(
         assert member.vt != VT_HRESULT, member
         assert member.names[0], member
         assert len(member.names) <= member.nparams + 1, member
+        # The dispatch view of WScript.Shell of Windows 98 SE has the
+        # functions of IUnknown and IDispatch without the restricted flag.
+        assert member.id not in BASE_IDS, member
+    released(com, handle)
+
+
+@pytest.mark.parametrize("progid", STOCK_CLASSES)
+def test_addref_and_release_of_a_stock_class_are_not_called(
+    com: Link, progid: str
+) -> None:
+    """Invoke of WScript.Shell of Windows 98 SE calls AddRef and Release
+    of the object for these names (docs/TESTING.md, "COM_MEMBERS"). The
+    daemon refuses the id that an object gives for such a name.
+    """
+    answer = com.call(proto.COM_CREATE, create_request(progid), ANSWER_MS)
+    if answer.status == proto.E_HRESULT:
+        _, step = failure(answer)
+        if step == proto.COM_STEP_CLASS:
+            pytest.skip(f"{progid} is not registered")
+    assert answer.status == proto.OK, answer.describe()
+    (handle,) = U32.unpack(answer.payload)
+    # AddRef first: a daemon that called the members would fail here,
+    # before the Release that takes the reference of the handle.
+    for member in ("AddRef", "Release"):
+        answer = invoke(com, handle, member)
+        if answer.status == proto.E_HRESULT:
+            # The object has no id for the name.
+            hresult, step = failure(answer)
+            print(f"{progid} {member}: 0x{hresult:08X} at the step {step}")
+            assert step == proto.COM_STEP_NAME, answer.describe()
+        else:
+            print(f"{progid} {member}: {answer.describe()}")
+            assert answer.status == proto.E_BAD_ARGS, answer.describe()
+    for dispid in BASE_IDS:
+        assert invoke(com, handle, dispid).status == proto.E_BAD_ARGS, hex(dispid)
+    # The object is as before.
+    assert members(com, handle).members
     released(com, handle)
 
 

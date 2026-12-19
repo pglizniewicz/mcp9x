@@ -1004,6 +1004,22 @@ member for no result, and the value is `EMPTY`.
 * A request that is not valid, an argument `DISPATCH` that is no handle
   of the session included, gives `E_BAD_ARGS` before the object is
   called.
+* **Functions of `IUnknown` and `IDispatch`.** The daemon calls no
+  member whose id is 0x60000000 to 0x60000002 or 0x60010000 to
+  0x60010003, and answers `E_BAD_ARGS` with an empty payload. These are
+  the ids that a type library gives `QueryInterface`, `AddRef` and
+  `Release`, and `GetTypeInfoCount`, `GetTypeInfo`, `GetIDsOfNames` and
+  `Invoke`. `Invoke` of `WScript.Shell` of Windows 98 SE takes them: a
+  `COM_INVOKE` of `AddRef` returned 2 and one of `Release` returned 1,
+  for an object that only the handle referred to (`docs/TESTING.md`).
+  `COM_RELEASE` is the command that releases the object of a handle.
+  The handle is as before the request. With a `name` the daemon has
+  asked the object for the id (`GetIDsOfNames`) before it refuses, so
+  such a request can wait as a call does, and its `E_BAD_ARGS` can be a
+  late result. The rule goes by the id alone and holds for every
+  object: a member of the object's own that has one of the seven ids is
+  not called either. The ids from 0x60020000 on, which the members of
+  `Shell.Application` of Windows 98 SE have, are called.
 * When the daemon has no memory for the arguments or for the name,
   the answer is `E_WIN32` with 8 (`ERROR_NOT_ENOUGH_MEMORY`), and the
   member was not called. No other answer to this command has that
@@ -1032,8 +1048,9 @@ dispatch interface), `str type_name`, `u32 count`, then `count` members:
 The members are the functions of the type information of the object
 (`IDispatch::GetTypeInfo`), then its variables. A property with a get
 and a put function has two entries with the same `id`. Functions and
-variables with the restricted flag are left out. `truncated` is 1 when
-the object has more than `max_items` members. The daemon asks for the
+variables with the restricted flag are left out, and so are those with
+an id that `COM_INVOKE` does not call. `truncated` is 1 when the
+object has more than `max_items` members. The daemon asks for the
 type information of the user's default locale, the locale of a
 `COM_INVOKE` with `lcid` 0.
 
@@ -1048,14 +1065,12 @@ type information of the user's default locale, the locale of a
 * **Functions of `IUnknown` and `IDispatch`.** The dispatch view of a
   dual interface has entries for `QueryInterface`, `AddRef`, `Release`
   and the four functions of `IDispatch` (ids 0x60000000 to 0x60000002
-  and 0x60010000 to 0x60010003). Where the type library gives them the
-  restricted flag they are left out, as for `Scripting.Dictionary` and
-  `Shell.Application` of Windows 98 SE. The type library of
-  `WScript.Shell` of Windows 98 SE does not, and the seven are in the
-  list. `Invoke` of that object calls them: a `COM_INVOKE` of `AddRef`
-  returned 2 and one of `Release` returned 1, the reference counts of
-  the object that the daemon holds. A client does not call these
-  members.
+  and 0x60010000 to 0x60010003). The type libraries of
+  `Scripting.Dictionary` and `Shell.Application` of Windows 98 SE give
+  them the restricted flag; the type library of `WScript.Shell` of
+  Windows 98 SE does not. The daemon leaves out every function and
+  variable with one of these ids, whatever its flags: `COM_INVOKE` does
+  not call them.
 * **An entry that is counted and not described.** A function or
   variable for which `GetFuncDesc` or `GetVarDesc` answers
   `TYPE_E_ELEMENTNOTFOUND` (0x8002802B) is left out, and the list goes
