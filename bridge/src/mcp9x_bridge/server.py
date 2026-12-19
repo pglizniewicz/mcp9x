@@ -138,7 +138,12 @@ def build_server(
         description=(
             "Report the state of the guest: ok, ui_stalled, worker_down, "
             "worker_hung, unreachable or rejected, with a recovery hint and the "
-            "counters of the daemon. Works when the guest is down or stalled."
+            "counters of the daemon. Works when the guest is down or stalled. "
+            "`bridge` has the counters of the bridge; guest_clock_questions "
+            "counts how often the bridge asked the daemon for the clock of "
+            "the guest, because a request had no response by its deadline on "
+            "the clock of the host: on a guest whose clock runs slower, as "
+            "that of an emulated machine can, an answer takes that much longer."
         ),
         annotations=READ_ONLY,
     )

@@ -23,7 +23,7 @@ from mcp9x_bridge.client import (
 from mcp9x_bridge.frame import Frame
 from mcp9x_bridge.sysmsg import pack_hello_request
 from mcp9x_bridge.text import pack_u32
-from support import ClientFactory, wait_until
+from support import ClientFactory, sent, wait_until
 
 
 def echo_after(delay_ms: int, data: bytes = b"") -> bytes:
@@ -418,16 +418,117 @@ async def test_request_without_response_times_out_and_the_next_one_reconnects(
     await client.connect()
     guest.ignore_deadlines = True
     start = time.monotonic()
-    with pytest.raises(RequestTimeout, match="DBG_IO_ECHO"):
-        await client.request(proto.DBG_IO_ECHO, echo_after(3000), timeout_ms=100)
+    # The limit is for a bridge that does not give the request up.
+    async with asyncio.timeout(5):
+        with pytest.raises(RequestTimeout, match="DBG_IO_ECHO"):
+            await client.request(proto.DBG_IO_ECHO, echo_after(3000), timeout_ms=100)
     elapsed = time.monotonic() - start
-    # Deadline of the daemon (0.1 s) plus the margin of the bridge (0.2 s).
-    assert 0.28 < elapsed < 1.5
+    # The deadline of the daemon (0.1 s) and the margin of the bridge
+    # (0.2 s). Then the daemon tells the tick count of the guest, and the
+    # bridge waits until that count has advanced by the same 0.3 s.
+    assert 0.58 < elapsed < 1.5
+    assert sent(guest, proto.SYS_HEALTH) == 2
     assert client.timeouts == 1
     assert not client.connected
     assert await client.ping(b"again") == b"again"
     assert client.reconnects == 1
     assert guest.sessions == 2
+
+
+async def test_request_to_a_daemon_that_answers_nothing_times_out(
+    make_client: ClientFactory, guest: FakeGuest
+) -> None:
+    client = make_client(deadline_margin=0.2)
+    await client.connect()
+    guest.silent = True
+    start = time.monotonic()
+    async with asyncio.timeout(5):
+        with pytest.raises(RequestTimeout, match="SYS_PING"):
+            await client.request(proto.SYS_PING, b"", timeout_ms=100)
+    elapsed = time.monotonic() - start
+    # The wait for the response (0.3 s), then the margin (0.2 s) for the
+    # tick count of the guest, which does not come either.
+    assert 0.48 < elapsed < 1.2
+    assert client.timeouts == 1
+    assert not client.connected
+
+
+async def test_a_deadline_that_a_slow_guest_clock_counts_is_answered_with_e_timeout(
+    make_client: ClientFactory, guest: FakeGuest
+) -> None:
+    # The daemon counts the deadline of a request with the clock of the
+    # guest. At half the speed of the host its E_TIMEOUT comes 0.4 s after
+    # the request, and the bridge has waited its 0.3 s by then.
+    client = make_client(deadline_margin=0.1)
+    await client.connect()
+    guest.clock_rate = 0.5
+    start = time.monotonic()
+    with pytest.raises(GuestError) as caught:
+        await client.request(proto.DBG_IO_ECHO, echo_after(3000), timeout_ms=200)
+    assert caught.value.status == proto.E_TIMEOUT
+    assert 0.38 < time.monotonic() - start < 1.0
+    assert (client.timeouts, client.drops) == (0, 0)
+    assert client.connected
+    assert guest.sessions == 1
+    assert client.clock_questions == sent(guest, proto.SYS_HEALTH) == 1
+    # A request that is answered within the wait asks nothing.
+    guest.clock_rate = 1.0
+    await client.ping(b"x")
+    with pytest.raises(GuestError):
+        await client.request(proto.DBG_IO_ECHO, echo_after(3000), timeout_ms=200)
+    assert client.clock_questions == sent(guest, proto.SYS_HEALTH) == 1
+
+
+async def test_a_response_that_a_slow_guest_clock_delays_is_waited_for(
+    make_client: ClientFactory, guest: FakeGuest
+) -> None:
+    # 180 ms of a guest at a quarter of the speed of the host are 0.72 s;
+    # the deadline of the request is 200 ms of the guest.
+    client = make_client(deadline_margin=0.1)
+    await client.connect()
+    guest.clock_rate = 0.25
+    start = time.monotonic()
+    answer = await client.request(
+        proto.DBG_IO_ECHO, echo_after(180, b"late"), timeout_ms=200
+    )
+    assert answer == b"late"
+    assert time.monotonic() - start > 0.7
+    assert (client.timeouts, client.drops) == (0, 0)
+    assert guest.sessions == 1
+
+
+async def test_a_slow_guest_clock_that_passes_zero_is_waited_for(
+    make_client: ClientFactory, guest: FakeGuest
+) -> None:
+    # The tick count of the guest is a u32 and starts again at zero after
+    # 49.7 days. At a quarter of the speed of the host the E_TIMEOUT comes
+    # after 0.8 s. The bridge asks for the count after 0.3 s, when it is
+    # 35 below 2**32, and after 0.6 s, when it is 40.
+    client = make_client(deadline_margin=0.1)
+    await client.connect()
+    guest.clock_rate = 0.25
+    guest.set_tick(0x100000000 - 110)
+    with pytest.raises(GuestError) as caught:
+        await client.request(proto.DBG_IO_ECHO, echo_after(3000), timeout_ms=200)
+    assert caught.value.status == proto.E_TIMEOUT
+    assert sent(guest, proto.SYS_HEALTH) == 2
+    assert (client.timeouts, client.drops) == (0, 0)
+
+
+async def test_each_frame_of_a_response_starts_the_wait_by_the_guest_clock_again(
+    make_client: ClientFactory, guest: FakeGuest
+) -> None:
+    # Four frames, 0.4 s apart, and a wait of the bridge of 0.3 s: before
+    # each frame the bridge asks for the tick count of the guest, and
+    # from each count on it waits 0.3 s of that clock.
+    client = make_client(request_timeout_ms=200, deadline_margin=0.1)
+    await client.connect()
+    guest.split_at = 100
+    guest.frame_gap = 0.4
+    data = bytes(index % 251 for index in range(350))
+    assert await client.ping(data) == data
+    assert (client.timeouts, client.drops) == (0, 0)
+    assert sent(guest, proto.SYS_HEALTH) >= 3
 
 
 async def test_timeout_fails_the_other_pending_requests(

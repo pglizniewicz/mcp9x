@@ -114,6 +114,8 @@ class Owner(Protocol):
     @property
     def ui_stalled(self) -> bool: ...
 
+    def guest_s(self, ms: float) -> float: ...
+
 
 Respond = Callable[[object, Request, bytes, int], None]
 
@@ -748,7 +750,7 @@ class FakeCom:
         job = _Job(conn, req)
         timeout = min(req.timeout_ms or proto.DEFAULT_TIMEOUT_MS, proto.MAX_TIMEOUT_MS)
         loop = asyncio.get_running_loop()
-        job.timer = loop.call_later(timeout / 1000, self._deadline, job)
+        job.timer = loop.call_later(self.owner.guest_s(timeout), self._deadline, job)
         self._queue.append(job)
         self._start()
 

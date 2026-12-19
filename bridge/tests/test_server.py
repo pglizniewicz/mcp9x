@@ -118,6 +118,7 @@ async def test_sys_health_of_a_healthy_guest(guest: FakeGuest) -> None:
     assert result["health"]["sessions"] == 1
     assert result["bridge"]["connected"] is True
     assert result["bridge"]["reconnects"] == 0
+    assert result["bridge"]["guest_clock_questions"] == 0
     assert result["bridge"]["unsupported_calls"] == {}
 
 

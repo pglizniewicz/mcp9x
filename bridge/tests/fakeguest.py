@@ -219,8 +219,10 @@ class FakeGuest:
         # Added to the uptime of SYS_HEALTH until the worker restarts.
         self.uptime_offset_ms = 0
         # Speed of the clock of the guest against the clock of the host: the
-        # uptime and the tick count of SYS_HEALTH advance at this rate. An
-        # emulated guest can run slower than the host.
+        # uptime and the tick count of SYS_HEALTH advance at this rate, and
+        # the deadline of a request is counted with it, as the daemon counts
+        # it with GetTickCount. An emulated guest can run slower than the
+        # host.
         self.clock_rate = 1.0
         # The tick count of SYS_HEALTH is the time since Windows started.
         # Windows of the model had run for `tick_base_ms`, an hour, when the
@@ -749,6 +751,15 @@ class FakeGuest:
             self._busy_until.get(job.worker, 0.0), job.ends_at
         )
 
+    def guest_s(self, ms: float) -> float:
+        """The seconds of the host that `ms` milliseconds of the guest take."""
+        return ms / 1000 / self.clock_rate
+
+    def set_tick(self, tick: int) -> None:
+        """Makes `tick` the tick count that SYS_HEALTH reports now."""
+        run_ms = int((time.monotonic() - self._booted) * self.clock_rate * 1000)
+        self.tick_base_ms = tick - run_ms
+
     def _health(self, conn: _Conn, req: _Request) -> None:
         now = time.monotonic()
         busy = [self._busy("ui"), self._busy("io")]
@@ -985,13 +996,13 @@ class FakeGuest:
         req = job.req
         deadline_ms = req.timeout_ms or proto.DEFAULT_TIMEOUT_MS
         if delay_ms > deadline_ms and not self.ignore_deadlines:
-            await asyncio.sleep(deadline_ms / 1000)
+            await asyncio.sleep(self.guest_s(deadline_ms))
             stalled = job.worker == "ui" and self.ui_stalled
             status = proto.E_UI_STALLED if stalled else proto.E_TIMEOUT
             payload = b""
             self._abandon(job)
         else:
-            await asyncio.sleep(delay_ms / 1000)
+            await asyncio.sleep(self.guest_s(delay_ms))
             status, payload = proto.OK, req.payload[_U32.size :]
         # A job that SYS_CANCEL or the end of the connection cancelled does
         # not get here; SYS_CANCEL answers for it.

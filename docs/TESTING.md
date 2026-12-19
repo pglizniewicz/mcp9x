@@ -3401,3 +3401,122 @@ known.
   Windows 98 SE only.
 * The `VT_UNKNOWN` array of the local server under Wine (skipped, see
   above).
+
+### The wait of the bridge and the clock of the guest
+
+Found on 2026-12-19, while the tool tests of the next section were
+written. The daemon is that of "Arrays"; this section changes the
+bridge only.
+
+**The defect.** The daemon counts the deadline of a request with the
+tick count of the guest (`GetTickCount()` at the arrival of the request
+plus `timeout_ms`, `net.c`). The bridge waited for the response that
+deadline and 1 s (`deadline_margin` of `GuestClient`) by the clock of
+the host; then it closed the connection and reported that the daemon
+had not answered. The clock of an emulated guest can run slower than
+that of the host: "The tools of the bridge on the guests" (2026-12-11)
+has 0.82 and 0.68 to 0.79 of the host's time for the Windows 98 SE VM.
+At such a rate the `E_TIMEOUT` of the daemon comes after the wait of
+the bridge, and the longer the deadline, the smaller the difference of
+the two clocks that is enough: with the default request timeout of 5 s
+a rate below about 0.83, with the 20 s of the tool tests a rate below
+about 0.95. For a COM tool the outcome was not `pending` but the end of
+the session, and with it of every object of the session and of the late
+result.
+
+**Shown on the model.** The fake daemon of the bridge tests counted its
+deadlines with the clock of the host. `fakeguest.py` and `fakecom.py`
+now count them with `clock_rate`, the rate that `tick` of `SYS_HEALTH`
+had already. Three new tests failed against the bridge of commit
+`254aae6`:
+
+| Test | With the bridge of `254aae6` |
+| :--- | :--- |
+| `test_a_deadline_that_a_slow_guest_clock_counts_is_answered_with_e_timeout` (`test_client.py`; rate 0.5) | `RequestTimeout`, the connection closed |
+| `test_a_response_that_a_slow_guest_clock_delays_is_waited_for` (`test_client.py`; rate 0.25, the response after 180 ms of a deadline of 200 ms) | `RequestTimeout`, the connection closed |
+| `test_a_call_is_pending_also_when_the_clock_of_the_guest_runs_slow` (`test_tools_com.py`; rate 0.1) | `com_call` failed: "The connection to the daemon ended before the answer came (COM_INVOKE req_id 4: no response from the daemon). It is unknown whether the guest made the change. [...] The COM objects of the session ended with its connection: every handle from before is invalid, and a late result is not kept." |
+
+**The change** (`PendingRequest` and `GuestClient._guest_tick` in
+`client.py`). When the wait of the bridge has passed without a
+response, the bridge sends `SYS_HEALTH` on the same connection and
+reads `tick`. The request arrived before the daemon read that count,
+so the daemon has answered the request when the count has advanced by
+the wait (the deadline and the margin) from the first count on. Until
+then the bridge waits on: for as many milliseconds as the count still
+lacks, and for 0.25 s or longer, before it asks again. It gives the
+request up as before, with `RequestTimeout` and the end of the
+connection, when the count has advanced that far, or when `SYS_HEALTH`
+is not answered within the margin. A frame of a response in several
+frames starts the wait again, also by the clock of the guest.
+`sys_health` reports the number of these questions as
+`guest_clock_questions` in `bridge`.
+
+For a guest whose clock runs with that of the host nothing changes
+while the daemon answers. A request that the daemon does not answer is
+given up later than before: after twice the wait when the daemon
+answers `SYS_HEALTH`, after the wait and the margin when it answers
+nothing. The bridge has no limit of its own for this wait: a request
+stays open for as long as the daemon answers `SYS_HEALTH` with a count
+that has not advanced by the wait.
+
+**The tests** (`bridge/tests`, 960 tests, all passed). The three of
+the table above, and:
+
+| Test | What it shows |
+| :--- | :--- |
+| `test_request_without_response_times_out_and_the_next_one_reconnects` (changed) | a daemon that tells the tick count and does not answer the request: `RequestTimeout` after twice the wait, two questions |
+| `test_request_to_a_daemon_that_answers_nothing_times_out` | `RequestTimeout` after the wait and the margin |
+| `test_a_slow_guest_clock_that_passes_zero_is_waited_for` | the tick count passes from 2^32 - 1 to 0 between two questions |
+| `test_each_frame_of_a_response_starts_the_wait_by_the_guest_clock_again` | four frames 0.4 s apart with a wait of 0.3 s |
+
+**Control changes** of `client.py`, one at a time, each run against
+the seven tests of the two tables and
+`test_sys_reset_does_not_take_a_slow_guest_clock_for_a_restart`:
+
+| Change | Failed |
+| :--- | :--- |
+| the request is never given up while the tick count is told | `test_request_without_response_times_out_and_the_next_one_reconnects` |
+| a question without an answer counts as "wait on" | `test_request_to_a_daemon_that_answers_nothing_times_out` |
+| a frame does not start the wait by the guest clock again | `test_each_frame_of_a_response_starts_the_wait_by_the_guest_clock_again` |
+| the difference of two tick counts is not taken modulo 2^32 | `test_request_without_response_times_out_and_the_next_one_reconnects` and `test_a_slow_guest_clock_that_passes_zero_is_waited_for` |
+| the tick count that ends the wait is taken from every question, not from the first | `test_request_without_response_times_out_and_the_next_one_reconnects` |
+
+**On the guests.** No test of `tests/live` makes the clock of a guest
+run slow. One measurement on each guest, with a file that is not in
+the repository: the wait of the bridge for a `COM_INVOKE` was cut to
+0.6 of its length (3.0 s for a deadline of 4 s), so that it passed
+before the `E_TIMEOUT` of the daemon; `com_call` of `Child(7000)`
+through the tool.
+
+| | Windows 98 SE | Windows 95 retail |
+| :--- | :--- | :--- |
+| local server | `pending` after 4.01 s of the host, 4022 ms of the guest | `pending` after 4.21 s, 4239 ms |
+| in-process server | `pending` after 4.01 s, 4020 ms | `pending` after 4.03 s, 4033 ms |
+| `guest_clock_questions`, `requests_without_response`, `connections_lost`, `sessions_opened` | 1, 0, 0, 1 in both | 1, 0, 0, 1 in both |
+
+In each of the four the late result then had the object of `Child`,
+and a call through its handle returned. So the daemon answers
+`SYS_HEALTH` while a COM call runs and its request waits for the
+deadline. The two readings of `tick` around the call were 4020 to
+4239 ms apart, for a deadline of 4000 ms.
+
+The rate of the Windows 98 SE VM that day: 1.00 in the measurement
+above (4022 ms of the guest in 4.01 s). Later, while a browser of the
+host used its processors, `tick` advanced 9811, 9521 and 9800 ms in
+three waits of 10.01 s without a request in between (0.980, 0.951,
+0.979); in one test of the next section `pending` came after 2.61 s of
+the host and 2005 ms of the guest, and its scenarios returned `pending`
+5.6 s after a request with a deadline of 5 s.
+
+**Not covered.**
+
+* A full run on a guest with a clock that slow. The rates measured
+  that day are those above, and no run of `tests/live` records whether
+  the bridge asked for the count.
+* The pause of 0.25 s between two questions: no test tells it from
+  another pause.
+* A guest whose tick count passes 2^32 (49.7 days after its start):
+  the model has the case, no guest was run that long.
+* The UI tools and `proc_exec` with a wait on a slow clock: they use
+  the same wait of `PendingRequest`, and only the COM tool and the
+  echo commands of the model were run with a rate below 1.

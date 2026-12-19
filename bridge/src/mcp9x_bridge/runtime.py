@@ -622,6 +622,9 @@ class Bridge:
             "reconnects": client.reconnects,
             "connections_lost": client.drops,
             "requests_without_response": client.timeouts,
+            # More than 0: a response came later than the deadline of its
+            # request and the margin, by the clock of the host.
+            "guest_clock_questions": client.clock_questions,
             "unsupported_calls": dict(self.audit.unsupported),
         }
 

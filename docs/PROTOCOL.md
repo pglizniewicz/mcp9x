@@ -28,6 +28,14 @@ UTF-16LE; PLAN.md 5.2).
   the answer. Its response is sent also when the deadline has passed by
   the time the daemon sends it, so a request whose work was done is not
   answered with `E_TIMEOUT`.
+* The daemon counts the deadline of a request with the tick count of
+  the guest (`GetTickCount()`, the `tick` of `SYS_HEALTH`), from the
+  time at which it has read the whole request. On an emulated machine
+  that count can advance slower than the clock of the client, and the
+  answer that the deadline brings then comes later than `timeout_ms`
+  of the client's clock after the request. The bridge asks for `tick`
+  before it gives a request up (`docs/TESTING.md`, "The wait of the
+  bridge and the clock of the guest").
 * When the daemon has no memory to hand a request to a worker, the
   request is not run and is answered with `E_TOO_LARGE`. A COM request
   is answered with `E_BUSY` then (section COM, "Deadlines and the late

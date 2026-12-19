@@ -1093,6 +1093,34 @@ async def test_a_call_that_has_not_returned_is_pending_and_com_result_has_its_va
         assert name["value"] == fakecom.INPROC
 
 
+async def test_a_call_is_pending_also_when_the_clock_of_the_guest_runs_slow(
+    guest: FakeGuest,
+) -> None:
+    # The daemon counts the deadline with the clock of the guest. At a
+    # tenth of the speed of the host its E_TIMEOUT comes 1.5 s after the
+    # request; the bridge waits 1.15 s and then asks the daemon for the
+    # clock of the guest before it gives the request up.
+    guest.clock_rate = 0.1
+    async with tools_for(guest, request_timeout_ms=SHORT) as tools:
+        handle, obj = await create(tools, guest)
+        result = await tools.call("com_call", handle=handle, member="Wait")
+        assert result["pending"] is True
+        call = result["call"]
+        # The session is the one that made the object: the handle is
+        # still one, and the late result is kept.
+        assert guest.sessions == 1
+        await returned(guest, obj)
+        late = await tools.call("com_result", call=call)
+        assert (late["state"], late["ok"], late["value"]) == ("this", True, "late")
+        name = await tools.call("com_get", handle=handle, member="Name")
+        assert name["value"] == fakecom.INPROC
+        # sys_health tells that the bridge asked for the clock of the guest.
+        bridge = (await tools.call("sys_health"))["bridge"]
+        assert bridge["guest_clock_questions"] >= 1
+        assert bridge["requests_without_response"] == 0
+        assert bridge["connections_lost"] == 0
+
+
 async def test_a_call_that_returns_within_timeout_ms_is_not_pending(
     guest: FakeGuest,
 ) -> None:

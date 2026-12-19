@@ -78,6 +78,10 @@ logger = logging.getLogger(__name__)
 
 _READ_SIZE = 65536
 _REQ_ID_MAX = 0xFFFFFFFF
+# The tick count of the guest is a u32 of milliseconds.
+_TICK_MASK = 0xFFFFFFFF
+# The shortest time, in seconds, between two questions for that count.
+_TICK_STEP = 0.25
 
 EventCallback = Callable[[Frame], object]
 
@@ -101,6 +105,15 @@ class PendingRequest:
 
     `req_id` is the id on the wire; SYS_CANCEL takes it. The caller awaits
     result() or frame(); the deadline of the bridge is checked there.
+
+    The daemon answers every request by the deadline of the request,
+    which it counts with the clock of the guest (GetTickCount). The
+    bridge waits `window` seconds of its own clock, the deadline and a
+    margin. An emulated guest can run its clock slower than the host
+    does, so when that wait has passed the bridge asks the daemon for
+    the tick count of the guest (`_guest_clock_allows`), and it gives
+    the request up only when the daemon does not answer that question,
+    or when the clock of the guest has counted the wait as well.
     """
 
     def __init__(
@@ -116,6 +129,10 @@ class PendingRequest:
         self._future: asyncio.Future[Frame] = loop.create_future()
         self._window = window
         self._deadline = loop.time() + window
+        # The tick count of the guest at which the daemon has answered,
+        # not reduced to 32 bits; None until the wait of the bridge has
+        # passed.
+        self._tick_limit: int | None = None
         self.req_id = frame.req_id
         self.cmd_id = frame.cmd_id
 
@@ -128,6 +145,33 @@ class PendingRequest:
         """
         loop = asyncio.get_running_loop()
         self._deadline = max(self._deadline, loop.time() + self._window)
+        self._tick_limit = None
+
+    async def _guest_clock_allows(self) -> bool:
+        """The wait of the bridge has passed: has that of the guest?
+
+        Asks the daemon for the tick count of the guest. The request
+        arrived before the daemon read the first such count, so the daemon
+        has answered the request when the count has advanced by the wait
+        of the bridge from there. Returns True, with a new deadline of the
+        bridge, while the count has not advanced that far. Returns False
+        when it has, and when the daemon does not answer the question.
+        """
+        tick = await self._client._guest_tick(self._conn)
+        if tick is None:
+            return False
+        window_ms = int(self._window * 1000)
+        if self._tick_limit is None:
+            self._tick_limit = tick + window_ms
+        # The count is a u32 that starts again at zero. A count past the
+        # limit gives a difference near 2**32.
+        left_ms = (self._tick_limit - tick) & _TICK_MASK
+        if left_ms == 0 or left_ms > window_ms:
+            return False
+        # The clock of the guest takes this long or longer for the rest.
+        loop = asyncio.get_running_loop()
+        self._deadline = loop.time() + max(left_ms / 1000, _TICK_STEP)
+        return True
 
     def _resolve(self, frame: Frame) -> bool:
         """Hands the whole response over; False when nothing waits for it."""
@@ -162,9 +206,10 @@ class PendingRequest:
                 pass
             while not future.done():
                 remaining = self._deadline - loop.time()
-                if remaining <= 0:
+                if remaining > 0:
+                    await asyncio.wait({future}, timeout=remaining)
+                elif not await self._guest_clock_allows():
                     break
-                await asyncio.wait({future}, timeout=remaining)
             if future.done():
                 return future.result()
         except OSError as exc:
@@ -176,8 +221,9 @@ class PendingRequest:
         text = (
             f"{cmd_name(self.cmd_id)} req_id {self.req_id}: no response from the daemon"
         )
-        # The daemon answers every request by its own, shorter deadline.
-        # No answer means that the connection or the daemon is dead.
+        # The daemon answers every request by its deadline. No answer by
+        # then, also by the clock of the guest, means that the connection
+        # or the daemon is dead.
         client.timeouts += 1
         client._drop(conn, ConnectionLost(f"connection closed after: {text}"))
         raise RequestTimeout(text)
@@ -198,8 +244,11 @@ class GuestClient:
 
     `secret` is the shared secret as bytes. `request_timeout_ms` is the
     deadline sent with a request that names none. The bridge waits
-    `deadline_margin` seconds longer than that deadline before it gives a
-    request up. `on_event` is called with every event frame.
+    `deadline_margin` seconds longer than that deadline. Then it asks the
+    daemon for the tick count of the guest, with `deadline_margin` seconds
+    for the answer, and gives the request up when no answer comes or when
+    the clock of the guest has counted the same wait (`PendingRequest`).
+    `on_event` is called with every event frame.
 
     After a failed attempt to open a session, the next attempt is not made
     before a delay that starts at `backoff_initial` seconds and doubles up
@@ -245,6 +294,9 @@ class GuestClient:
         self.drops = 0
         self.timeouts = 0
         self.stray_responses = 0
+        # Questions for the tick count of the guest: one for each time a
+        # request had no response when the wait of the bridge had passed.
+        self.clock_questions = 0
 
         self._conn: _Connection | None = None
         self._connect_lock = asyncio.Lock()
@@ -580,6 +632,35 @@ class GuestClient:
         conn.pending[frame.req_id] = pending
         conn.writer.write(frame.encode())
         return pending
+
+    async def _guest_tick(self, conn: _Connection) -> int | None:
+        """The tick count of the guest: `tick` of SYS_HEALTH, asked on `conn`.
+
+        The daemon answers SYS_HEALTH itself and at once. None when no
+        answer comes within `deadline_margin` seconds, when the answer is
+        not a report, or when the connection has ended.
+        """
+        if conn.closed:
+            return None
+        self.clock_questions += 1
+        frame = request(SYS_HEALTH, self._next_req_id(conn.pending), b"", 0)
+        question = PendingRequest(self, conn, frame, self.deadline_margin)
+        conn.pending[frame.req_id] = question
+        try:
+            conn.writer.write(frame.encode())
+            async with asyncio.timeout(self.deadline_margin):
+                answer = await asyncio.shield(question._future)
+        except (TimeoutError, OSError, BridgeError):
+            return None
+        finally:
+            conn.pending.pop(frame.req_id, None)
+        if answer.status != OK:
+            return None
+        try:
+            tick = parse_health(answer.payload).get("tick")
+        except ProtocolError:
+            return None
+        return tick if isinstance(tick, int) else None
 
     async def submit(
         self, cmd_id: int, payload: bytes = b"", timeout_ms: int | None = None
