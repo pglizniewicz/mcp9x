@@ -2827,11 +2827,13 @@ one parameter and no name for it. `max_items` 20 gives 20 members and
 `truncated` 1, 21 and 22 give 21 members and `truncated` 0.
 
 **Wine counts functions that it does not describe.** `GetTypeAttr`
-reports 27 functions for this type under Wine ("The fixtures"), and
-`GetFuncDesc(20)` answers `TYPE_E_ELEMENTNOTFOUND` (0x8002802B). The
-first build ended the list with that failure: every request for more
-than 18 members got `E_HRESULT`. The daemon now leaves such an entry
-out and goes on. Windows 95 retail and Windows 98 SE count 20.
+reported 27 functions for this type under Wine, 7 more than the 20 that
+the type had on that day ("The fixtures" has the counts with the member
+added on 2026-12-19), and `GetFuncDesc(20)` answered
+`TYPE_E_ELEMENTNOTFOUND` (0x8002802B). The first build ended the list
+with that failure: every request for more than 18 members got
+`E_HRESULT`. The daemon now leaves such an entry out and goes on.
+Windows 95 retail and Windows 98 SE counted 20.
 
 **A dual interface on Windows 98 SE.** `COMPROBE typeinfo` (step
 `m9stock` of `tools/comprobe_run.py`, record
@@ -3108,12 +3110,15 @@ at their shutdown.
   `DISP_E_BADPARAMCOUNT` on 2026-12-18, and nothing else was sent.
 * An object with a member of its own that has one of the seven ids,
   other than the `Release` of the test object. The ids that were read
-  are 0x60000000 to 0x60000002 for `IUnknown`, 0x60010000 to 0x60010003
-  for `IDispatch`, and 0x60020000 on for the interface that derives
-  from `IDispatch` (`WScript.Shell`, `Shell.Application`). If an
-  interface that derives from `IUnknown` alone gets the ids from
-  0x60010000 on by the same scheme, an object that dispatches such an
-  interface has its first four members refused. No object at hand does.
+  (`records/comprobe/win98se-stock`) are 0x60000000 to 0x60000002 for
+  `IUnknown` and 0x60010000 to 0x60010003 for `IDispatch`, in the
+  dispatch views of `WScript.Shell` and `Shell.Application`, and
+  0x60020000 to 0x60020016 for the 23 members that `IShellDispatch`
+  adds to `IDispatch`; the members of `IWshShell` have the ids 100 to
+  2002. If an interface that derives from `IUnknown` alone gets the ids
+  from 0x60010000 on by the same scheme, an object that dispatches such
+  an interface has its first four members refused. No object at hand
+  does.
 * A request by name whose `GetIDsOfNames` outlasts the deadline, so
   that the refusal is the late result: `run()` keeps every response of
   a started request, and no test makes this one.
