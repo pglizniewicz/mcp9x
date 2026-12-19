@@ -814,6 +814,7 @@ def test_the_vectors_cover_the_values_that_only_a_response_has() -> None:
         "array_index_past_i32",
         "array_no_rows_columns_past_i32",
         "array_no_rows_too_many_columns",
+        "array_rows_past_i32_no_columns",
         "array_too_many_rows_no_columns",
         "array_with_unsupported",
     }

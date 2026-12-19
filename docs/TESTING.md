@@ -3374,9 +3374,15 @@ known.
   outside a call does.
 * A result with the dimension of 4294967295 elements that Windows 95
   retail makes (upper bound -2). The daemon counts the elements in
-  unsigned arithmetic for it, and the vector
-  `array_no_rows_columns_past_i32` has the bytes; no member of the
-  fixture returns such an array.
+  unsigned arithmetic for it (`shape_of()` in `comvar.c`, a file that
+  `make hosttest` does not build), and no member of the fixture returns
+  such an array. The vectors `array_no_rows_columns_past_i32` and
+  `array_rows_past_i32_no_columns` have the bytes of such a response,
+  with the large count in the second and in the first dimension. They
+  check the reader of `comwire.c` and the bridge, which makes no list
+  of rows for either. The second vector was added on 2026-12-19, after
+  the runs of this section: `comvalues.txt` then has 68 values, and
+  `make hosttest` 1437 checks.
 * `E_WIN32` for an array that OLE does not make. With the limit of the
   count no request at hand makes `SafeArrayCreate` give none; the
   status was seen in the control build without the limit.
