@@ -24,9 +24,10 @@
 #                    against it
 #   make fixsmoke    register the COM fixtures under Wine and run MODALCLI
 #                    against them
-#   make lint        ruff on the Python tools and tests, and a check
-#                    that tests/live has no print(); shellcheck on the
-#                    shell tools
+#   make lint        ruff on the Python tools and tests, a check that
+#                    tests/live has no print() and a check that
+#                    ruff format would not change the generated
+#                    proto.py; shellcheck on the shell tools
 #   make cppcheck    cppcheck on the sources of the daemon and of the
 #                    Win32 fixtures
 #   make analyze     gcc -fanalyzer on the plain C modules of the daemon
@@ -289,10 +290,14 @@ $(KIT): $(FIXTURES) $(GUESTBAT) $(EXE) $(EXE_DBG) build/apichk.exe build/ALLOWED
 # The second ruff line reports a print() in a live test (T201): pytest -q
 # does not show what a passed test printed. A test passes what it saw to
 # seen_in_this_run() of tests/live/conftest.py, which adds a line to the
-# summary of the run.
+# summary of the run. The third ruff line fails when ruff format would
+# rewrite the generated proto.py. genproto.py --check reports a rewritten
+# file as stale, and therefore tools/genproto.py writes "# fmt: off" into
+# the file.
 lint:
 	ruff check --no-cache tools/ tests/
 	ruff check --no-cache --select T201 tests/live/
+	ruff format --no-cache --check bridge/src/mcp9x_bridge/proto.py
 	shellcheck tools/*.sh
 
 # Static analysis with the Win32 library description of cppcheck. A
