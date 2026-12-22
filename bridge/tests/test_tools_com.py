@@ -809,7 +809,7 @@ async def test_a_response_above_the_largest_one_is_not_sent() -> None:
             "com_call", handle=handle, member="Echo", args=[fits + "x"]
         )
         assert "The daemon answered E_TOO_LARGE." in text
-        assert "exceeds the largest response of the daemon" in text
+        assert "the response is larger than a COM response may be" in text
         # The objects of a response that is not sent are released.
         obj.value = commsg.array([fakecom.objref(obj.child()), commsg.bstr(fits)])
         text = await tools.error("com_get", handle=handle, member="Value")
@@ -964,8 +964,8 @@ async def test_a_daemon_without_memory_for_the_arguments_calls_no_member(
             text = await tools.error(tool, handle=handle, **arguments)
             assert text.endswith(
                 "The daemon answered E_WIN32 8. The daemon had no memory for "
-                "the arguments or for the name of the member: the member was "
-                "not called."
+                "the arguments or for the name of the member, or OLE made no "
+                "array for an array argument: the member was not called."
             ), tool
         assert guest.com.invoked == []
         assert not obj.quit

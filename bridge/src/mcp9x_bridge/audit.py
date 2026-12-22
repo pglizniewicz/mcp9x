@@ -1,7 +1,9 @@
 """Audit log of the bridge (PLAN.md section 4.3, "Audit log").
 
-Every destructive tool call is written with its arguments, one JSON object
-per line. The log also counts the calls that were refused with
+Every call of a tool that changes the guest is written with its
+arguments, one JSON object per line; its line has `destructive` true,
+also for a tool whose annotation is not the destructive hint. The log
+also counts the calls that were refused with
 E_UNSUPPORTED, per tool: the count measures how often the profile of the
 guest lacked a feature. Such a refusal is written as a line too, so the
 count can be made again from the file.

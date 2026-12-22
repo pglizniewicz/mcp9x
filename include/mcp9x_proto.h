@@ -69,13 +69,13 @@
 #define MCP9X_W_PHYSMEM            0x02
 #define MCP9X_W_SECTOR             0x04
 #define MCP9X_W_PROCMEM            0x08
-#define MCP9X_W_GENERAL            0x10          /* registry, file and process changes */
+#define MCP9X_W_GENERAL            0x10          /* registry, file and process changes, and COM_CREATE, COM_GET_ACTIVE and COM_INVOKE */
 
 #define MCP9X_HEALTH_UI_STALLED    0x0001
 #define MCP9X_HEALTH_UI_BUSY       0x0002        /* an abandoned ui job is still running */
 #define MCP9X_HEALTH_IO_BUSY       0x0004        /* an abandoned io job is still running */
 #define MCP9X_HEALTH_EXEC_FULL     0x0008        /* every exec thread is occupied */
-#define MCP9X_HEALTH_COM_BUSY      0x0010        /* the call of a COM request answered E_TIMEOUT still runs, or objects of an ended session are being released */
+#define MCP9X_HEALTH_COM_BUSY      0x0010        /* a COM call still runs after its request was answered E_TIMEOUT or its session ended, or objects of an ended session are being released */
 #define MCP9X_HEALTH_COM_RESULT    0x0020        /* a late result that no COM_RESULT has returned yet */
 
 #define MCP9X_UI_TREE_VISIBLE_ONLY 0x0001        /* skip windows that are not visible */

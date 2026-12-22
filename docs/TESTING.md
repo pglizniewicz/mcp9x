@@ -3784,3 +3784,60 @@ line before the list of the failed and skipped tests. The line has
 `bridge clients`, `questions for the guest clock` and
 `requests without a response`; the last counts the requests that a
 client gave up because no response came (`conftest.py`).
+
+### Two reviews of the COM part
+
+Before the runs for the record the COM part of the daemon and of the
+bridge was read twice, as it was at commit `49ac6c5`.
+
+**The texts against the code.** The first review compared the
+statements of `docs/PROTOCOL.md` (COM), of the comments of
+`proto/mcp9x.def`, of the texts and docstrings of `tools_com.py` and
+`audit.py` and of the docstring of the model (`bridge/tests/fakecom.py`)
+with `src/daemon/com.c`, `comvar.c`, `net.c` and `jobs.c`. It reported
+19 statements that differed from the code, and 18 of them were
+corrected, in `PROTOCOL.md`, `mcp9x.def`, `tools_com.py`, `audit.py`
+and `fakecom.py`. These are changes of text, and two tests of
+`bridge/tests/test_tools_com.py` that compare a hint expect the
+corrected words. The bridge also has a text for 0x800706BF, the
+HRESULT that Windows 95 returns for a call to a server that ended
+while no call waited. One of the reported differences was not
+corrected: at the end of a session that holds no object and has no
+request and no late result, the model does nothing, and the daemon
+counts the session as ended and wakes the `com` worker. No test checks
+this difference.
+
+**The behaviour.** The second review read the same commit for
+responses that give a client false information, and for objects that a
+client cannot reach any more. It reported two cases.
+
+* **No memory for the first frame of a long response.** When a
+  response took several frames, `respond()` of `net.c` built its first
+  frame in a second block of the size of a frame, and it answered
+  `E_TOO_LARGE` when it got no such block. The call of a COM request
+  had run by then: the client had an error without handles, and the
+  objects of the response stayed handles of its session. In the build
+  of the repository the first frame is built in the block of the frame
+  itself (`conn_frame2`), from the 4 bytes of the total length and the
+  first part of the payload. Without memory for that block the
+  connection is dropped, as for every other frame, and the end of the
+  session releases the objects. A control build that does not copy the
+  4 bytes failed 4 tests under Wine, and the build of the repository
+  passed them: `test_file_larger_than_one_request`,
+  `test_response_above_the_cap_arrives_in_several_frames`,
+  `test_large_responses_arrive_whole` and
+  `test_bridge_client_runs_a_session`. No test makes the daemon fail
+  to get the memory for a frame.
+* **A tool call that the MCP client gives up while its COM request
+  waits** ("The COM tools of the bridge", "Not covered"). The bridge
+  drops the response of that request when it arrives. The objects of
+  the response stay handles of the session and count against
+  `COM_MAX_HANDLES` (1024).
+  The bridge has no record of their numbers, no tool lists the handles
+  of a session, and only the end of the session releases them. This
+  holds for `com_create`, `com_attach`, `com_call` and `com_get`. A
+  `com_result` that is given up can be called again while the daemon
+  keeps that late result. When the late result of another call has
+  replaced it, its objects are handles of the session that the bridge
+  does not know. The bridge has no rule for this case, and no test
+  makes it.

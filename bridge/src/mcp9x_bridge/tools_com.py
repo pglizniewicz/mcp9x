@@ -102,7 +102,7 @@ DISP_E_MEMBERNOTFOUND = 0x80020003
 DISP_E_BADVARTYPE = 0x80020008
 DISP_E_EXCEPTION = 0x80020009
 
-# Names of HRESULT values (winerror.h). The last two are Win32 error codes
+# Names of HRESULT values (winerror.h). The last three are Win32 error codes
 # in the form of an HRESULT (0x8007 and the code).
 _HRESULTS = {
     0x80004001: "E_NOTIMPL",
@@ -129,6 +129,7 @@ _HRESULTS = {
     0x80070057: "E_INVALIDARG",
     0x800706BA: "RPC_S_SERVER_UNAVAILABLE",
     0x800706BE: "RPC_S_CALL_FAILED",
+    0x800706BF: "RPC_S_CALL_FAILED_DNE",
 }
 # What the bridge adds about an HRESULT (docs/PROTOCOL.md, section COM;
 # docs/TESTING.md).
@@ -159,6 +160,11 @@ _HRESULT_NOTES = {
         "still needs com_release, which does not wait."
     ),
     0x800706BE: "The server process ended while the call waited.",
+    0x800706BF: (
+        "The server process has ended, and the call was not made: Windows 95 "
+        "returns this HRESULT for a server that ended while no call waited. A handle "
+        "of an object of that server still needs com_release."
+    ),
 }
 
 _RESCUE = (
@@ -177,8 +183,10 @@ _BUSY = (
     "not returned yet, or a call of a session that has ended still runs. Or "
     "the request waited until its deadline, behind another com_* call or "
     "while the daemon released the objects of an ended session. sys_health "
-    "shows HEALTH_COM_BUSY in both cases. Or the daemon had no memory to "
-    "hand the request to its worker. " + _RESCUE
+    "shows HEALTH_COM_BUSY for a call that occupies the worker and for that "
+    "release, and not for a com_* call that is still within its own "
+    "deadline. Or the daemon had no memory to hand the request to its "
+    "worker. " + _RESCUE
 )
 _HINTS = {
     proto.E_BUSY: _BUSY + " Then repeat this call.",
@@ -192,7 +200,8 @@ _HINTS = {
     proto.E_TOO_LARGE: (
         "The call was made, but its response was not sent: with this response "
         f"the session would hold more than {proto.COM_MAX_HANDLES} objects, or "
-        "the response exceeds the largest response of the daemon. The daemon "
+        "the response is larger than a COM response may be (the largest "
+        f"response of the daemon less {proto.COM_RESULT_OVERHEAD} bytes). The daemon "
         "released the objects of that response. Release handles that are not "
         "needed (com_release)."
     ),
@@ -204,7 +213,8 @@ _HINTS = {
 _INVOKE_HINTS = _HINTS | {
     proto.E_WIN32: (
         "The daemon had no memory for the arguments or for the name of the "
-        "member: the member was not called."
+        "member, or OLE made no array for an array argument: the member was "
+        "not called."
     ),
     proto.E_BAD_ARGS: (
         "The daemon refuses the request, and no member was called. Either an "
@@ -225,8 +235,9 @@ _RESULT_HINTS = {
         "that returned `pending` has not returned yet, or a call of a session "
         "that has ended still runs. Or this request waited until its "
         "deadline, behind another com_* call or while the daemon released "
-        "the objects of an ended session. " + _RESCUE + " Then call "
-        "com_result again."
+        "the objects of an ended session. Or the daemon had no memory to hand "
+        "the request to its worker. " + _RESCUE + " Then call com_result "
+        "again."
     ),
     proto.E_UI_STALLED: (
         "The daemon answers no COM command during a ui stall. A late result is "
@@ -256,7 +267,8 @@ _TIMEOUT_RULE = (
     "every com_* tool, com_result too, fails with E_BUSY (E_UI_STALLED during "
     "a ui stall). After that com_result returns the result of the call. The "
     "hint tells how to end a call that waits for a dialog or for a server. A "
-    "request that has not started by then fails with E_BUSY and was not run. "
+    "request that has not started by then fails with E_BUSY (E_UI_STALLED "
+    "during a ui stall) and was not run. "
 )
 _TIMEOUT_REF = (
     "`timeout_ms` and the result {pending: true, call, hint} are as in com_call. "
@@ -276,7 +288,8 @@ _VALUE_RULE = (
     "{type:'array', lower, items} is an array of one dimension with another "
     "lower bound, and {type:'array', lower:[1,1], rows:[[...],[...]]} is an "
     "array of two dimensions; one without elements has rows:[] and its two "
-    "counts as `row_count` and `columns`. A result uses these forms too. I2, "
+    "counts as `row_count` and `columns` (a count that is left out is 0, "
+    "and a result leaves `row_count` out then). A result uses these forms too. I2, "
     "I4 and UI1 "
     "are returned as integers, R4 and R8 as numbers (a NaN or an infinity as "
     "{type:'r4'|'r8', value:'nan'|'inf'|'-inf'}), BSTR as text, BOOL as true "
@@ -287,9 +300,10 @@ _VALUE_RULE = (
     "`days`, the DATE number that OLE uses. A text with half of a surrogate "
     "pair is returned as {type:'bstr', value, utf16}: `value` has U+FFFD in "
     "place of the half, and `utf16` is the hex of the UTF-16LE bytes. Two "
-    "types exist in results only: {type:'coerced', vt, text} is a value of a "
-    "type that the protocol does not carry, as text, and {type:'unsupported', "
-    "vt} is a value that could not be sent. Which of the two such a type gets "
+    "types exist in results only: {type:'coerced', vt, vt_name, text} is a "
+    "value of a type that the protocol does not carry, as text, and "
+    "{type:'unsupported', vt, vt_name} is a value that could not be sent; "
+    "`vt` is the VARTYPE and `vt_name` is its name. Which of the two such a type gets "
     "depends on the OLE of the guest, and the call can also fail with "
     "E_HRESULT 0x80020008 instead. "
 )
@@ -1083,7 +1097,8 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "end are optional) or vararg true (the last parameter takes all "
             "further arguments). A property with a get and a put function has "
             "two entries with the same id. `name` keeps only the members "
-            "whose name contains that text. `truncated` is true when the "
+            "whose name contains that text. `max_items` is 1 to "
+            f"{MEMBERS_MAX}. `truncated` is true when the "
             "object has more than `max_items` members; `count` is the number "
             "that the daemon sent. The entries are the members as com_call, "
             "com_get and com_set take them: of an object with a dual "
@@ -1173,7 +1188,8 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "result follows, decoded like the response of its command: "
             "`status` is the status of that response, `ok` is true for OK, and "
             "the fields are handle (com_create, com_attach), dispid and value "
-            "(com_call, com_get, com_set), released (com_release) or the "
+            "(com_call, com_get, and com_set, whose value is {type:'empty'}), "
+            "released (com_release) or the "
             "members (com_members, without its `name` filter); for E_HRESULT, "
             "`error` has the HRESULT, the step and the EXCEPINFO, and `note` "
             "states them in a sentence. 'none': the session has no late "

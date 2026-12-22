@@ -18,17 +18,21 @@ wrong field in a builder or parser of the bridge fails a test.
 Order of the checks. For COM_CREATE, COM_GET_ACTIVE, COM_RELEASE and
 COM_INVOKE it follows src/daemon/com.c: the form of the request (for
 COM_INVOKE the flags, the name, the count and the values of the
-arguments), the write class, the handle, then for COM_INVOKE the
-arguments, the name and the call. The model differs from com.c in two
-places. The daemon converts the arguments one at a time, so it reports a
-lack of memory for one argument before an unknown handle in a later one;
-the model checks the handles of all the arguments first and the memory
-(`no_memory`) after them. The daemon does not run a request of a session
-that has ended, which it checks after the write class; the model drops
-such a request before every check. The protocol text gives no order for
-the other two commands: for COM_MEMBERS the model checks the form, the
-handle and the type information, and for COM_RESULT the form. Before any
-of that, as in route() of src/daemon/net.c, the model answers
+arguments), the write class (COM_RELEASE has none), the handle, then for
+COM_INVOKE the arguments, the name and the call. The model differs from
+com.c in three places. The daemon converts the arguments one at a time, so
+it reports a lack of memory for one argument before an unknown handle in a
+later one; the model checks the handles of all the arguments first and the
+memory (`no_memory`) after them. The daemon does not run a COM_CREATE, a
+COM_GET_ACTIVE or a COM_INVOKE of a session that has ended, which it
+checks after the write class, and finds no handle for a COM_RELEASE of
+such a session; the model drops a request of an ended session before every
+check. The daemon makes the objects of a late result handles of the
+session when the response of COM_RESULT has answered its request; the
+model does so when it builds that response. The protocol text gives no
+order for the other two commands: for COM_MEMBERS the model checks the
+form, the handle and the type information, and for COM_RESULT the form.
+Before any of that, as in route() of src/daemon/net.c, the model answers
 E_UNSUPPORTED without CAP_COM, E_UI_STALLED during a ui stall and E_BUSY
 while a call occupies the worker. A request that arrives while the worker
 releases the objects of an ended session is queued, and the worker makes

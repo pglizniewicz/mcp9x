@@ -62,14 +62,14 @@ wclass W_PORT     0x01
 wclass W_PHYSMEM  0x02
 wclass W_SECTOR   0x04
 wclass W_PROCMEM  0x08
-wclass W_GENERAL  0x10 -- registry, file and process changes
+wclass W_GENERAL  0x10 -- registry, file and process changes, and COM_CREATE, COM_GET_ACTIVE and COM_INVOKE
 
 # Flags word of the SYS_HEALTH response.
 health UI_STALLED   0x0001
 health UI_BUSY      0x0002 -- an abandoned ui job is still running
 health IO_BUSY      0x0004 -- an abandoned io job is still running
 health EXEC_FULL    0x0008 -- every exec thread is occupied
-health COM_BUSY     0x0010 -- the call of a COM request answered E_TIMEOUT still runs, or objects of an ended session are being released
+health COM_BUSY     0x0010 -- a COM call still runs after its request was answered E_TIMEOUT or its session ended, or objects of an ended session are being released
 health COM_RESULT   0x0020 -- a late result that no COM_RESULT has returned yet
 
 # UI_WINDOW_TREE: request flags and node flags.

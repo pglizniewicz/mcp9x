@@ -175,7 +175,7 @@ Request: empty. Response, 36 bytes:
 | `uptime_ms` | `u32` | time since the worker process started |
 | `ui_stall_ms` | `u32` | age of the `pulse` stamp when it is older than one second, else 0 |
 | `jobs_pending` | `u32` | requests handed to a worker and not answered yet |
-| `jobs_abandoned` | `u32` | requests answered with a timeout whose worker has not returned yet |
+| `jobs_abandoned` | `u32` | requests whose worker has not finished them and which the daemon has answered at their deadline or after `SYS_CANCEL`, or whose session has ended; for the `com` worker the field counts only calls that have started |
 | `restarts` | `u32` | worker restarts by the supervisor since the supervisor started |
 | `flags` | `u32` | `HEALTH_*` |
 | `sessions` | `u32` | sessions that passed `SYS_AUTH` since the worker started |
@@ -748,8 +748,9 @@ its `VARTYPE`. `i16`, `i32` and `i64` are signed integers.
   `VT_BSTR` with the locale 0x0409.
 * `UNSUPPORTED` is a value for which that conversion gave no text (it
   failed, or raised an exception), an array that `ARRAY` does not
-  cover, an object without `IDispatch`, or a value passed by reference
-  (`VT_BYREF`). `vt` is its `VARTYPE`.
+  cover, an object without `IDispatch`, or a value whose type has
+  `VT_BYREF` (a value passed by reference), `VT_VECTOR` or `VT_RESERVED`.
+  `vt` is its `VARTYPE`.
 * Which types the conversion takes depends on the OLE of the system.
   Measured on 2026-12-18 with `VT_UI2`, `VT_UI4` and `VT_I1`
   (`docs/TESTING.md`, "Values and `COM_INVOKE`"): on Windows 98 SE all
@@ -800,7 +801,8 @@ changes fastest. The daemon reads and writes each element of a
   of "Handles". When the session cannot hold them all, the response is
   replaced by `E_TOO_LARGE` and every object of the array is released,
   those that had got a handle too. The same holds for an array that
-  makes the response larger than `max_response`.
+  makes the response larger than a COM response may be (`max_response`
+  minus `COM_RESULT_OVERHEAD`, see "Deadlines and the late result").
 * An array may contain arrays, to `COM_MAX_DEPTH` (4) levels in all. A
   deeper one gives `E_BAD_ARGS` in a request; in a response the array at
   the fifth level is `UNSUPPORTED`.
@@ -1061,9 +1063,10 @@ member for no result, and the value is `EMPTY`.
   not called either. The ids from 0x60020000 on, which the members of
   `Shell.Application` of Windows 98 SE have, are called.
 * When the daemon has no memory for the arguments or for the name, or
-  OLE makes no array for an `ARRAY` argument, the answer is `E_WIN32`
-  with 8 (`ERROR_NOT_ENOUGH_MEMORY`), and the member was not called. No
-  other answer to this command has that status.
+  OLE makes no array for an `ARRAY` argument or gives no access to the
+  elements of the array it made, the answer is `E_WIN32` with 8
+  (`ERROR_NOT_ENOUGH_MEMORY`), and the member was not called. No other
+  answer to this command has that status.
 * An object in the result that raises an exception when the daemon asks
   it for `IDispatch` gives `E_HRESULT` with `COM_STEP_QUERY`. The member
   was called.
@@ -1122,7 +1125,9 @@ reports none, or when `GetTypeInfo` succeeds and gives no description;
 otherwise the `HRESULT` of `GetTypeInfo`, also when `GetTypeInfoCount`
 itself fails. Every other call for the type information that fails,
 the one for the dispatch view of a dual interface among them, gives its
-`HRESULT` with the same step.
+`HRESULT` with the same step. When the daemon has no memory for the
+names of a member, the answer is `E_WIN32` with 8
+(`ERROR_NOT_ENOUGH_MEMORY`).
 
 `GetTypeInfoCount` and `GetTypeInfo` are calls to the object and wait
 as a call of a member does (see "What a call can wait for"): for a
