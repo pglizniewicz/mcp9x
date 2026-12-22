@@ -2457,6 +2457,12 @@ had the test:
   left 15 to 17 ms after the `Reject` on Windows 95 retail and 8 to
   9 ms after it on Windows 98 SE.
 
+(Since commit `97ba69a` of 2026-12-22 the tests add these outcomes to
+the summary of a run and print nothing. A rejection that is the answer
+to the request does not show that it came before the deadline, and an
+answer with the handle does not show that the server had started
+within the deadline: "What the tests saw".)
+
 **The first COM request of a session.** In one run of the tests on
 Windows 95 retail two tests failed at their first request: `COM_CREATE`
 was answered with `E_BUSY` in
@@ -3761,7 +3767,9 @@ changed and measured before `tests/live` ran on every system of the
 bench, and the runs themselves. The bench has the six systems of the
 full test set (`PLAN.md`, section 8) and the Polish Windows 95 OSR2
 ("The VMs"). "The runs on the seven systems" has the results of
-`tests/live` with one build of the daemon.
+`tests/live` with one build of the daemon, and "What the tests saw"
+has the outcomes and values that the tests of those runs added to the
+summary of a run.
 
 ### Two limits of the wait by the clock of the guest
 
@@ -4067,8 +4075,10 @@ first server.
 `pytest -q` does not show what a passed test printed, so the summary of
 a run has one line for each case of the test that got its new object,
 after the line about the bridge clients. The line begins with `seen:`
-and says whether the object came from the server that ran or from a
-second process, with the process ids. At its end the test ends the
+and the name of the test, and says whether the object came from the
+server process that was already running or from a second process, with
+the process ids ("What the tests saw" has the lines of the other
+tests). At its end the test ends the
 first server with `PROC_KILL`, because nobody can release the object
 of the worker that ended. In the same way it ends every other
 `MODALSRV.EXE` that still runs. Such a process runs at that point only
@@ -4107,47 +4117,61 @@ in `net.c` differed from the build before it in 2 bytes, at the file
 offsets 0x88 and 0x89. The PE header begins at 0x80, and the two bytes
 lie in its time stamp. `make` ran again as the first gate and linked
 nothing: the checksums of the two files were the same before the gates
-and after the runs under Wine.
+and after the runs under Wine. Commit `97ba69a` changed the `lint`
+target of the `Makefile`, and the two rules that link the daemon name
+the `Makefile` among their prerequisites: a `make` after that commit
+links the two files again. No `make` built the daemon again after
+that commit. The two runs under Wine with the test files of that
+commit used copies of the two files, made before the gates, and
+`sha256sum` gave the checksums of the table for the copies before and
+after these runs. The guests ran the file that `tools/deploy.py` had
+put on them before their first run.
 
 **The gates.** The gates ran with the sources of commit `c469008` and
 with those two files. `make lint` and the two runs under Wine were
-repeated after the change of two test files that "The guests" names,
-and the table has the repeated runs:
+repeated after each of the two changes of test files that "The guests"
+names, and the table has the last runs, with the test files of commit
+`97ba69a`. No file of the daemon or of the bridge changed after
+`c469008`.
 
 | Gate | Result |
 | :--- | :--- |
 | `make`, `make check-proto`, `make cppcheck`, `make analyze`, `make lint`, `make fixsmoke` | exit status 0 |
 | `make hosttest` | 1437 checks, 0 failed |
 | `bridge/tests` | 972 passed |
-| `tests/live` under Wine, debug build | 290 passed, 31 skipped, 312 s, no heap message |
-| `tests/live` under Wine, release build | 263 passed, 58 skipped, 261 s, no heap message |
+| `tests/live` under Wine, debug build | 290 passed, 31 skipped, 298 s, no heap message |
+| `tests/live` under Wine, release build | 263 passed, 58 skipped, 248 s, no heap message |
 
 **The guests.** `tools/deploy.py` put the debug build on each of the
-seven guests, and `tests/live` ran on each of them with the test files
-of commit `c469008`. No test failed in those runs, and each system had
-the counts of passed and skipped cases of the table below. Two test
-files were then changed: `conftest.py` and `test_com.py`, for the line
-that `test_a_local_server_outlives_the_worker_that_was_its_client`
-adds to the summary of a run ("Windows Me: two tests"). `tests/live`
-ran again on the seven systems with the changed files, and the table
-has these runs. Each guest was started for this second run, so no
-daemon was replaced in that session of Windows and no process had been
-ended by force in it. The file `C:\MCP9X\MCP9XD.EXE`, read back from
-each guest before that run, had the SHA-256 that "The build" gives for
-`build/debug/MCP9X.EXE`. The runs were made in two rounds. Four guests
-ran at the same time in the first round, and three guests ran in the
-second. Each guest had its own `pytest` process. `tests/live` has 321
-test cases.
+seven guests. For this section `tests/live` ran on each of them three
+times on 2026-12-22: with the test files of commit `c469008`, with
+those of `10151a7` and with those of `97ba69a`. `10151a7` changed two
+test files, for the line that
+`test_a_local_server_outlives_the_worker_that_was_its_client` adds to
+the summary of a run ("Windows Me: two tests"). `97ba69a` changed five
+test files and the `lint` target of the `Makefile`, for the lines of
+the other tests ("What the tests saw"). No test failed in any of the
+21 runs, and each system had the counts of passed and skipped cases of
+the table below in its three runs. The table has the third runs. Each
+guest was started for its second run and again for its
+third run, so no daemon was replaced in those sessions of Windows and
+no process had been ended by force in them before the run. The file
+`C:\MCP9X\MCP9XD.EXE`, read back from each guest before each of these
+two runs, had the SHA-256 that "The build" gives for
+`build/debug/MCP9X.EXE`. The seven runs with the test files of one
+commit were made in two rounds. Four guests ran at the same time in
+the first round, and three guests ran in the second. Each guest had
+its own `pytest` process. `tests/live` has 321 test cases.
 
 | System | Build | Passed | Skipped | Time | `restarts` after the run | Shutdown |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Windows 95 retail | 4.00.950 | 306 | 15 | 303 s | 9 | safe |
-| Windows 95 OSR2 | 4.00.1111 | 306 | 15 | 308 s | 9 | safe |
-| Windows 95 OSR2, Polish | 4.00.1111 | 306 | 15 | 294 s | 9 | safe |
-| Windows 98 | 4.10.1998 | 314 | 7 | 322 s | 7 | safe |
-| Windows 98 SE | 4.10.2222 | 319 | 2 | 311 s | 9 | safe |
-| Windows 98 SE, Polish | 4.10.2222 | 319 | 2 | 377 s | 9 | safe |
-| Windows Me | 4.90.3000 | 318 | 3 | 330 s | 9 | the machine powered off |
+| Windows 95 retail | 4.00.950 | 306 | 15 | 305 s | 9 | safe |
+| Windows 95 OSR2 | 4.00.1111 | 306 | 15 | 300 s | 9 | safe |
+| Windows 95 OSR2, Polish | 4.00.1111 | 306 | 15 | 296 s | 9 | safe |
+| Windows 98 | 4.10.1998 | 314 | 7 | 316 s | 7 | safe |
+| Windows 98 SE | 4.10.2222 | 319 | 2 | 318 s | 9 | safe |
+| Windows 98 SE, Polish | 4.10.2222 | 319 | 2 | 352 s | 9 | safe |
+| Windows Me | 4.90.3000 | 318 | 3 | 325 s | 9 | the machine powered off |
 
 No test failed on any of the seven systems. After each run `SYS_HEALTH`
 reported `flags` 0, `jobs_pending` 0, `jobs_abandoned` 0 and
@@ -4181,8 +4205,10 @@ daemon counted 7 restarts. The other seven cases passed on that
 system: on Windows 98, as on the other six systems, a new worker
 created objects after a worker that had initialized OLE was ended.
 
-**The line about the bridge clients.** Every run of the debug build, on
-the seven guests and under Wine, printed the same line:
+**The line about the bridge clients.** The run of the debug build on
+six of the seven guests and the run under Wine printed the line below.
+The line of the run on the Polish Windows 98 SE had 3 questions for
+the guest clock ("What the tests saw" has that run):
 
 ```
 bridge clients: 69, questions for the guest clock: 1, requests without a response: 1
@@ -4193,25 +4219,162 @@ of `test_worker_restarts_and_the_bridge_client_reconnects`: after
 `DBG_HANG_NET` the daemon sends no response, and the bridge client asks
 for the tick count once before it gives the request up. With the
 release build, where that test is skipped, the run under Wine printed
-0 for both counts. The count of the questions shows that no other
-request of these 69 bridge clients waited for the whole wait of the
-bridge. The line counts the clients of the bridge (`GuestClient`); the
-requests that a test sends over a connection of its own (`Link` in
+0 for both counts. In a run with 1 question, the count shows that no
+other request of the 69 bridge clients waited for the whole wait of
+the bridge. The line counts the clients of the bridge (`GuestClient`);
+the requests that a test sends over a connection of its own (`Link` in
 `conftest.py`) are not in it.
 
-**The server after the end of a worker.** On the six systems where
-`test_a_local_server_outlives_the_worker_that_was_its_client` runs,
-the summary of the run on each of them had two lines that begin with
-`seen:`. In both cases on each of the six, Windows Me among them, the
-next worker got its object from the server that ran. None of the runs
-of the table had a second server process. The first run on Windows Me,
-with the test files of `c469008`, passed, and its output does not say
-which process the object came from.
+**The server after the end of a worker.**
+`test_a_local_server_outlives_the_worker_that_was_its_client` runs on
+six of the seven systems. In the second and in the third run on each
+of the six, Windows Me among them, the next worker got its object from
+the server process that was already running, in both cases of the
+test. None of these runs had a second server process. The first run on
+Windows Me, with the test files of `c469008`, passed, and its output
+does not say which process the object came from.
 
 **The shutdown.** After its run each guest was shut down with
 `vmctl.py VM shutdown`. Six guests reached the screen "It's now safe to
 turn off your computer" at the first call. Windows Me powered the
 machine off, and the emulator ended.
+
+### What the tests saw
+
+Some tests accept more than one outcome. A request that ends at its
+deadline is answered with its result or with `E_TIMEOUT`, and a test
+of such a request passes in both cases. Other tests measure a time or
+a count that no assertion fixes. Before commit `97ba69a` these tests
+printed the outcome or the value, with 23 calls of `print()` in four
+modules. `pytest -q` does not show what a passed test printed, and the
+runs that this chapter records are made with `-q`, so their saved
+output did not have what these tests printed.
+
+With commit `97ba69a` a test passes the outcome or the value as a text
+to `seen_in_this_run()` of `tests/live/conftest.py`. The summary of a
+run has one line for each text, after the line about the bridge
+clients:
+
+```
+seen: test_a_creation_that_outlasts_its_deadline: answered with the handle, not with E_TIMEOUT
+```
+
+The line has the name of the test with its parameters. A line that
+tests add more than once is in the summary once, with the number of
+times that they added it. A test adds its line after the assertions
+that make the text true. One line is an exception: that of
+`test_members_of_a_server_that_another_client_keeps_in_a_call` is
+added before the assertion that the last request found the server in
+the call of the probe. `make lint` reports a call of `print()` in
+`tests/live` (`ruff`, rule T201). On the test files of commit
+`8dfb814` that check reported the 23 calls, and on those of `97ba69a`
+it reported none.
+
+**Two texts that said more than their test measures.** The two tests
+of a request that is rejected until its deadline of 1.5 s printed "the
+rejection came before the deadline" when the rejection was the answer
+to the request. The answer does not show that. The net thread of the
+daemon collects the requests that have finished and then checks the
+deadlines, once in a pass of its loop, and a pass waits up to 200 ms
+(`POLL_MS` in `net.c`). A rejection that comes after the deadline and
+before the next check is the answer to the request too. The line of
+these two tests says whether the rejection was the answer to the
+request or the late result after `E_TIMEOUT`, and gives the number of
+milliseconds, by the clock of the guest, within which the answer came.
+The line of `test_a_creation_that_outlasts_its_deadline` says that the
+request was answered with the handle, where the test printed that the
+server had started within the deadline.
+"The deadlines of COM requests and the late result" records the two
+wordings that the tests printed before commit `97ba69a`.
+
+**The lines of the runs.** The lines are those of the runs in the
+tables of "The runs on the seven systems". A run on one of the three
+Windows 95 systems had 17 lines, the run on Windows 98 had 31, and the
+runs on Windows 98 SE, the Polish Windows 98 SE and Windows Me had 34
+each. Under Wine the debug build had 27 lines and the release build
+had 25. No line was added more than once in any run.
+
+The first table has the outcomes of the tests that accept more than
+one:
+
+| Test | Windows 95 retail | Windows 95 OSR2 | Windows 95 OSR2, Polish | Windows 98 | Windows 98 SE | Windows 98 SE, Polish | Windows Me | Wine, debug build |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `test_a_creation_that_outlasts_its_deadline` (deadline 50 ms): the request was answered with | the handle | the handle | the handle | the handle | the handle | the handle | the handle | `E_TIMEOUT`, and the handle was in the late result |
+| `test_a_call_that_is_rejected_until_its_deadline_ends_as_rejected`: the rejection was the answer, within | 1428 ms | 1435 ms | 1428 ms | 1469 ms | 1473 ms | 1472 ms | 1471 ms | skipped |
+| `test_members_that_are_rejected_until_the_deadline`: the rejection was the answer, within | 1433 ms | 1430 ms | 1430 ms | 1476 ms | 1469 ms | 1470 ms | 1470 ms | skipped |
+| `test_a_local_server_outlives_the_worker_that_was_its_client`, both cases: the next worker got its object from | the server process that was already running | the running process | the running process | skipped | the running process | the running process | the running process | skipped |
+| `test_the_members_of_an_object_whose_server_is_gone`: `COM_MEMBERS` and `COM_INVOKE` failed with | 0x800706BF | 0x800706BF | 0x800706BF | skipped | 0x800706BA | 0x800706BA | 0x800706BA | skipped |
+| `test_a_call_that_ends_at_its_deadline_gives_its_object_once`, local server: number of `OK` answers to the 8 calls of 300 ms | 7 | 7 | 6 | 8 | 7 | 7 | 6 | 3 |
+| the same test, in-process server | 8 | 7 | 8 | 8 | 8 | 8 | 8 | 8 |
+| `test_a_request_that_ends_at_its_deadline_gets_one_answer`, `ui` worker: number of `OK` answers to the 12 requests with a delay of 300 ms | 11 | 11 | 10 | 11 | 11 | 12 | 12 | 12 |
+| the same test, `io` worker | 12 | 12 | 12 | 11 | 11 | 12 | 12 | 11 |
+| `test_members_of_a_server_that_another_client_keeps_in_a_call`: requests answered with the list before the call of the probe | 0 | 2 | 1 | 2 | 2 | 2 | 1 | 1 |
+
+The other answers to the calls and requests of 300 ms were
+`E_TIMEOUT`. In every run the calls and requests of 250 and 280 ms
+were all answered with `OK`, and those of 320 and 350 ms were all
+answered with `E_TIMEOUT`. No request of the two tests that send a
+request again after `E_BUSY` was answered with `E_BUSY`. In
+`test_a_request_queued_during_a_hold_of_win16mutex_runs_after_the_release`
+the request was queued inside the hold in the first round on each of
+the seven guests, and the answer came 6001 to 6048 ms after
+`HANG16.EXE` started.
+
+The second table has values that the tests measured:
+
+| Test | Windows 95 retail | Windows 95 OSR2 | Windows 95 OSR2, Polish | Windows 98 | Windows 98 SE | Windows 98 SE, Polish | Windows Me | Wine, debug build |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `test_a_release_reaches_a_server_that_rejects_calls`: time from `Reject(8000)` until no server process was left | 18 ms | 12 ms | 12 ms | 7 ms | 9 ms | 8 ms | 12 ms | skipped |
+| `test_a_call_that_outlasts_its_deadline_returns_pending_and_its_result_later`, local server: `com_call` returned `pending` after (host, guest) | 2.06 s, 2059 ms | 2.06 s, 2069 ms | 2.09 s, 2067 ms | 2.22 s, 2005 ms | 2.20 s, 2011 ms | 2.10 s, 2009 ms | 2.01 s, 2009 ms | 2.01 s, 2007 ms |
+| the same test, in-process server | 2.06 s, 2059 ms | 2.07 s, 2067 ms | 2.06 s, 2064 ms | 2.03 s, 2002 ms | 2.12 s, 2004 ms | 2.09 s, 2008 ms | 2.00 s, 2008 ms | 2.01 s, 2007 ms |
+| `test_a_com_call_that_waits_for_a_dialog_returns_after_a_click_on_its_button`, local server: `com_call` returned `pending` after (host) | 5.2 s | 5.1 s | 5.2 s | 5.2 s | 5.0 s | 5.5 s | 5.1 s | 5.0 s |
+| the same test, in-process server | 5.2 s | 5.1 s | 5.2 s | 5.5 s | 5.0 s | 6.9 s | 5.0 s | 5.0 s |
+
+**The stock classes.** The three Windows 95 systems have none of the
+four stock classes of the table below, and the tests of these classes
+are skipped there. The table has the names of the interfaces and the
+numbers of members that `COM_MEMBERS` gave:
+
+| Class | Windows 98, Windows 98 SE, the Polish Windows 98 SE | Windows Me | Wine, both builds |
+| :--- | :--- | :--- | :--- |
+| `Scripting.Dictionary` | `IDictionary`, 14 | `IDictionary`, 14 | `IDictionary`, 14 |
+| `Scripting.FileSystemObject` | `IFileSystem`, 25 | `IFileSystem3`, 27 | `IFileSystem3`, 27 |
+| `WScript.Shell` | `IWshShell`, 9 | `IWshShell2`, 12 | `IWshShell3`, 15 |
+| `Shell.Application` | `IShellDispatch`, 23 | `IShellDispatch3`, 33 | `IShellDispatch6`, 39 |
+
+For each of the four classes on these systems the object gave an id
+for the names `AddRef` and `Release`, and the daemon refused that id
+with `E_BAD_ARGS`. The member `Item` of `Scripting.Dictionary` had the
+kinds `get`, `put` and `putref`.
+
+**Three questions for the clock on the Polish Windows 98 SE.** In the
+run on that system the line about the bridge clients had 3 questions
+for the guest clock and 1 request without a response. The other six
+guests and the debug build under Wine had 1 question and 1 request
+without a response, and so had the 25 earlier runs of the whole of
+`tests/live` with this debug build. The bridge asks for the tick count
+of the guest when its own wait has passed without a response. That
+wait is the deadline of the request and 1 s, by the clock of the host:
+6 s for the `com_call` of the dialog test, whose deadline is 5 s, and
+3 s for the `com_call` of the test with a deadline of 2 s. In the same
+run, the `com_call` of the dialog test returned `pending` after 6.9 s
+of the host in the case of the in-process server. That is the only
+`com_call` time in the lines of the seven runs that is above the wait
+of the bridge for its request.
+
+One of the two more questions agrees with the explanation that the
+bridge asked it while it waited for that response
+("The wait of the bridge and the clock of the guest"): the daemon
+counts the deadline of 5 s with the tick count of the guest, and the
+response came when the host had counted 6.9 s. That request accounts
+for one question at most, because after its first question the bridge
+waits 6 s more before it asks again. The other question was asked for
+another request, whose wait no line shows. No line names the request
+for which the bridge asked a question, so the run does not show that
+either question was asked for this request. The count of requests
+without a response was 1, as in the other runs: the bridge gave no
+request up other than that of the case `hang`. No test failed in the
+run.
 
 ### The shutdown of Windows 98 SE after runs of `tests/live`
 
@@ -4320,6 +4483,17 @@ replacement of the daemon and no control build, and each lasted 12 to
   seven systems on 2026-12-22.
 * The release build on a guest: every run on a guest used the debug
   build, and the release build ran under Wine.
+* The requests for which the bridge asked the two more questions for
+  the guest clock on the Polish Windows 98 SE: the summary of a run
+  counts the questions and does not name their requests.
+* The following lines of the run summary, which no run with the test
+  files of `97ba69a` had: the line for a request answered with
+  `E_BUSY`, the line for a rejection that is the late result, the line
+  for a second server process, the line for a stock class whose object
+  gives no id for `AddRef` or `Release`, the line of
+  `test_a_server_that_the_first_call_leaves_loaded_is_unloaded_by_the_second_call`
+  and the line of the two tests of types outside the table for a
+  system without an entry in their tables.
 * The installation and the removal of the daemon (`/install`,
   `/uninstall`) on the seven systems. The first box of Milestone A in
   `PLAN.md` covers them, and they are no part of this step.

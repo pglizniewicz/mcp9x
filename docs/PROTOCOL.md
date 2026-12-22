@@ -709,12 +709,12 @@ The client passes it back as it was received.
   the next worker got a new object in that process. On Windows Me, in
   one of 25 creations, such a next worker got its object from a second
   server process, which OLE had started while the first still ran
-  (`docs/TESTING.md`, "Windows Me: two tests"). In one later run of
+  (`docs/TESTING.md`, "Windows Me: two tests"). In two later runs of
   `tests/live` on each of the three Windows 95 systems, Windows 98 SE,
   the Polish Windows 98 SE and Windows Me (2026-12-22), the next worker
-  got its object from the server that ran, in both creations of the
-  run. How long such a server runs without a next client was not
-  measured again.
+  got its object from the server process that was already running, in
+  both creations of each run. How long such a server runs without a
+  next client was not measured again.
 
 ### Values
 
@@ -986,10 +986,10 @@ payload:
   `COM_RELEASE`, which does not wait. The server that the next object
   starts can have the process id of the ended one. When the process is
   ended while no call waits, the next call fails at once: with
-  0x800706BA on Windows 98, 98 SE and Me and with 0x800706BF on Windows
-  95 retail and the English Windows 95 OSR2 (`docs/TESTING.md`,
-  "`COM_MEMBERS`" and "Windows 98 (4.10.1998): after a server process
-  was ended by force").
+  0x800706BA on Windows 98, 98 SE and Me and with 0x800706BF on the
+  three Windows 95 systems (`docs/TESTING.md`, "`COM_MEMBERS`",
+  "Windows 98 (4.10.1998): after a server process was ended by force"
+  and "What the tests saw").
 
   On Windows 98 (4.10.1998, `OLE32.DLL` 4.71.1719) creations failed
   after a server process had been ended this way. In the worker that
@@ -1162,8 +1162,9 @@ server that rejects calls, where the request ends with
 `RPC_E_CALL_REJECTED` when the server still rejects them at the
 deadline. For an object whose server process has ended, the request
 fails at once with the `HRESULT` that a call of a member gives
-(0x800706BA on Windows 98 SE, 0x800706BF on Windows 95 retail, each for
-a server that was ended while no call waited).
+(0x800706BA on the two Windows 98 SE systems and Windows Me,
+0x800706BF on the three Windows 95 systems, each for a server that was
+ended while no call waited).
 
 ### `COM_RESULT` (0x0306)
 
