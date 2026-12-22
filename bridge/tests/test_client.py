@@ -516,6 +516,75 @@ async def test_a_slow_guest_clock_that_passes_zero_is_waited_for(
     assert (client.timeouts, client.drops) == (0, 0)
 
 
+async def test_a_guest_clock_that_stands_ends_the_wait(
+    make_client: ClientFactory, guest: FakeGuest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The daemon answers SYS_HEALTH with the same tick count each time, so
+    # the clock of the guest never counts the wait of the bridge (0.3 s).
+    # The bridge asks after 0.3 s and after 0.6 s; the second answer has
+    # the count of the first, 0.3 s later, and the request is given up.
+    # The longest wait of the bridge would end it after 1.2 s.
+    monkeypatch.setattr(client_module, "_TICK_STALL", 0.25)
+    client = make_client(deadline_margin=0.1)
+    await client.connect()
+    guest.clock_rate = 0
+    start = time.monotonic()
+    async with asyncio.timeout(5):
+        with pytest.raises(
+            RequestTimeout, match="the tick count of the guest does not advance"
+        ):
+            await client.request(proto.DBG_IO_ECHO, echo_after(3000), timeout_ms=200)
+    assert 0.58 < time.monotonic() - start < 1.0
+    assert client.clock_questions == sent(guest, proto.SYS_HEALTH) == 2
+    assert client.timeouts == 1
+    assert not client.connected
+
+
+async def test_a_guest_clock_that_stands_for_a_short_time_is_waited_for(
+    make_client: ClientFactory, guest: FakeGuest
+) -> None:
+    # As in the test above, two answers 0.3 s apart have the same count.
+    # This test does not change the time after which the bridge takes it
+    # that a count does not advance (1 s). The bridge therefore waits on
+    # and asks a third time. The clock of the model runs again at that
+    # question, its count is past the limit, and the request ends as one
+    # whose wait the clock of the guest has counted.
+    client = make_client(deadline_margin=0.1)
+    await client.connect()
+    guest.clock_rate = 0
+    task = asyncio.create_task(
+        client.request(proto.DBG_IO_ECHO, echo_after(3000), timeout_ms=200)
+    )
+    await wait_until(lambda: sent(guest, proto.SYS_HEALTH) == 2)
+    assert not task.done()
+    guest.clock_rate = 1.0
+    with pytest.raises(RequestTimeout) as caught:
+        await task
+    assert sent(guest, proto.SYS_HEALTH) == 3
+    assert "does not advance" not in str(caught.value)
+    assert "times the wait" not in str(caught.value)
+
+
+async def test_the_wait_for_a_response_ends_after_four_waits_of_the_bridge(
+    make_client: ClientFactory, guest: FakeGuest
+) -> None:
+    # At a tenth of the speed of the host the E_TIMEOUT of the daemon
+    # comes 2 s after the request, and the tick count advances at each
+    # question. The wait of the bridge is 0.3 s, and it gives the request
+    # up after 1.2 s.
+    client = make_client(deadline_margin=0.1)
+    await client.connect()
+    guest.clock_rate = 0.1
+    start = time.monotonic()
+    async with asyncio.timeout(5):
+        with pytest.raises(RequestTimeout, match="4 times the wait of the bridge"):
+            await client.request(proto.DBG_IO_ECHO, echo_after(3000), timeout_ms=200)
+    assert 1.18 < time.monotonic() - start < 1.8
+    assert sent(guest, proto.SYS_HEALTH) >= 3
+    assert client.timeouts == 1
+    assert not client.connected
+
+
 async def test_each_frame_of_a_response_starts_the_wait_by_the_guest_clock_again(
     make_client: ClientFactory, guest: FakeGuest
 ) -> None:

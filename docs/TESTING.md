@@ -3457,7 +3457,8 @@ given up later than before: after twice the wait when the daemon
 answers `SYS_HEALTH`, after the wait and the margin when it answers
 nothing. The bridge has no limit of its own for this wait: a request
 stays open for as long as the daemon answers `SYS_HEALTH` with a count
-that has not advanced by the wait.
+that has not advanced by the wait. (The wait has had two limits since
+2026-12-22: "Two limits of the wait by the clock of the guest".)
 
 **The tests** (`bridge/tests`, 960 tests, all passed). The three of
 the table above, and:
@@ -3512,7 +3513,9 @@ the host and 2005 ms of the guest, and its scenarios returned `pending`
 
 * A full run on a guest with a clock that slow. The rates measured
   that day are those above, and no run of `tests/live` records whether
-  the bridge asked for the count.
+  the bridge asked for the count. (A run has printed the number of
+  these questions since 2026-12-22: "Two limits of the wait by the
+  clock of the guest".)
 * The pause of 0.25 s between two questions: no test tells it from
   another pause.
 * A guest whose tick count passes 2^32 (49.7 days after its start):
@@ -3736,3 +3739,48 @@ of faults. It decides nothing alone.
 * A run of these tests on a guest whose clock is slow: see "Not
   covered" of the section above.
 * The other five systems of the full test set.
+
+## The full test set (2026-12-22)
+
+### Two limits of the wait by the clock of the guest
+
+"The wait of the bridge and the clock of the guest" lets the bridge
+wait on while the tick count of the guest has not counted the wait.
+Without a limit on the clock of the host, that wait has no end for a
+guest whose tick count does not advance while its daemon still answers
+`SYS_HEALTH`, and it lasts longer the slower the clock is.
+`PendingRequest` in `client.py` has two limits, both on the clock of
+the host:
+
+* The request is given up when two answers to the question for the
+  tick count carry the same count and are at least 1 s apart
+  (`_TICK_STALL`). The text of the error then ends with "and the tick
+  count of the guest does not advance". When two answers less than 1 s
+  apart carry the same count, the bridge waits on.
+* The request is given up when 4 times the wait of the bridge have
+  passed since it was sent, or since the last frame of its response
+  (`_WAIT_CAP`). The text then ends with "in 4 times the wait of the
+  bridge". The response of a guest whose clock runs at a quarter of
+  the host's rate, or faster, arrives within that time. The bridge
+  takes the first tick count after one wait of its own, so a clock at a
+  third of the host's rate, or faster, has counted the wait within
+  those 4 waits.
+
+Three tests of `bridge/tests/test_client.py` use the clock of the
+model, and each fails with one control change of `client.py`:
+
+| Test | The model | Control change that fails it |
+| :--- | :--- | :--- |
+| `test_a_guest_clock_that_stands_ends_the_wait` | the tick count does not advance; `_TICK_STALL` set to 0.25 s | a count that does not advance does not end the wait |
+| `test_a_guest_clock_that_stands_for_a_short_time_is_waited_for` | the count is the same in two answers 0.3 s apart and advances after them | the wait ends at the first answer with the same count |
+| `test_the_wait_for_a_response_ends_after_four_waits_of_the_bridge` | the clock runs at 0.1 of the host's rate | the wait has no upper limit |
+
+No guest was seen with a tick count that does not advance or with a
+rate below 0.25, and no test of `tests/live` makes one: the two limits
+are tested with the model only.
+
+A run of `tests/live` prints what its bridge clients counted, in one
+line before the list of the failed and skipped tests. The line has
+`bridge clients`, `questions for the guest clock` and
+`requests without a response`; the last counts the requests that a
+client gave up because no response came (`conftest.py`).

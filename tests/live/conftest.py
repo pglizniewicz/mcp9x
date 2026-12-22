@@ -50,6 +50,13 @@ COMPROBE.EXE, which some tests run; after the last test of the run it
 removes the registration and the files. Without CAP_COM in the hello, or
 without these files on the host (`make fixtures`), these tests are
 skipped.
+
+The summary of a run has a line with the counters of the `GuestClient`
+objects of the run, added up: how many there were, how often one asked
+the daemon for the tick count of the guest (it asks when a response has
+not come within its own wait, as with a guest whose clock runs slower
+than that of the host), and how many requests a client gave up because
+no response came.
 """
 
 from __future__ import annotations
@@ -59,6 +66,7 @@ import contextlib
 import socket
 import struct
 import time
+import weakref
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -111,6 +119,44 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--long-tests",
         action="store_true",
         help="also run the tests that take more than ten minutes each",
+    )
+
+
+# The counters of the clients of the bridge in this run, for the summary.
+_BRIDGE_COUNTS = {"clients": 0, "clock_questions": 0, "timeouts": 0}
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _bridge_counts() -> Iterator[None]:
+    """Adds the counters of each GuestClient to those of the run when the
+    client is closed."""
+    close = GuestClient.close
+    counted: weakref.WeakKeyDictionary[GuestClient, tuple[int, int]] = (
+        weakref.WeakKeyDictionary()
+    )
+
+    async def counting_close(self: GuestClient) -> None:
+        questions, timeouts = counted.get(self, (0, 0))
+        if self not in counted:
+            _BRIDGE_COUNTS["clients"] += 1
+        counted[self] = (self.clock_questions, self.timeouts)
+        _BRIDGE_COUNTS["clock_questions"] += self.clock_questions - questions
+        _BRIDGE_COUNTS["timeouts"] += self.timeouts - timeouts
+        await close(self)
+
+    GuestClient.close = counting_close  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        GuestClient.close = close  # type: ignore[method-assign]
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    terminalreporter.write_line(
+        "bridge clients: {clients}, questions for the guest clock: "
+        "{clock_questions}, requests without a response: {timeouts}".format(
+            **_BRIDGE_COUNTS
+        )
     )
 
 

@@ -34,6 +34,7 @@ import asyncio
 import contextlib
 import hashlib
 import hmac
+import math
 import os
 import signal
 import socket
@@ -222,7 +223,8 @@ class FakeGuest:
         # uptime and the tick count of SYS_HEALTH advance at this rate, and
         # the deadline of a request is counted with it, as the daemon counts
         # it with GetTickCount. An emulated guest can run slower than the
-        # host.
+        # host. At 0 the clock does not advance: the tick count stays the
+        # same and no deadline of a request passes.
         self.clock_rate = 1.0
         # The tick count of SYS_HEALTH is the time since Windows started.
         # Windows of the model had run for `tick_base_ms`, an hour, when the
@@ -753,6 +755,8 @@ class FakeGuest:
 
     def guest_s(self, ms: float) -> float:
         """The seconds of the host that `ms` milliseconds of the guest take."""
+        if self.clock_rate == 0:
+            return math.inf
         return ms / 1000 / self.clock_rate
 
     def set_tick(self, tick: int) -> None:
