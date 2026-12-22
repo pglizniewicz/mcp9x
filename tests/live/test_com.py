@@ -1168,9 +1168,13 @@ def converts_other_types(link: Link) -> bool | None:
     assert link.hello is not None
     if not on_windows_9x(link):
         return True  # Wine
-    return {(0, 950): False, (10, 2222): True}.get(
-        (link.hello.os_minor, link.hello.os_build)
-    )
+    return {
+        (0, 950): False,
+        (0, 1111): True,
+        (10, 1998): True,
+        (10, 2222): True,
+        (90, 3000): True,
+    }.get((link.hello.os_minor, link.hello.os_build))
 
 
 @SERVERS
@@ -1536,9 +1540,13 @@ def makes_other_arrays(link: Link) -> bool | None:
     assert link.hello is not None
     if not on_windows_9x(link):
         return True  # Wine
-    return {(0, 950): False, (10, 2222): True}.get(
-        (link.hello.os_minor, link.hello.os_build)
-    )
+    return {
+        (0, 950): False,
+        (0, 1111): True,
+        (10, 1998): True,
+        (10, 2222): True,
+        (90, 3000): True,
+    }.get((link.hello.os_minor, link.hello.os_build))
 
 
 @SERVERS
@@ -3189,11 +3197,21 @@ def test_a_local_server_outlives_the_worker_that_was_its_client(
         assert worker_restarts(link)[1] == EXIT_FAULT
         # The server runs on, and the next worker gets its objects from
         # that process: a new object, not the one of the worker before.
+        # On Windows Me one of 25 creations got its object from a second
+        # server process, which OLE had started for it, while the first
+        # still ran (docs/TESTING.md, "Windows Me: two tests"). Whether
+        # the second process ends with the release below was not seen:
+        # that run ended at the comparison of the two ids.
         assert server_pids(link) == [pid]
         new = create(link, LOCAL)
-        assert get(link, new, "ProcessId") == commsg.i4(
-            pid - 0x100000000 if pid & 0x80000000 else pid
-        )
+        served = get(link, new, "ProcessId").value
+        assert isinstance(served, int)
+        served &= 0xFFFFFFFF
+        if served != pid:
+            assert link.hello is not None
+            assert link.hello.os_minor == 90, (served, pid)
+            assert sorted(server_pids(link)) == sorted([pid, served])
+            print(f"the object is in a second server process, {served}")
         assert call(link, new, "Counter") == commsg.i4(1)
         released(link, new)
         # The object of the worker that ended is still counted: the

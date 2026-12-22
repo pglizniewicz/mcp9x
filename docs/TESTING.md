@@ -3967,3 +3967,93 @@ closed the program before the call of `PROC_KILL` or `proc_kill`
 with Notepad, the Registry Editor and `HANG32`). These places end a
 process only when `PROC_LIST` still shows it, and the scenarios first
 wait up to 5 s for it to end.
+
+### The COM fixtures on five more systems
+
+The measurements of "Values and `COM_INVOKE`" and of "Arrays" were made
+on Windows 95 retail and Windows 98 SE. On 2026-12-22
+`tools/comprobe_run.py` ran the steps `setup`, `modalcli`, `values`,
+`cleanup` and `m9stock` on Windows 98, Windows Me, the English and the
+Polish Windows 95 OSR2 and the Polish Windows 98 SE, with the daemon and
+the fixtures of "Arrays". The records are
+`records/comprobe/<system>-step9` and the `.log` beside each.
+
+* **`MODALCLI`.** `MODALCLI.TXT` has 378 lines on each of the five.
+  With the times and the process and thread ids taken out, the five
+  files are equal to each other and to the file of Windows 98 SE of
+  "Arrays" (`win98se-arrays`). The five systems, the two Windows 95
+  OSR2 among them, therefore follow the column of Windows 98 SE in both
+  tables of "Arrays". Arrays of 0 x 268435455 and of 268435455 x 0 are
+  made, passed to the server and returned. `SafeArrayCreate` gives no
+  array of 0 x 268435456 and makes one of 268435456 x 0. Arrays of
+  `VT_I1`, `VT_UI2`, `VT_UI4`, `VT_INT` and `VT_UINT` are made, by the
+  local and by the in-process server. `COM_MAX_COUNT` (268435455) is
+  not changed.
+* **`values`.** The answers of the daemon are the same on the five
+  systems, apart from handles and process ids. `Exotic(1)`, `(2)` and
+  `(3)` were returned as `COERCED` with the texts `65535`,
+  `4000000000` and `-5`, with the local and with the in-process
+  server.
+* **The two tables of the tests.** `converts_other_types()` and
+  `makes_other_arrays()` of `tests/live/test_com.py` have the builds
+  4.00.950 (no), 4.00.1111 (yes), 4.10.1998 (yes), 4.10.2222 (yes) and
+  4.90.3000 (yes).
+* **The stock classes** (`m9stock`). On the two Windows 95 OSR2 none
+  of the four is registered. On Windows 98 and the Polish Windows 98
+  SE the type information of the four equals that of Windows 98 SE
+  (`win98se-stock`, "`COM_MEMBERS`"), apart from times and ids. On
+  Windows Me `Scripting.Dictionary` is the same.
+  `Scripting.FileSystemObject` has 34 functions there and 32 on
+  Windows 98 SE; the two additional functions are `GetStandardStream`
+  and `GetFileVersion`. The type information of `WScript.Shell` and of
+  `Shell.Application` differs too. The two descriptions of
+  `WScript.Shell` have 3 and 19 functions on Windows Me and 9 and 16 on
+  Windows 98 SE. The two descriptions of `Shell.Application` have 1 and
+  40 functions on Windows Me and 23 and 30 on Windows 98 SE.
+
+### Windows Me: two tests
+
+The first run of `tests/live` on the Windows Me VM (2026-12-22, the
+daemon of "Arrays") had 316 passed, 2 failed and 3 skipped. Both
+failures came from expectations of the tests, and these expectations
+were changed.
+
+**An object from a second server process.** The test
+`test_a_local_server_outlives_the_worker_that_was_its_client`, in its
+case `object held`, ends the worker with `DBG_CRASH` while the worker
+holds an object of the local server, and has the next worker create an
+object. In the first run of `tests/live` the server of the first worker
+still ran, and `PROC_LIST` had no other. The new object reported another
+process id (`ProcessId`): OLE had started a second `MODALSRV.EXE` for
+it. 24 more creations by a new worker after `DBG_CRASH` were checked for
+this, and each got its object from the server that ran:
+
+| Runs | Creations after the end of a worker |
+| :--- | :--- |
+| the full run | 2, one of them from a second process |
+| the two cases of that test and `test_a_server_that_is_ended_during_a_call`, three times | 6 |
+| `test_com.py`, twice | 4 |
+| a script of the bench (`COM_CREATE`, `DBG_CRASH`, `COM_CREATE`, with `PROC_LIST` after each): 4 runs, 6 runs without the wait of 4 s for the next worker, 3 runs after a server that `PROC_KILL` had ended in a call | 13 |
+
+On Windows Me the test accepts an object from a second process when
+`PROC_LIST` has both processes, and it prints the id of that process.
+It requires in every case that only the first server runs 3 s after
+the release of that object. Whether the second process ends with the
+release was not seen: the only run with a second process ended at the
+comparison of the ids. On the other systems the test requires that the
+object come from the process of the first server.
+
+**A DLL in an Explorer window.**
+`test_explorer_shows_the_entries_that_fs_list_reports` takes the files
+of five types (`.sys`, `.dll`, `.vxd`, `.386`, `.drv`) as hidden by
+the Explorer. The Explorer of Windows Me listed `TESTSRV.DLL`, a file
+that `tools/comprobe_run.py` copies to the folder of the test
+(`C:\MCP9X`). On Windows Me the test expects a `.dll` file in the
+list. What that Explorer does with a file of the other four types was
+not seen.
+
+With the two changes, a run of the two cases of the first test, of
+`test_get_active_attaches_to_a_running_server` and of
+`tests/live/test_scenarios.py` had 10 passed and 1 skipped on Windows
+Me. The skipped test is the one for the folder made through the menu
+(item 14 of section 10 of `PLAN.md`).
