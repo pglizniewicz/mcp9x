@@ -3770,6 +3770,8 @@ full test set (`PLAN.md`, section 8) and the Polish Windows 95 OSR2
 `tests/live` with one build of the daemon, and "What the tests saw"
 has the outcomes and values that the tests of those runs added to the
 summary of a run.
+"The generated `proto.py` and the formatter" records a change that was
+made after those runs.
 
 ### Two limits of the wait by the clock of the guest
 
@@ -4131,8 +4133,10 @@ put on them before their first run.
 with those two files. `make lint` and the two runs under Wine were
 repeated after each of the two changes of test files that "The guests"
 names, and the table has the last runs, with the test files of commit
-`97ba69a`. No file of the daemon or of the bridge changed after
-`c469008`.
+`97ba69a`. No file of the daemon or of the bridge changed between
+`c469008` and `97ba69a`. A later commit, `25ed82b`, added an empty line
+and a comment to one file of the bridge
+("The generated `proto.py` and the formatter").
 
 | Gate | Result |
 | :--- | :--- |
@@ -4376,6 +4380,41 @@ without a response was 1, as in the other runs: the bridge gave no
 request up other than that of the case `hang`. No test failed in the
 run.
 
+### The generated `proto.py` and the formatter
+
+`tools/genproto.py` writes `bridge/src/mcp9x_bridge/proto.py`, and
+`genproto.py --check` reports the file as stale when it differs from
+what the generator writes. `make` runs that check. The command
+`ruff format bridge/` rewrote the file: it added an empty line after
+the docstring and put the values of `DBG_NET_DOWN` and `DBG_NET_HOLD`
+in parentheses, on lines of their own. No value changed, but
+`genproto.py --check` failed on the rewritten file.
+
+With commit `25ed82b` (2026-12-22, after the runs of
+"The runs on the seven systems") the generator writes an empty line
+and the comment `# fmt: off` after the docstring of the file, and
+`ruff format` does not change the file that the generator wrote.
+`make lint` has a third `ruff` line,
+`ruff format --no-cache --check bridge/src/mcp9x_bridge/proto.py`.
+
+| Check | Result |
+| :--- | :--- |
+| `ruff format --check` on the `proto.py` of commit `bb84825` | exit status 1 |
+| `genproto.py --check` in a copy of the tree of `bb84825`, after `ruff format bridge/` there | exit status 1, `proto.py` reported as stale |
+| `ruff format --check bridge/` with the `proto.py` of commit `25ed82b` | exit status 0, 67 files |
+| `make lint` in a copy of the tree of `25ed82b` whose generator does not write the empty line and `# fmt: off` | exit status 2, at the third `ruff` line |
+| `make lint`, `ruff check bridge/` and `genproto.py --check` with the files of commit `25ed82b` | exit status 0 |
+| `ast.dump()` of the `proto.py` of `bb84825` and of that of `25ed82b` | equal |
+| the 199 names of the module and their values in the two files | equal |
+| `bridge/tests` with the `proto.py` of commit `25ed82b` | 972 passed |
+
+The commit changed no other file of the bridge and no file of the
+daemon, and `include/mcp9x_proto.h` did not change. `tests/live` was
+not run again under Wine or on a guest with the `proto.py` of
+`25ed82b`. The equal results of `ast.dump()` show that the two files
+have the same statements; the file of `25ed82b` differs by the empty
+line and the comment.
+
 ### The shutdown of Windows 98 SE after runs of `tests/live`
 
 Two shutdowns of the Windows 98 SE guest ended at the text screen
@@ -4494,6 +4533,10 @@ replacement of the daemon and no control build, and each lasted 12 to
   `test_a_server_that_the_first_call_leaves_loaded_is_unloaded_by_the_second_call`
   and the line of the two tests of types outside the table for a
   system without an entry in their tables.
+* A run of `tests/live` under Wine or on a guest with the `proto.py`
+  of commit `25ed82b`: the file differs from that of the runs by an
+  empty line and a comment
+  ("The generated `proto.py` and the formatter").
 * The installation and the removal of the daemon (`/install`,
   `/uninstall`) on the seven systems. The first box of Milestone A in
   `PLAN.md` covers them, and they are no part of this step.
