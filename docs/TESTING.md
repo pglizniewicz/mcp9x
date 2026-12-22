@@ -1769,7 +1769,9 @@ Not covered: an exception in the second call; the call that follows a
 object (the worker releases that object, and no fixture has a class
 without `IDispatch`); a server that OLE unloads in a call of
 `PeekMessageA`, `DispatchMessageA` or `CoUninitialize`; the systems
-other than the two above.
+other than the two above. (On 2026-12-22 the tests of the unload ran
+on the other five systems of the bench, except the one that needs
+`--long-tests`: "The runs on the seven systems".)
 
 #### The connection of a worker that an exception at the unload ended
 
@@ -2593,6 +2595,9 @@ after the creation.
   shows whether OLE asked the function.
 * A call that never returns in an in-process server.
 * The tests marked "Windows 9x" on the other five systems of the bench.
+  (They ran on the five systems on 2026-12-22, except those that end
+  the local server with `PROC_KILL`, which are skipped on Windows 98:
+  "The runs on the seven systems".)
 
 ### A COM request after the end of a session
 
@@ -2821,7 +2826,9 @@ after the runs.
 * The call of `unload_unused()` before a job has no test of its own.
 * The bridge when its connection ends without a login of another client,
   and the daemon learns of it only from the next login of the bridge.
-* The test of the hold on the other five systems of the bench.
+* The test of the hold on the other five systems of the bench. (It
+  ran on the five systems on 2026-12-22:
+  "The runs on the seven systems".)
 * The deadline inside a hold of `Win16Mutex` was measured and is no
   test; the test with `DBG_PULSE_HOLD` covers the status.
 
@@ -2986,7 +2993,9 @@ on both guests.
 * A list that does not fit a response (`E_TOO_LARGE`).
 * The stock classes on the five other systems of the bench, and a local
   server with a dual interface (`InternetExplorer.Application`): no
-  object of it was created.
+  object of it was created. (The step `m9stock` ran on the five
+  systems on 2026-12-22, and the two Windows 95 OSR2 have none of the
+  four classes: "The COM fixtures on five more systems".)
 * What a `COM_INVOKE` of `Release` or `QueryInterface` does to an object
   beyond the two calls above. From 2026-12-19 on the daemon refuses
   both.
@@ -3365,7 +3374,8 @@ known.
 
 * The other five systems of the bench. The arrays were measured on
   Windows 95 retail and Windows 98 SE, and `COM_MAX_COUNT` rests on
-  what these two take.
+  what these two take. (The arrays were measured on the five systems
+  on 2026-12-22: "The COM fixtures on five more systems".)
 * An array of an in-process server that is not what OLE makes: a
   pointer to the data that is not valid, or a descriptor whose counts
   the data does not have. The daemon compares the size of the elements
@@ -3738,9 +3748,20 @@ of faults. It decides nothing alone.
   it, and no test checks its outcome.
 * A run of these tests on a guest whose clock is slow: see "Not
   covered" of the section above.
-* The other five systems of the full test set.
+* The other five systems of the full test set. (On 2026-12-22 the
+  tests ran on the other five systems of the bench, except the scenario
+  with `proc_kill` on Windows 98 and the tests of the stock classes on
+  the two Windows 95 OSR2, which are skipped there:
+  "The runs on the seven systems".)
 
 ## The full test set (2026-12-22)
+
+This chapter is the record of the last step of Phase 3: what was
+changed and measured before `tests/live` ran on every system of the
+bench, and the runs themselves. The bench has the six systems of the
+full test set (`PLAN.md`, section 8) and the Polish Windows 95 OSR2
+("The VMs"). "The runs on the seven systems" has the results of
+`tests/live` with one build of the daemon.
 
 ### Two limits of the wait by the clock of the guest
 
@@ -3787,8 +3808,8 @@ client gave up because no response came (`conftest.py`).
 
 ### Two reviews of the COM part
 
-Before the runs for the record the COM part of the daemon and of the
-bridge was read twice, as it was at commit `49ac6c5`.
+Before the runs on the seven systems the COM part of the daemon and of
+the bridge was read twice, as it was at commit `49ac6c5`.
 
 **The texts against the code.** The first review compared the
 statements of `docs/PROTOCOL.md` (COM), of the comments of
@@ -4067,3 +4088,241 @@ With the two changes, a run of the two cases of the first test, of
 `tests/live/test_scenarios.py` had 10 passed and 1 skipped on Windows
 Me. The skipped test is the one for the folder made through the menu
 (item 14 of section 10 of `PLAN.md`).
+
+### The runs on the seven systems
+
+**The build.** `make` built the daemon once from the sources of commit
+`c469008`, and every run of this section used the two files of that
+build: the debug build `build/debug/MCP9X.EXE` (77312 bytes) and the
+release build `build/MCP9X.EXE`.
+
+| File | SHA-256 |
+| :--- | :--- |
+| `build/debug/MCP9X.EXE` | `9754c9f32b387822ecbb27e7c18777b6ff6fd680ced54a1498e984ca02c8c1b3` |
+| `build/MCP9X.EXE` | `ac56361443e557184c6af9d150013761f95bea874f274fc11ff18a621915926f` |
+
+A checksum identifies one built file: a later build of the same code
+can have another checksum. A build made after a change of one comment
+in `net.c` differed from the build before it in 2 bytes, at the file
+offsets 0x88 and 0x89. The PE header begins at 0x80, and the two bytes
+lie in its time stamp. `make` ran again as the first gate and linked
+nothing: the checksums of the two files were the same before the gates
+and after the runs under Wine.
+
+**The gates.** The gates ran with the sources of commit `c469008` and
+with those two files. `make lint` and the two runs under Wine were
+repeated after the change of two test files that "The guests" names,
+and the table has the repeated runs:
+
+| Gate | Result |
+| :--- | :--- |
+| `make`, `make check-proto`, `make cppcheck`, `make analyze`, `make lint`, `make fixsmoke` | exit status 0 |
+| `make hosttest` | 1437 checks, 0 failed |
+| `bridge/tests` | 972 passed |
+| `tests/live` under Wine, debug build | 290 passed, 31 skipped, 312 s, no heap message |
+| `tests/live` under Wine, release build | 263 passed, 58 skipped, 261 s, no heap message |
+
+**The guests.** `tools/deploy.py` put the debug build on each of the
+seven guests, and `tests/live` ran on each of them with the test files
+of commit `c469008`. No test failed in those runs, and each system had
+the counts of passed and skipped cases of the table below. Two test
+files were then changed: `conftest.py` and `test_com.py`, for the line
+that `test_a_local_server_outlives_the_worker_that_was_its_client`
+adds to the summary of a run ("Windows Me: two tests"). `tests/live`
+ran again on the seven systems with the changed files, and the table
+has these runs. Each guest was started for this second run, so no
+daemon was replaced in that session of Windows and no process had been
+ended by force in it. The file `C:\MCP9X\MCP9XD.EXE`, read back from
+each guest before that run, had the SHA-256 that "The build" gives for
+`build/debug/MCP9X.EXE`. The runs were made in two rounds. Four guests
+ran at the same time in the first round, and three guests ran in the
+second. Each guest had its own `pytest` process. `tests/live` has 321
+test cases.
+
+| System | Build | Passed | Skipped | Time | `restarts` after the run | Shutdown |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Windows 95 retail | 4.00.950 | 306 | 15 | 303 s | 9 | safe |
+| Windows 95 OSR2 | 4.00.1111 | 306 | 15 | 308 s | 9 | safe |
+| Windows 95 OSR2, Polish | 4.00.1111 | 306 | 15 | 294 s | 9 | safe |
+| Windows 98 | 4.10.1998 | 314 | 7 | 322 s | 7 | safe |
+| Windows 98 SE | 4.10.2222 | 319 | 2 | 311 s | 9 | safe |
+| Windows 98 SE, Polish | 4.10.2222 | 319 | 2 | 377 s | 9 | safe |
+| Windows Me | 4.90.3000 | 318 | 3 | 330 s | 9 | the machine powered off |
+
+No test failed on any of the seven systems. After each run `SYS_HEALTH`
+reported `flags` 0, `jobs_pending` 0, `jobs_abandoned` 0 and
+`ui_stall_ms` 0.
+
+**The skipped test cases.** Each has a reason that the run printed:
+
+| Skipped on | Cases | Tests | Reason |
+| :--- | :--- | :--- | :--- |
+| all seven systems | 1 | `test_a_server_that_the_first_call_leaves_loaded_is_unloaded_by_the_second_call` | the test takes 12 minutes on Windows 98 SE and runs only with `--long-tests` |
+| all seven systems | 1 | `test_memory_write_needs_the_class_on_the_daemon` | the test needs a daemon without the write class `procmem`, and the daemons of the bench have that class on |
+| the three Windows 95 systems | 13 | the four cases each of `test_the_members_of_a_stock_class_are_those_that_invoke_takes`, `test_addref_and_release_of_a_stock_class_are_not_called` and `test_com_members_names_the_types_of_a_stock_class`, and `test_a_dictionary_of_windows_through_the_tools` | none of the four stock classes is registered on these systems |
+| Windows 98 | 5 | `test_a_server_that_is_ended_during_a_call`, the two cases of `test_a_local_server_outlives_the_worker_that_was_its_client`, `test_the_members_of_an_object_whose_server_is_gone` and `test_a_local_server_that_does_not_return_is_ended_with_proc_kill` | the test ends the local server with `PROC_KILL` ("Windows 98 (4.10.1998): after a server process was ended by force") |
+| Windows Me | 1 | `test_explorer_makes_a_folder` | the id of File > New > Folder is not known on that system (`PLAN.md`, section 10, item 14) |
+
+**The restarts of the worker.** Nine test cases end the worker
+process, and the supervisor started the next worker after each:
+
+* the three cases of
+  `test_worker_restarts_and_the_bridge_client_reconnects` (`DBG_EXIT`,
+  `DBG_CRASH`, `DBG_HANG_NET`),
+* `test_a_handle_of_an_earlier_worker_is_no_handle`,
+* the two cases of
+  `test_an_exception_of_a_server_at_its_unload_ends_the_worker`,
+* `test_an_exception_at_the_unload_after_a_session_end_ends_the_worker`,
+* the two cases of
+  `test_a_local_server_outlives_the_worker_that_was_its_client`.
+
+The last two are among the cases skipped on Windows 98, where the
+daemon counted 7 restarts. The other seven cases passed on that
+system: on Windows 98, as on the other six systems, a new worker
+created objects after a worker that had initialized OLE was ended.
+
+**The line about the bridge clients.** Every run of the debug build, on
+the seven guests and under Wine, printed the same line:
+
+```
+bridge clients: 69, questions for the guest clock: 1, requests without a response: 1
+```
+
+The one request without a response is the request of the case `hang`
+of `test_worker_restarts_and_the_bridge_client_reconnects`: after
+`DBG_HANG_NET` the daemon sends no response, and the bridge client asks
+for the tick count once before it gives the request up. With the
+release build, where that test is skipped, the run under Wine printed
+0 for both counts. The count of the questions shows that no other
+request of these 69 bridge clients waited for the whole wait of the
+bridge. The line counts the clients of the bridge (`GuestClient`); the
+requests that a test sends over a connection of its own (`Link` in
+`conftest.py`) are not in it.
+
+**The server after the end of a worker.** On the six systems where
+`test_a_local_server_outlives_the_worker_that_was_its_client` runs,
+the summary of the run on each of them had two lines that begin with
+`seen:`. In both cases on each of the six, Windows Me among them, the
+next worker got its object from the server that ran. None of the runs
+of the table had a second server process. The first run on Windows Me,
+with the test files of `c469008`, passed, and its output does not say
+which process the object came from.
+
+**The shutdown.** After its run each guest was shut down with
+`vmctl.py VM shutdown`. Six guests reached the screen "It's now safe to
+turn off your computer" at the first call. Windows Me powered the
+machine off, and the emulator ended.
+
+### The shutdown of Windows 98 SE after runs of `tests/live`
+
+Two shutdowns of the Windows 98 SE guest ended at the text screen
+`FatalExit code = 0x0200` ("`COM_MEMBERS`" and "Arrays" have the
+records). Each followed a session with replacements of the daemon,
+control builds, measurements and runs of `tests/live`. The measurement
+of this section was made to find out whether runs of `tests/live`
+without a replacement of the daemon lead to that screen, and whether
+the 19 test cases named below make a difference.
+
+**The unit.** One unit is a start of the guest, `tests/live` three
+times in a row, `SYS_HEALTH` after each run, `vmctl.py VM shutdown`
+and the screen after it. The guest had on its disk the daemon of
+"The runs on the seven systems", and no unit replaced it. The test
+files were those of commit `c469008`. Six units ran one after another
+on 2026-12-22, in two arms that alternated:
+
+* The full arm ran all of `tests/live`.
+* The arm without faults left out the 19 test cases that
+  `tests/live/without-faults.args` names:
+  * 9 cases that end the worker process
+    ("The runs on the seven systems" lists them);
+  * 2 cases of `test_a_fault_in_a_member`, which raises an exception
+    in a member of a server;
+  * 2 cases,
+    `test_a_request_queued_during_a_hold_of_win16mutex_runs_after_the_release`
+    and `test_a_call_in_progress_during_a_stall_of_a_16_bit_task`, in
+    which `HANG16.EXE` holds `Win16Mutex` during a COM request;
+  * 3 cases that end a COM server process with `PROC_KILL`:
+    `test_a_server_that_is_ended_during_a_call`,
+    `test_the_members_of_an_object_whose_server_is_gone` and
+    `test_a_local_server_that_does_not_return_is_ended_with_proc_kill`;
+  * 3 cases that end a server or a second client with `PROC_KILL`
+    only after a failure:
+    `test_members_of_a_server_that_another_client_keeps_in_a_call`,
+    `test_get_active_attaches_to_a_running_server` and
+    `test_com_attach_returns_the_object_of_a_running_server`.
+
+  Every other test is in both arms. Among them are
+  `test_pulse_hold_gives_a_ui_stall` of `test_sys.py`, the tests of
+  `test_proc.py` that end a program of their own with `proc_kill`, and
+  `test_com_members_of_a_busy_server_returns_pending_and_the_list_later`
+  of `test_com_tools.py`, which ends a second client with `proc_kill`
+  only after a failure.
+
+**The check of the list.** `pytest --collect-only` counts 321 test
+cases without `tests/live/without-faults.args` and 302 with it. In the
+arm without faults `SYS_HEALTH` reported `restarts` 0 after every run,
+so no test of that arm ended the worker, and the line about the bridge
+clients had 0 questions for the guest clock and 0 requests without a
+response.
+
+| Unit | Arm | Each of the three runs | `restarts` after the runs | `tick` before the shutdown | Screen after the shutdown |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | full | 319 passed, 2 skipped | 9, 18, 27 | 889740 (14.8 minutes) | safe |
+| 2 | without faults | 300 passed, 2 skipped, 19 deselected | 0, 0, 0 | 696759 (11.6 minutes) | safe |
+| 3 | full | 319 passed, 2 skipped | 9, 18, 27 | 892302 (14.9 minutes) | safe |
+| 4 | without faults | 300 passed, 2 skipped, 19 deselected | 0, 0, 0 | 698667 (11.6 minutes) | safe |
+| 5 | full | 319 passed, 2 skipped | 9, 18, 27 | 889452 (14.8 minutes) | safe |
+| 6 | without faults | 300 passed, 2 skipped, 19 deselected | 0, 0, 0 | 698616 (11.6 minutes) | safe |
+
+No test failed in the 18 runs. Each shutdown reached the screen "It's
+now safe to turn off your computer" at the first call of
+`vmctl.py VM shutdown`.
+
+**Result.** The `FatalExit` was not reproduced. Every shutdown of both
+arms reached the "safe" screen, so the units do not show whether the
+19 cases make a difference. In each of the three units of the full
+arm, three runs of `tests/live` in a row from a start of the guest,
+with 27 restarts of the worker and no replacement of the daemon, did
+not lead to it. The two sessions that ended with it had 11 and 19
+replacements of the daemon, control builds among them, and lasted 55
+and 70 minutes. A session with only 20 replacements did not lead to it
+either ("Arrays"), and neither did a session of 72 minutes with two
+runs of `tests/live`, 18 restarts of the worker and no replacement of
+the daemon ("The COM tools on the guests"). The six units had no
+replacement of the daemon and no control build, and each lasted 12 to
+15 minutes. The cause is not known.
+
+**Not covered** by this chapter:
+
+* A guest whose tick count does not advance, and one whose clock runs
+  below a quarter of the host's rate: the two limits of the wait were
+  tested with the model only.
+* The first frame of a long response when the daemon has no memory
+  for it: no test makes that allocation fail.
+* On Windows 98 (4.10.1998) the five test cases that end the local
+  server with `PROC_KILL` did not run. No restart of Windows with
+  `sys_reset` after such an end, which the note of the bridge names,
+  was tried. No test reads the note of the bridge on that guest; its
+  texts are tested only with the model. The cause of the failed
+  creations is not known, and the measurement was not repeated with a
+  later OLE on that system.
+* On Windows Me it was not seen whether a second server process ends
+  with the release of its object, nor what the test does when such a
+  process keeps running. What the Explorer shows for a `.sys`, `.vxd`,
+  `.386` or `.drv` file was not seen, and
+  `test_explorer_makes_a_folder` is skipped.
+* The stock classes on the three Windows 95 systems, where none of
+  the four is registered.
+* `test_a_server_that_the_first_call_leaves_loaded_is_unloaded_by_the_second_call`,
+  which needs `--long-tests`, and
+  `test_memory_write_needs_the_class_on_the_daemon`, which needs a
+  daemon without the write class `procmem`: neither ran on any of the
+  seven systems on 2026-12-22.
+* The release build on a guest: every run on a guest used the debug
+  build, and the release build ran under Wine.
+* The installation and the removal of the daemon (`/install`,
+  `/uninstall`) on the seven systems. The first box of Milestone A in
+  `PLAN.md` covers them, and they are no part of this step.
+* A session on Windows 98 SE with replacements of the daemon, control
+  builds and the tests together, as the two sessions that ended with
+  the `FatalExit` had.

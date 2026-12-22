@@ -1,0 +1,14 @@
+--deselect=test_sys.py::test_worker_restarts_and_the_bridge_client_reconnects
+--deselect=test_com.py::test_a_handle_of_an_earlier_worker_is_no_handle
+--deselect=test_com.py::test_an_exception_of_a_server_at_its_unload_ends_the_worker
+--deselect=test_com.py::test_an_exception_at_the_unload_after_a_session_end_ends_the_worker
+--deselect=test_com.py::test_a_local_server_outlives_the_worker_that_was_its_client
+--deselect=test_com.py::test_a_fault_in_a_member
+--deselect=test_com.py::test_a_request_queued_during_a_hold_of_win16mutex_runs_after_the_release
+--deselect=test_com.py::test_a_call_in_progress_during_a_stall_of_a_16_bit_task
+--deselect=test_com.py::test_a_server_that_is_ended_during_a_call
+--deselect=test_com.py::test_the_members_of_an_object_whose_server_is_gone
+--deselect=test_com.py::test_members_of_a_server_that_another_client_keeps_in_a_call
+--deselect=test_com.py::test_get_active_attaches_to_a_running_server
+--deselect=test_com_tools.py::test_com_attach_returns_the_object_of_a_running_server
+--deselect=test_scenarios.py::test_a_local_server_that_does_not_return_is_ended_with_proc_kill

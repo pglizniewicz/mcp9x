@@ -4,8 +4,8 @@ An MCP bridge to Windows 9x: a daemon on the Windows machine
 (`MCP9X.EXE`, Ring 3, Winsock 1.1) and an MCP server on the host
 (`mcp9x-bridge`, Python) that turns tool calls into frames of a binary
 protocol over TCP. An agent reads and drives windows, menus and controls,
-the registry, files, processes and, without a driver, ports and volume
-sectors of the guest.
+the registry, files, processes, COM automation objects and, without a
+driver, ports and volume sectors of the guest.
 
 `PLAN.md` is the design and the roadmap; section 9 has the state of each
 phase. `docs/PROTOCOL.md` describes the wire protocol, `docs/TESTING.md`
@@ -14,14 +14,16 @@ measurements with a blocked `Win16Mutex`.
 
 ## Status
 
-The exit checks of phases 0 to 2 of `PLAN.md` are met: the Ring 3
+The exit checks of phases 0 to 3 of `PLAN.md` are met: the Ring 3
 daemon and the bridge with the tools for windows, menus, controls, screen
-capture and input, the registry, files, processes, ports and volume
-sectors pass them on Windows 95 retail (4.00.950) and Windows 98 SE in
-86Box and, for the commands that Wine supports, under Wine. The daemon
-has not run on physical hardware. COM automation (phase 3), the Ring 0
-driver `MCP9X.VXD` (phase 4) and the serial emergency channel (phase 5)
-are not built.
+capture and input, the registry, files, processes, ports, volume sectors
+and COM automation (`IDispatch`) pass them in 86Box and, for the
+commands that Wine supports, under Wine. The tests ran on Windows 95
+retail (4.00.950), Windows 95 OSR2, Windows 98, Windows 98 SE, the
+Polish Windows 98 SE and Windows Me (`docs/TESTING.md`,
+"The full test set"). The daemon has not run on physical hardware. The
+Ring 0 driver `MCP9X.VXD` (phase 4) and the serial emergency channel
+(phase 5) are not built.
 
 The daemon and the bridge are at version 0.1 (`DAEMON_VERSION` in
 `proto/mcp9x.def`, `version` in `bridge/pyproject.toml`); version 1.0 is
@@ -54,7 +56,7 @@ cable to the bridge host (`PLAN.md` sections 2 and 6):
 | :--- | :--- |
 | `proto/mcp9x.def` | the constants of the protocol; `tools/genproto.py` writes `include/mcp9x_proto.h` and `bridge/src/mcp9x_bridge/proto.py` from it |
 | `src/daemon/` | `MCP9X.EXE` |
-| `src/fixtures/` | test programs for the guest (`HANG16`, `HANG32`, `NETPROBE`, `MODALSRV`, `MODALCLI`) |
+| `src/fixtures/` | test programs for the guest (`HANG16`, `HANG32`, `NETPROBE`, `MODALSRV`, `TESTSRV`, `MODALCLI`, `COMPROBE`) |
 | `bridge/` | the MCP server and its unit tests (a fake daemon stands in for the guest) |
 | `tests/host/` | host tests of the plain C modules |
 | `tests/live/` | tests against a running daemon: under Wine, or on a test VM |
@@ -93,7 +95,7 @@ at the top of `src/daemon/config.c`. `MCP9X.EXE /install` adds it to
 `RunServices` and starts it, `/uninstall` reverses that, `/stop` ends a
 running daemon.
 
-`docs/TESTING.md` describes the two test VMs under 86Box, how a build
+`docs/TESTING.md` describes the test VMs under 86Box, how a build
 reaches them (`tools/deploy.py`) and how the live tests run against them.
 The VMs are driven with the scripts of
 [86box-vm-tools](https://github.com/pglizniewicz/86box-vm-tools), in
