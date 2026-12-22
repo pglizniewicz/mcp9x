@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from conftest import seen_in_this_run
 from mcp9x_bridge import proto
 from mcp9x_bridge.errors import BridgeError
 from test_com import FORCED_END_ON_4_10_1998
@@ -552,8 +553,9 @@ def test_a_com_call_that_waits_for_a_dialog_returns_after_a_click_on_its_button(
         answer = await guest.call(
             "com_call", handle=handle, member="ShowModal", args=["close me"]
         )
-        print(f"pending after {time.monotonic() - began:.1f} s")
+        took = time.monotonic() - began
         assert answer["pending"] is True, answer
+        seen_in_this_run(f"com_call returned pending after {took:.1f} s of the host")
         assert "ui_click" in answer["hint"]
         call = answer["call"]
 

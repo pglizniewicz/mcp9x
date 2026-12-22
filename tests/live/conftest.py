@@ -26,8 +26,9 @@ an end of stream alike as "closed", and closes its own socket as soon as it
 sees either: a connection that the client keeps open after the daemon has
 ended it stays in the TCP stack of Windows 9x.
 
-Test modules do not import this file: they get Link objects from the
-fixtures `link`, `session`, `debug_session` and `open_link`.
+Test modules get Link objects from the fixtures `link`, `session`,
+`debug_session` and `open_link`. They import from this file only what is
+no fixture, such as `seen_in_this_run()`.
 
 The tests of the tool commands (test_fs.py, test_reg.py, test_proc.py,
 test_ui.py, test_hw.py) use the fixture `guest_run`. It runs a coroutine with a
@@ -63,6 +64,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import socket
 import struct
 import time
@@ -151,14 +153,22 @@ def _bridge_counts() -> Iterator[None]:
         GuestClient.close = close  # type: ignore[method-assign]
 
 
-# What tests of this run saw where a test accepts more than one outcome.
-_SEEN: list[str] = []
+# What tests of this run saw: which of the outcomes that a test accepts
+# occurred, and values that a test measured. A key is a line of the
+# summary, and its value is the number of times a test added the line.
+_SEEN: dict[str, int] = {}
 
 
 def seen_in_this_run(text: str) -> None:
-    """Adds a line to the summary of the run. pytest -q does not show
-    what a passed test printed; the summary is printed with -q too."""
-    _SEEN.append(text)
+    """Adds a line to the summary of the run, after the name of the test
+    that runs. pytest -q does not show what a passed test printed; the
+    summary is printed with -q too. For that reason `make lint` reports
+    a print() in this directory."""
+    # pytest sets the variable to "FILE::TEST[PARAMETERS] (PHASE)".
+    now = os.environ.get("PYTEST_CURRENT_TEST", "")
+    name = now.rsplit(" (", 1)[0].split("::", 1)[-1]
+    line = f"{name}: {text}" if name else text
+    _SEEN[line] = _SEEN.get(line, 0) + 1
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
@@ -168,8 +178,9 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
             **_BRIDGE_COUNTS
         )
     )
-    for text in _SEEN:
-        terminalreporter.write_line(f"seen: {text}")
+    for line, times in _SEEN.items():
+        again = "" if times == 1 else f" ({times} times)"
+        terminalreporter.write_line(f"seen: {line}{again}")
 
 
 class LinkClosed(ConnectionError):

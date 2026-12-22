@@ -731,7 +731,10 @@ def test_a_server_that_the_first_call_leaves_loaded_is_unloaded_by_the_second_ca
             time.sleep(20.0)
     finally:
         set_inproc_value(com, "ThreadingModel", None)
-    print(f"renames of TESTSRV.DLL (ms of the guest after the release, status): {seen}")
+    seen_in_this_run(
+        "attempts to rename TESTSRV.DLL (ms of the guest after the release, "
+        f"status): {seen}"
+    )
     if len(seen) > 1:
         # The first call left the DLL loaded: only the second one, which
         # is due UNLOAD_AGAIN_MS after it, unloaded the DLL.
@@ -1205,7 +1208,12 @@ def test_a_value_of_a_type_outside_the_table(com: Link, server: str) -> None:
     # The three types give the same kind of result on one system.
     assert len(set(converted)) == 1, converted
     measured = converts_other_types(com)
-    if measured is not None:
+    if measured is None:
+        seen_in_this_run(
+            "no measurement for this system; the three types were converted: "
+            f"{converted[0]}"
+        )
+    else:
         assert converted[0] == measured
     assert call(com, handle, "Counter") == commsg.i4(1)
     released(com, handle)
@@ -1571,7 +1579,11 @@ def test_an_array_of_a_type_outside_the_table(com: Link, server: str) -> None:
         made.append(True)
     assert len(set(made)) == 1, made
     measured = makes_other_arrays(com)
-    if measured is not None:
+    if measured is None:
+        seen_in_this_run(
+            f"no measurement for this system; the arrays were made: {made[0]}"
+        )
+    else:
         assert made[0] == measured
     assert call(com, handle, "Counter") == commsg.i4(1)
     released(com, handle)
@@ -2153,10 +2165,15 @@ def test_a_call_that_ends_at_its_deadline_gives_its_object_once(
             released(com, child)
     released(com, parent)
     assert frames_within(com, 0.3) == []
-    # Shown with `pytest -rP`: how many requests ended each way.
-    for offset in sorted(tally):
-        done, timed_out = tally[offset]
-        print(f"call of {EDGE_MS + offset} ms: OK {done}, E_TIMEOUT {timed_out}")
+    # The summary of the run gets the number of requests that ended each
+    # way.
+    seen_in_this_run(
+        "answers OK and E_TIMEOUT for each length of the call: "
+        + ", ".join(
+            f"{EDGE_MS + offset} ms {done} and {timed_out}"
+            for offset, (done, timed_out) in sorted(tally.items())
+        )
+    )
 
 
 def test_a_call_that_returned_before_the_deadline_check_leaves_no_late_result(
@@ -2817,8 +2834,10 @@ def test_a_request_queued_during_a_hold_of_win16mutex_runs_after_the_release(
             released(second, U32.unpack(answer.payload)[0])
             if took >= delay_ms + hold_ms + linger_ms - 100:
                 # The release came after the hold and before the answer.
-                # Shown with `pytest -rP`.
-                print(f"answered {took} ms after HANG16.EXE started; before: {seen}")
+                seen_in_this_run(
+                    f"answered {took} ms after HANG16.EXE started; results of "
+                    f"the earlier rounds: {seen}"
+                )
                 return
             seen.append(f"answered {took} ms after HANG16.EXE started")
         assert second.wait_until_idle(30.0), "the stall of HANG16.EXE did not end"
@@ -2923,21 +2942,24 @@ def test_a_creation_that_outlasts_its_deadline(com: Link) -> None:
             break
         # The com thread had not taken the request within 50 ms. Such a
         # request is never run, and the client sends it again.
-        print("not started within the deadline: sent again")
         assert answer.payload == b""
         assert not server_pids(com)
-    # Which of the two it was is shown with `pytest -rP`.
+        seen_in_this_run(
+            "answered with E_BUSY: the request was not started within its deadline"
+        )
     if answer.status == proto.E_TIMEOUT:
-        print("answered at the deadline: the handle is in the late result")
         assert answer.payload == b""
         result = collect(com, target, proto.COM_CREATE)
         assert result.status == proto.OK, result
         payload = result.payload
+        how = "answered with E_TIMEOUT; the handle was in the late result"
     else:
-        print("the server started within the deadline: no late result")
         assert answer.status == proto.OK, answer.describe()
         payload = answer.payload
+        how = "answered with the handle, not with E_TIMEOUT"
     (handle,) = U32.unpack(payload)
+    # The summary of the run shows which of the two happened.
+    seen_in_this_run(how)
     assert call(com, handle, "Counter") == commsg.i4(1)
     released(com, handle)
     assert wait_for_no_server(com), "the server has an object left"
@@ -2962,6 +2984,20 @@ def test_a_rejected_call_is_made_again_until_the_server_takes_it(com: Link) -> N
     released(com, handle)
 
 
+def rejection_line(late: bool, took: int) -> str:
+    """The line of the run summary for a request with a deadline of 1.5 s
+    that was rejected until that deadline."""
+    if late:
+        return (
+            f"answered with E_TIMEOUT within {took} ms of the guest (deadline "
+            "1500 ms); the rejection was the late result"
+        )
+    return (
+        "the rejection was the answer to the request, within "
+        f"{took} ms of the guest (deadline 1500 ms)"
+    )
+
+
 def test_a_call_that_is_rejected_until_its_deadline_ends_as_rejected(
     com: Link,
 ) -> None:
@@ -2976,20 +3012,21 @@ def test_a_call_that_is_rejected_until_its_deadline_ends_as_rejected(
     # The last call that the daemon asks for comes at most 0.1 s before
     # the deadline, and its rejection up to 0.14 s later (M4): the
     # response of the worker comes shortly before the deadline or after
-    # it, and after it it is the late result.
-    if answer.status == proto.E_TIMEOUT:
+    # it. It is the late result when the net thread has answered the
+    # request with E_TIMEOUT before it, at a deadline check.
+    late = answer.status == proto.E_TIMEOUT
+    if late:
         assert answer.payload == b""
         result = collect(com, target)
         status, payload = result.status, result.payload
-        print("the rejection came after the deadline: late result")
     else:
         status, payload = answer.status, answer.payload
-        print("the rejection came before the deadline")
     assert 1200 <= took < 2500, f"answered after {took} ms"
     assert status == proto.E_HRESULT
     failure = commsg.parse_failure(payload)
     # The first call of the request asks the object for the id of the name.
     assert (failure.hresult, failure.step) == (RPC_E_CALL_REJECTED, proto.COM_STEP_NAME)
+    seen_in_this_run(rejection_line(late, took))
     # No call of the request reached the object. This call is repeated
     # until the server takes calls again.
     assert call(com, handle, "Counter") == commsg.i4(2)
@@ -3087,8 +3124,7 @@ def test_a_release_reaches_a_server_that_rejects_calls(com: Link) -> None:
     assert (guest_tick(com) - before) & 0xFFFFFFFF < 1500
     assert wait_for_no_server(com), "the server has an object left"
     took = (guest_tick(com) - before) & 0xFFFFFFFF
-    # Shown with `pytest -rP`.
-    print(f"no server process {took} ms after Reject(8000)")
+    seen_in_this_run(f"no server process was left {took} ms after Reject(8000)")
     assert took < 5000
     assert late_result(com) == NO_RESULT
 
@@ -3209,19 +3245,18 @@ def test_a_local_server_outlives_the_worker_that_was_its_client(
         served = get(link, new, "ProcessId").value
         assert isinstance(served, int)
         served &= 0xFFFFFFFF
-        case = "inside a call" if inside_a_call else "object held"
         if served != pid:
             seen_in_this_run(
-                f"after the end of a worker ({case}) the next worker got its "
-                f"object from a second server process, {served}; the first is {pid}"
+                "the next worker got its object from a second server process, "
+                f"with the id {served}; the id of the first is {pid}"
             )
             assert link.hello is not None
             assert link.hello.os_minor == 90, (served, pid)
             assert sorted(server_pids(link)) == sorted([pid, served])
         else:
             seen_in_this_run(
-                f"after the end of a worker ({case}) the next worker got its "
-                f"object from the server that ran, {pid}"
+                "the next worker got its object from the server process that "
+                f"was already running, with the id {pid}"
             )
         assert call(link, new, "Counter") == commsg.i4(1)
         released(link, new)
@@ -3461,7 +3496,7 @@ def test_the_members_of_an_object_whose_server_is_gone(com: Link) -> None:
     assert hresult in (RPC_S_SERVER_UNAVAILABLE, RPC_S_CALL_FAILED_DNE)
     called = invoke_failure(invoke(com, handle, "Counter"))
     assert (called.hresult, called.step) == (hresult, proto.COM_STEP_NAME)
-    print(f"{hresult:#010x}")
+    seen_in_this_run(f"COM_MEMBERS and COM_INVOKE failed with {hresult:#010x}")
     released(com, handle)
     assert not server_pids(com)
 
@@ -3491,16 +3526,15 @@ def test_members_that_are_rejected_until_the_deadline(com: Link) -> None:
     took = (guest_tick(com) - before) & 0xFFFFFFFF
     # As for a call of a member
     # (test_a_call_that_is_rejected_until_its_deadline_ends_as_rejected):
-    # the rejection comes shortly before the deadline, or after it as
-    # the late result.
-    if answer.status == proto.E_TIMEOUT:
+    # the rejection is the answer to the request, or the late result
+    # after an answer E_TIMEOUT.
+    late = answer.status == proto.E_TIMEOUT
+    if late:
         assert answer.payload == b""
         result = collect(com, target, proto.COM_MEMBERS)
         status, payload = result.status, result.payload
-        print("the rejection came after the deadline: late result")
     else:
         status, payload = answer.status, answer.payload
-        print("the rejection came before the deadline")
         assert late_result(com) == NO_RESULT
     assert 1200 <= took < 2500, f"answered after {took} ms"
     assert status == proto.E_HRESULT
@@ -3509,6 +3543,7 @@ def test_members_that_are_rejected_until_the_deadline(com: Link) -> None:
         RPC_E_CALL_REJECTED,
         proto.COM_STEP_TYPEINFO,
     )
+    seen_in_this_run(rejection_line(late, took))
     # The next request is repeated until the server takes calls again.
     assert members(com, handle).members == TEST_MEMBERS
     released(com, handle)
@@ -3564,12 +3599,17 @@ def test_members_of_a_server_that_another_client_keeps_in_a_call(
                 # The com thread had not taken the request within its
                 # deadline, while the probe started. Such a request is
                 # never run, and the client sends it again.
-                print("not started within the deadline: sent again")
                 assert answer.payload == b""
+                seen_in_this_run(
+                    "answered with E_BUSY: the request was not started within "
+                    "its deadline"
+                )
             else:
                 break
             time.sleep(0.1)
-        print(f"{at_once} requests were answered before the call of the probe")
+        seen_in_this_run(
+            f"requests answered with the list before the call of the probe: {at_once}"
+        )
         assert answer.status == proto.E_TIMEOUT, answer.describe()
         assert answer.payload == b""
         assert health_counts(com) == (proto.HEALTH_COM_BUSY, 1)
@@ -3618,7 +3658,7 @@ def test_the_members_of_a_stock_class_are_those_that_invoke_takes(
     assert answer.status == proto.OK, answer.describe()
     (handle,) = U32.unpack(answer.payload)
     found = members(com, handle)
-    print(f"{found.type_name}: {len(found.members)} members")
+    seen_in_this_run(f"{found.type_name}: {len(found.members)} members")
     assert found.type_kind == TKIND_DISPATCH
     assert not found.truncated
     assert found.members
@@ -3654,11 +3694,11 @@ def test_addref_and_release_of_a_stock_class_are_not_called(
         if answer.status == proto.E_HRESULT:
             # The object has no id for the name.
             hresult, step = failure(answer)
-            print(f"{progid} {member}: 0x{hresult:08X} at the step {step}")
             assert step == proto.COM_STEP_NAME, answer.describe()
+            seen_in_this_run(f"{member}: the object gave no id, 0x{hresult:08X}")
         else:
-            print(f"{progid} {member}: {answer.describe()}")
             assert answer.status == proto.E_BAD_ARGS, answer.describe()
+            seen_in_this_run(f"{member}: the daemon refused the id with E_BAD_ARGS")
     for dispid in BASE_IDS:
         assert invoke(com, handle, dispid).status == proto.E_BAD_ARGS, hex(dispid)
     # The object is as before.

@@ -23,6 +23,7 @@ import time
 from typing import TYPE_CHECKING
 
 import pytest
+from conftest import seen_in_this_run
 from mcp9x_bridge import proto
 from mcp9x_bridge.frame import Frame, request
 
@@ -180,10 +181,15 @@ def test_a_request_that_ends_at_its_deadline_gets_one_answer(
     # No answer that belongs to no request of the test.
     assert frames_within(session, 0.3) == []
     assert session.call(proto.SYS_PING, b"end").payload == b"end"
-    # Shown with `pytest -rP`: how many requests ended each way.
-    for offset in sorted(tally):
-        done, timed_out = tally[offset]
-        print(f"delay {BOUNDARY_MS + offset} ms: OK {done}, E_TIMEOUT {timed_out}")
+    # The summary of the run gets the number of requests that ended each
+    # way.
+    seen_in_this_run(
+        "answers OK and E_TIMEOUT for each delay: "
+        + ", ".join(
+            f"{BOUNDARY_MS + offset} ms {done} and {timed_out}"
+            for offset, (done, timed_out) in sorted(tally.items())
+        )
+    )
 
 
 # -- a worker that returns while the net thread is held -------------------

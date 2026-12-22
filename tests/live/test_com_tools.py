@@ -21,6 +21,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from conftest import seen_in_this_run
 from mcp.types import TextContent
 from mcp9x_bridge import proto
 from test_com import BASE_IDS, STOCK_CLASSES, TEST_MEMBERS
@@ -622,8 +623,10 @@ def test_com_members_names_the_types_of_a_stock_class(
         assert found["count"] == len(found["members"]) > 0
         types = sorted({(member["vt"], member["type"]) for member in found["members"]})
         most = max(member["nparams"] for member in found["members"])
-        print(f"{progid}: {found['type_name']}, {found['count']} members")
-        print(f"  types {types}, at most {most} parameters")
+        seen_in_this_run(
+            f"{found['type_name']}, {found['count']} members, types of the "
+            f"members {types}, at most {most} parameters in one member"
+        )
         for member in found["members"]:
             assert member["name"], member
             # The bridge has a name for the type, and every kind is one
@@ -656,7 +659,7 @@ def test_a_dictionary_of_windows_through_the_tools(
             for member in found["members"]
             if member["name"] == "Item"
         }
-        print(f"Item: {sorted(item)}")
+        seen_in_this_run(f"kinds of the member Item: {sorted(item)}")
         assert ("get",) in item, found
         assert item["get",]["nparams"] == 1
         added = await guest.call(
@@ -699,13 +702,13 @@ def test_a_call_that_outlasts_its_deadline_returns_pending_and_its_result_later(
         )
         took = time.monotonic() - began
         health = await guest.client.health()
+        assert answer["pending"] is True, answer
         # The daemon counts the deadline with the tick count of the
         # guest, and the bridge waits by the clock of the host.
-        print(
-            f"pending after {took:.2f} s of the host, "
+        seen_in_this_run(
+            f"com_call returned pending after {took:.2f} s of the host, "
             f"{(int(str(health['tick'])) - int(str(tick))) & 0xFFFFFFFF} ms of the guest"
         )
-        assert answer["pending"] is True, answer
         assert set(answer) == {
             "handle",
             "flags",

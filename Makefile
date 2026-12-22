@@ -24,7 +24,9 @@
 #                    against it
 #   make fixsmoke    register the COM fixtures under Wine and run MODALCLI
 #                    against them
-#   make lint        ruff on the Python tools, shellcheck on the shell tools
+#   make lint        ruff on the Python tools and tests, and a check
+#                    that tests/live has no print(); shellcheck on the
+#                    shell tools
 #   make cppcheck    cppcheck on the sources of the daemon and of the
 #                    Win32 fixtures
 #   make analyze     gcc -fanalyzer on the plain C modules of the daemon
@@ -284,8 +286,13 @@ $(KIT): $(FIXTURES) $(GUESTBAT) $(EXE) $(EXE_DBG) build/apichk.exe build/ALLOWED
 	for f in $(GUESTBAT); do sed 's/$$/\r/' "$$f" > "obj/guestkit/$${f##*/}"; done
 	xorriso -as mkisofs -quiet -V MCP9XKIT -iso-level 1 -o $@ obj/guestkit
 
+# The second ruff line reports a print() in a live test (T201): pytest -q
+# does not show what a passed test printed. A test passes what it saw to
+# seen_in_this_run() of tests/live/conftest.py, which adds a line to the
+# summary of the run.
 lint:
 	ruff check --no-cache tools/ tests/
+	ruff check --no-cache --select T201 tests/live/
 	shellcheck tools/*.sh
 
 # Static analysis with the Win32 library description of cppcheck. A
