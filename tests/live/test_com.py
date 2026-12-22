@@ -1881,6 +1881,28 @@ def need_windows_9x(link: Link, what: str) -> None:
         pytest.skip(f"{what} (the daemon does not run on Windows 9x)")
 
 
+# The skip message of the tests in tests/live/test_scenarios.py and in
+# this file that are skipped on Windows 98 (4.10.1998).
+FORCED_END_ON_4_10_1998 = (
+    "the test ends a COM server process with PROC_KILL: on Windows 98 "
+    "(4.10.1998) creations failed after that when a process got the id of "
+    "the ended one (docs/TESTING.md)"
+)
+
+
+def need_a_system_for_a_forced_end(link: Link) -> None:
+    """Skips a test that ends the process of the local server with
+    PROC_KILL on Windows 98 (4.10.1998).
+
+    On that system the creations of the tests after it fail, or do not
+    return, when a process gets the id of the ended one (docs/TESTING.md,
+    "Windows 98 (4.10.1998): after a server process was ended by force").
+    """
+    assert link.hello is not None
+    if on_windows_9x(link) and (link.hello.os_minor, link.hello.os_build) == (10, 1998):
+        pytest.skip(FORCED_END_ON_4_10_1998)
+
+
 def invoke_request(
     handle: int, member: str | int, *args: Value, flags: int = proto.COM_METHOD
 ) -> bytes:
@@ -3103,6 +3125,7 @@ def test_a_server_that_is_ended_during_a_call(com: Link) -> None:
     # has ended cannot be created for a time (see
     # test_get_active_attaches_to_a_running_server).
     need_windows_9x(com, "the HRESULTs are those of the OLE of Windows 9x")
+    need_a_system_for_a_forced_end(com)
     handle = create(com, LOCAL)
     (pid,) = server_pids(com)
     target = start(com, handle, "Sleep", commsg.i4(20000), timeout_ms=1000)
@@ -3150,6 +3173,7 @@ def test_a_local_server_outlives_the_worker_that_was_its_client(
     # Under Wine the class of a server that PROC_KILL has ended cannot be
     # created for a time (see test_get_active_attaches_to_a_running_server).
     need_windows_9x(com, "the test ends the server with PROC_KILL")
+    need_a_system_for_a_forced_end(com)
     handle = create(com, LOCAL)
     assert call(com, handle, "Counter") == commsg.i4(1)
     (pid,) = server_pids(com)
@@ -3390,6 +3414,7 @@ def test_an_object_that_reports_no_type_information(com: Link, server: str) -> N
 def test_the_members_of_an_object_whose_server_is_gone(com: Link) -> None:
     # Windows 9x only, as test_a_server_that_is_ended_during_a_call.
     need_windows_9x(com, "the HRESULTs are those of the OLE of Windows 9x")
+    need_a_system_for_a_forced_end(com)
     handle = create(com, LOCAL)
     (pid,) = server_pids(com)
     killed = com.call(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99), ANSWER_MS)
@@ -3692,5 +3717,9 @@ def test_get_active_attaches_to_a_running_server(
         released(com, again)
         assert wait_for_no_server(com), "MODALSRV.EXE /active still runs after Quit"
     finally:
-        com.call(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99), ANSWER_MS)
-        wait_for_no_server(com)
+        # This ends only a server that still runs after a failure:
+        # Windows can have given the id of an ended process to another
+        # process.
+        if pid in server_pids(com):
+            com.call(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99), ANSWER_MS)
+            wait_for_no_server(com)

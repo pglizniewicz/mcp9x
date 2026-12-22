@@ -2286,3 +2286,108 @@ async def test_the_audit_log_has_the_com_tools_that_change_the_guest(
     pending = by_tool["com_call", "E_TIMEOUT"]
     assert pending["detail"] == f"pending, call {call}"
     assert pending["arguments"]["member"] == "Wait"
+
+
+# ---- Windows 98 (4.10.1998): a server process that was ended by force ---------
+
+OLE_NOTE = "This guest is Windows 98 (4.10.1998)."
+OLE_ADVICE = (
+    "restart Windows with sys_reset before the next com_create or com_attach "
+    "of a local server."
+)
+SYSTEMS = pytest.mark.parametrize(
+    ("os_version", "noted"),
+    [((4, 10, 1998), True), ((4, 10, 2222), False), ((4, 90, 3000), False)],
+    ids=["98", "98 SE", "Me"],
+)
+
+
+@SYSTEMS
+async def test_windows_98_of_1998_has_a_note_where_a_text_names_proc_kill(
+    os_version: tuple[int, int, int], noted: bool
+) -> None:
+    """docs/TESTING.md, "Windows 98 (4.10.1998): after a server process was
+    ended by force"."""
+
+    def check(text: str, where: str) -> None:
+        assert (OLE_NOTE in text) == noted, where
+        assert text.endswith(OLE_ADVICE) == noted, where
+
+    async with (
+        FakeGuest(os_version=os_version) as guest,
+        tools_for(guest, request_timeout_ms=SHORT) as tools,
+    ):
+        # A creation that OLE fails with RPC_S_SERVER_UNAVAILABLE.
+        local = guest.com.find_class(fakecom.LOCAL)
+        local.unavailable = True
+        text = await tools.error("com_create", class_name=fakecom.LOCAL)
+        assert (
+            "HRESULT 0x800706BA (RPC_S_SERVER_UNAVAILABLE) at the step COM_STEP_CREATE"
+            in text
+        )
+        check(text, "com_create")
+        local.unavailable = False
+        # A creation that fails for another reason has no such note.
+        text = await tools.error(
+            "com_create", class_name=fakecom.INPROC, context="local"
+        )
+        assert "REGDB_E_CLASSNOTREG" in text
+        assert OLE_NOTE not in text
+
+        # A call that does not return, and the requests behind it.
+        handle, _obj = await create(tools, guest)
+        result = await tools.call("com_call", handle=handle, member="Wait")
+        assert "proc_kill" in result["hint"]
+        check(result["hint"], "pending")
+        text = await tools.error("com_get", handle=handle, member="Name")
+        assert "The daemon answered E_BUSY." in text
+        check(text, "E_BUSY")
+        text = await tools.error("com_result", call=result["call"])
+        assert "The daemon answered E_BUSY." in text
+        check(text, "com_result")
+
+
+@SYSTEMS
+async def test_windows_98_of_1998_has_a_note_after_a_session_that_ended(
+    os_version: tuple[int, int, int], noted: bool
+) -> None:
+    async with (
+        FakeGuest(os_version=os_version) as guest,
+        tools_for(guest, request_timeout_ms=2000) as tools,
+    ):
+        handle, _obj = await create(tools, guest)
+        waiting = asyncio.create_task(
+            tools.result("com_call", handle=handle, member="Wait")
+        )
+        await wait_until(lambda: len(guest.com.invoked) == 1)
+        guest.drop_session()
+        result = await waiting
+        assert result.is_error
+        text = result.content[0].text  # type: ignore[union-attr]
+        # The text names proc_kill for a server process without a client.
+        assert "proc_kill ends it." in text
+        assert (OLE_NOTE in text) == noted
+        assert text.endswith(OLE_ADVICE) == noted
+        # So does the refusal of a handle of that session.
+        text = await tools.error("com_get", handle=handle, member="Name")
+        assert "was returned in a session with the daemon that has ended" in text
+        assert "proc_kill ends it." in text
+        assert (OLE_NOTE in text) == noted
+        assert text.endswith(OLE_ADVICE) == noted
+        assert text.endswith(NOTHING_SENT) != noted
+
+
+@SYSTEMS
+async def test_windows_98_of_1998_has_a_note_when_com_result_gets_no_response(
+    os_version: tuple[int, int, int], noted: bool
+) -> None:
+    async with (
+        FakeGuest(os_version=os_version) as guest,
+        tools_for(guest, request_timeout_ms=SHORT) as tools,
+    ):
+        await create(tools, guest)
+        guest.silent = True
+        text = await tools.error("com_result")
+        assert "proc_kill ends it." in text
+        assert (OLE_NOTE in text) == noted
+        assert text.endswith(OLE_ADVICE) == noted

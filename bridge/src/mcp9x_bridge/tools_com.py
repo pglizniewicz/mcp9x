@@ -50,6 +50,7 @@ from .runtime import (
     explain,
     in_range,
 )
+from .sysmsg import PLATFORM_WIN9X, SessionInfo
 from .text import STR_MAX
 
 # Characters of a ProgID or of a CLSID in braces.
@@ -101,6 +102,7 @@ _STEPS = {
 DISP_E_MEMBERNOTFOUND = 0x80020003
 DISP_E_BADVARTYPE = 0x80020008
 DISP_E_EXCEPTION = 0x80020009
+RPC_S_SERVER_UNAVAILABLE = 0x800706BA
 
 # Names of HRESULT values (winerror.h). The last three are Win32 error codes
 # in the form of an HRESULT (0x8007 and the code).
@@ -250,6 +252,30 @@ _SESSION_ENDED = (
     "again with com_create or com_attach. A server process that still runs "
     "without a client is in proc_list, and proc_kill ends it."
 )
+# What the bridge adds on Windows 98 (4.10.1998) to a text that names proc_kill
+# for a server process, and to a creation that fails with
+# RPC_S_SERVER_UNAVAILABLE (docs/TESTING.md, "Windows 98 (4.10.1998): after
+# a server process was ended by force").
+_OLE_OF_4_10_1998 = (
+    "This guest is Windows 98 (4.10.1998). On this system creations failed "
+    "after a COM server process had been ended by force (proc_kill ends a "
+    "process by force). In the daemon worker that had ended the server, a "
+    "com_create whose new server process got the process id of the ended "
+    "one failed with 0x800706BA and did not end the new process, which ran "
+    "on without a client (see proc_list). A client process that got such an "
+    "id itself, a daemon worker among them, failed its first creation the "
+    "same way or did not return from it. After proc_kill of a COM server "
+    "process on this guest, restart Windows with sys_reset before the next "
+    "com_create or com_attach of a local server."
+)
+
+
+def ole_note(session: SessionInfo) -> str:
+    """Returns the note about Windows 98 (4.10.1998) for a session with
+    that system, and an empty string for another system."""
+    system = (session.platform, session.os_major, session.os_minor, session.os_build)
+    return _OLE_OF_4_10_1998 if system == (PLATFORM_WIN9X, 4, 10, 1998) else ""
+
 
 _HANDLE_RULE = (
     "A handle is a number that names the object in the other com_* tools "
@@ -323,6 +349,10 @@ class _CallOfEndedSession(Exception):
     """com_result was asked for a call of a session that has ended."""
 
 
+class _HandleOfEndedSession(Refusal):
+    """A tool was given a handle of a session that has ended."""
+
+
 class Objects:
     """The COM handles and the unread calls of the session with the daemon.
 
@@ -374,7 +404,7 @@ class Objects:
                 "it names no object. Nothing was sent to the guest."
             )
         if handle in self.ended:
-            raise Refusal(
+            raise _HandleOfEndedSession(
                 f"The handle {handle} was returned in a session with the daemon "
                 "that has ended: the bridge has opened its session again since, "
                 "and the objects of a session end with it. Get the object again "
@@ -672,7 +702,13 @@ def register(server: MCPServer, bridge: Bridge) -> None:
         def check(session: int) -> None:
             objects.enter(session)
             for handle in uses:
-                objects.use(handle)
+                try:
+                    objects.use(handle)
+                except _HandleOfEndedSession as exc:
+                    # Its text names proc_kill for a server process.
+                    if ole_note(guest.session):
+                        exc.add_note(ole_note(guest.session))
+                    raise
 
         try:
             answer = await guest.request_once(
@@ -680,14 +716,27 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             )
         except (OutcomeUnknown, ConnectionLost, RequestTimeout) as exc:
             exc.add_note(_SESSION_ENDED)
+            if ole_note(guest.session):
+                exc.add_note(ole_note(guest.session))
             raise
         if releases is not None and answer.status not in NOT_STARTED:
             objects.take(answer.session, releases)
         if answer.status in (proto.OK, proto.E_TIMEOUT):
             return answer
         error = GuestError(answer.status, answer.payload, cmd_id)
+        # The hint of E_BUSY names proc_kill for a server that does not
+        # return, and after such an end the system can fail a creation
+        # with this HRESULT.
+        noted = answer.status == proto.E_BUSY
         if answer.status == proto.E_HRESULT:
-            error.add_note(failure_text(commsg.parse_failure(answer.payload)))
+            failure = commsg.parse_failure(answer.payload)
+            error.add_note(failure_text(failure))
+            noted = failure.hresult == RPC_S_SERVER_UNAVAILABLE and cmd_id in (
+                proto.COM_CREATE,
+                proto.COM_GET_ACTIVE,
+            )
+        if noted and ole_note(guest.session):
+            error.add_note(ole_note(guest.session))
         raise error
 
     def pending(guest: Guest, answer: Answer, tool: str) -> dict[str, Any]:
@@ -703,6 +752,8 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "next com_* tool: the daemon keeps one late result, and the next "
             "one replaces it."
         )
+        if ole_note(guest.session):
+            hint += " " + ole_note(guest.session)
         if earlier:
             calls = ", ".join(str(call) for call in earlier)
             hint += (
@@ -1231,9 +1282,14 @@ def register(server: MCPServer, bridge: Bridge) -> None:
                 }
             except (ConnectionLost, RequestTimeout) as exc:
                 exc.add_note(_SESSION_ENDED)
+                if ole_note(guest.session):
+                    exc.add_note(ole_note(guest.session))
                 raise
             if answer.status != proto.OK:
-                raise GuestError(answer.status, answer.payload, proto.COM_RESULT)
+                error = GuestError(answer.status, answer.payload, proto.COM_RESULT)
+                if answer.status == proto.E_BUSY and ole_note(guest.session):
+                    error.add_note(ole_note(guest.session))
+                raise error
             late = commsg.parse_result(answer.payload)
             if late.state == proto.COM_RES_THIS:
                 return late_fields(answer.session, late)

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from mcp9x_bridge import proto
 from mcp9x_bridge.errors import BridgeError
+from test_com import FORCED_END_ON_4_10_1998
 from test_com_tools import (
     CREATE_MS,
     LOCAL,
@@ -63,6 +64,24 @@ async def attempt(guest: Guest, tool: str, /, **arguments: Any) -> None:
     """Calls a tool whose failure does not matter (cleaning up)."""
     with contextlib.suppress(BridgeError):
         await guest.mcp_client.call_tool(tool, arguments)
+
+
+async def end_if_left(guest: Guest, pid: int, seconds: float = 5.0) -> None:
+    """After a scenario: ends the program that the scenario started, if
+    that program has not ended by itself.
+
+    A program whose window has closed can still run for a moment, and
+    Windows can give the id of an ended process to another process, so
+    proc_kill is called only for a process that proc_list still shows
+    after the wait.
+    """
+    with contextlib.suppress(BridgeError, AssertionError):
+
+        async def gone() -> bool:
+            return not await guest.alive(pid)
+
+        if not await guest.wait_for(gone, seconds):
+            await guest.mcp_client.call_tool("proc_kill", {"pid": pid})
 
 
 def run_on_windows_9x(guest_run: GuestRun, scenario: Scenario) -> None:
@@ -177,7 +196,7 @@ def test_notepad_text_is_saved_through_the_save_as_dialog(guest_run: GuestRun) -
 
             await wait_for(notepad_gone, "Notepad closed by File > Exit")
         finally:
-            await attempt(guest, "proc_kill", pid=pid)
+            await end_if_left(guest, pid)
             await attempt(guest, "fs_delete", path=NOTE_PATH)
 
     run_on_windows_9x(guest_run, scenario)
@@ -300,7 +319,7 @@ def test_registry_editor_value_is_changed_through_edit_modify(
             ]
             await close_all(guest, "RegEdit_RegEdit")
         finally:
-            await attempt(guest, "proc_kill", pid=pid)
+            await end_if_left(guest, pid)
             await attempt(
                 guest, "reg_delete_key", root="HKCU", path=TEST_KEY, recursive=True
             )
@@ -493,7 +512,7 @@ def test_a_window_that_does_not_answer_fails_alone(guest_run: GuestRun) -> None:
 
             await wait_for(closed, "HANG32 closed")
         finally:
-            await attempt(guest, "proc_kill", pid=pid)
+            await end_if_left(guest, pid)
 
     run_on_windows_9x(guest_run, scenario)
 
@@ -559,6 +578,9 @@ def test_a_local_server_that_does_not_return_is_ended_with_proc_kill(
         # be created for a time (tests/live/test_com.py,
         # test_get_active_attaches_to_a_running_server).
         guest.need_win9x("the HRESULTs are those of the OLE of Windows 9x")
+        build = int(guest.system["os_build"]) & 0xFFFF
+        if (guest.system["os_minor"], build) == (10, 1998):
+            pytest.skip(FORCED_END_ON_4_10_1998)
         handle = await create(guest, LOCAL, timeout_ms=CREATE_MS)
         pid = as_pid(await value_of(guest, "com_get", handle, "ProcessId"))
         answer = await guest.call(

@@ -979,8 +979,25 @@ payload:
   `COM_RELEASE`, which does not wait. The server that the next object
   starts can have the process id of the ended one. When the process is
   ended while no call waits, the next call fails at once: with
-  0x800706BA on Windows 98 SE and with 0x800706BF on Windows 95 retail
-  (`docs/TESTING.md`, "`COM_MEMBERS`").
+  0x800706BA on Windows 98, 98 SE and Me and with 0x800706BF on Windows
+  95 retail and the English Windows 95 OSR2 (`docs/TESTING.md`,
+  "`COM_MEMBERS`" and "Windows 98 (4.10.1998): after a server process
+  was ended by force").
+
+  On Windows 98 (4.10.1998, `OLE32.DLL` 4.71.1719) creations failed
+  after a server process had been ended this way. In the worker that
+  had ended the server, every `COM_CREATE` whose new server process had
+  the id of the ended one failed with 0x800706BA at `COM_STEP_CREATE`
+  and did not end the new process, which ran on without a client; the
+  `COM_CREATE` after it made an object in another new process. When a
+  worker of the daemon had such an id itself, its first `COM_CREATE`
+  failed with 0x800706BA in one run; in three runs with a control
+  build, the first `COM_CREATE` of the worker did not return. After a
+  restart of Windows and before any `PROC_KILL`, no creation failed.
+  The daemon has no rule for this system; the bridge adds a note to its
+  texts there. On Windows 98 SE (4.10.2222, `OLE32.DLL` 4.71.2900),
+  Windows Me and the English Windows 95 OSR2 every creation whose
+  server process had the id of an ended process made an object.
 * **An in-process server that does not return.** The `com` worker
   stays occupied until the worker process of the daemon ends. A release
   build has no command for that but `SYS_RESET`, the restart of Windows.

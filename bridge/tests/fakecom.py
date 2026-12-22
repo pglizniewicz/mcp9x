@@ -73,6 +73,7 @@ DISP_E_BADPARAMCOUNT = 0x8002000E
 MK_E_UNAVAILABLE = 0x800401E3
 CO_E_CLASSSTRING = 0x800401F3
 REGDB_E_CLASSNOTREG = 0x80040154
+RPC_S_SERVER_UNAVAILABLE = 0x800706BA
 # What a call returns whose server process ended while it waited, and what
 # a later call through the same object returns.
 CALL_FAILED = 0x800706BE
@@ -523,6 +524,9 @@ class ComClass:
     typeinfo: bool = True
     # CoCreateInstance waits for this event when there is one.
     gate: asyncio.Event | None = None
+    # CoCreateInstance fails with RPC_S_SERVER_UNAVAILABLE, the HRESULT
+    # that OLE returns for a server process that it cannot reach.
+    unavailable: bool = False
 
     def make(self) -> FakeObject:
         return FakeObject(self.name, typeinfo=self.typeinfo)
@@ -991,6 +995,8 @@ class FakeCom:
                 context or proto.COM_CTX_INPROC | proto.COM_CTX_LOCAL
             ):
                 raise ComFailure(REGDB_E_CLASSNOTREG)
+            if known.unavailable:
+                raise ComFailure(RPC_S_SERVER_UNAVAILABLE)
             if known.gate is not None:
                 await known.gate.wait()
         except ComFailure as failure:

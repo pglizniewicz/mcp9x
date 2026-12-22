@@ -3841,3 +3841,129 @@ client cannot reach any more. It reported two cases.
   replaced it, its objects are handles of the session that the bridge
   does not know. The bridge has no rule for this case, and no test
   makes it.
+
+### Windows 98 (4.10.1998): after a server process was ended by force
+
+The failure was found on 2026-12-22 in the first run of `tests/live`
+on the Windows 98 VM (4.10.1998), with the daemon of "Arrays": 13 tests
+failed and 7 of them failed again in their teardown. All of them use
+the local server `MODALSRV.EXE`, and the first is the test after
+`test_a_server_that_is_ended_during_a_call`. Twelve failed at the
+creation of an object of that server with 0x800706BA. Seven of the
+twelve are tests of `test_com.py`, and the response in each of them
+has the step `COM_STEP_CREATE`; five make the object through
+`com_create`. `test_get_active_attaches_to_a_running_server` found no
+active object within 20 s. The teardown found a `MODALSRV.EXE` that ran
+without a client.
+
+**The measurement.** A script of the bench sent the requests through the
+client of the bridge and read `PROC_LIST` after each of them. A round
+is: `COM_CREATE` of `MCP9X.ModalSrv`, `PROC_KILL` of the server process
+while the object is held, `COM_RELEASE`, twice the sequence of
+`COM_CREATE`, `Counter` and `COM_RELEASE`, then `PROC_KILL` of every
+`MODALSRV.EXE` that still runs. A round whose first `COM_CREATE` failed
+has no object and ends no server in its second step. The table counts
+the `COM_CREATE` of ten rounds on Windows 98 and of eight on the other
+systems, by whether the new server process had the id of a process that
+`PROC_KILL` had ended before in the same worker of the daemon.
+
+| System, `OLE32.DLL` | Server on the id of an ended process | Server on another id |
+| :--- | :--- | :--- |
+| Windows 98, 4.10.1998, 4.71.1719, first series | 10, all failed with 0x800706BA | 20, all made an object |
+| the same, second series | 10, all failed with 0x800706BA | 20, all made an object |
+| Windows 98 SE Polish, 4.10.2222, 4.71.2900 | 15, all made an object | 9, all made an object |
+| Windows Me, 4.90.3000, 4.71.3328 | 18, all made an object | 6, all made an object |
+| Windows 95 OSR2 English, 4.00.1111, 2.10.35.36 | 8, all made an object | 16, all made an object |
+
+On Windows 98, `RPCRT4.DLL` and `RPCSS.EXE` are 4.71.1718; on Windows
+98 SE they are 4.71.2900.2 and 4.71.2900.
+
+The following was also seen on Windows 98:
+
+* The failed `COM_CREATE` returned within 0.03 s. OLE had started a
+  `MODALSRV.EXE` for it. That process kept running, and no later
+  `COM_CREATE` got an object from it: each started a server of its own.
+* A `COM_CREATE` sent directly after a failed one, with no `PROC_KILL`
+  between the two, made an object: 20 of 20 in the two series.
+* After `PROC_KILL` of the server that a failed creation had started
+  and that was still running, the next creation failed again when its
+  server had the id of the server that `PROC_KILL` had ended. Without
+  that `PROC_KILL` the running process keeps the id, and the creations
+  after it made objects.
+* While `NOTEPAD.EXE` ran with the id of the ended server, two
+  creations made objects, each with the server on another id. After
+  `PROC_KILL` of that Notepad the next creation had the server on the
+  id again and failed (one run).
+* A new worker of the daemon (after `DBG_EXIT`) made two objects with
+  the server on the id of a server that the worker before it had ended.
+  A Notepad had that id when the new worker started, and the new worker
+  ended it with `PROC_KILL` before the two creations (one run).
+* In another run a new worker had that id itself, after the two
+  servers of the previous item had ended with their objects. The first
+  `COM_CREATE` of this worker failed with 0x800706BA, and its server,
+  on another id, kept running without a client; the second made an
+  object.
+* With a control build of the daemon that keeps the handle of a
+  process it ended (see below), the worker that followed had the id of
+  the server that was ended last. Its first `COM_CREATE` did not return
+  within the deadline of 20 s, and the requests after it got `E_BUSY`.
+  The two workers after it, each started by `DBG_EXIT` and each with
+  that same id, did the same.
+* `COMPROBE.EXE basic`, started while the id of an ended server was
+  free, had that id: its `CoCreateInstance` of the local server had not
+  returned after 60 s (one run).
+* After a restart of Windows and before any `PROC_KILL`, 10 creations
+  were made and 4 new workers were started with `DBG_EXIT`, and nothing
+  failed.
+* `PROC_KILL` ended a `NOTEPAD.EXE` that had opened no dialog, ten
+  times, and two creations followed each time: all 20 made an object, 2
+  of them with the server on the id of an ended Notepad.
+
+What state OLE keeps, and where, was not measured; the files of OLE
+were not read.
+
+**A daemon that keeps the handle.** A control build whose `PROC_KILL`
+does not close the handle of the process it ended made an object in all
+30 `COM_CREATE` of ten rounds, and no server of that run had the id of
+an ended process; with the build of "Arrays", 10 of 30 `COM_CREATE`
+failed in each of the two series of the table. There are two reasons
+not to have the daemon keep the handle. The handles close when the
+worker ends, and the worker that followed had one of the ids at once;
+in that case a creation did not return (the item above about the
+control build). And the control build answered a second `PROC_KILL` of
+the id of an ended process with `OK`, where the build of "Arrays"
+answered it with `E_WIN32` 87. The daemon therefore has no rule for
+this system.
+
+**The note of the bridge.** On a guest whose hello has the platform
+Windows 9x and the version 4.10.1998, the COM tools add a note: after
+`proc_kill` of a COM server process, restart Windows with `sys_reset`
+before the next `com_create` or `com_attach` of a local server. The note
+follows the texts that name `proc_kill` for a server process (the hint
+of a `pending` result, the hint of `E_BUSY` of a COM tool and of
+`com_result`, the text after a session that ended during a request of a
+COM tool or of `com_result`, the refusal of a handle from a session that
+has ended) and the error of a `com_create` or `com_attach` that fails
+with 0x800706BA. On another system the COM tools add nothing to these
+texts. `bridge/tests/test_tools_com.py` has three tests of it, each for
+the hellos of Windows 98, 98 SE and Me. Each of nine control changes
+fails at least one of them: the note on every system, the note removed
+from one of the six places (six changes), the note removed from a
+creation that fails with the HRESULT, and the note added to a creation
+that fails with any HRESULT.
+
+**The tests on Windows 98.** On 4.10.1998 `tests/live` skips the five
+tests that end the process of the local server with `PROC_KILL`, each
+with a skip message that gives this failure as the reason:
+`test_a_server_that_is_ended_during_a_call`,
+`test_a_local_server_outlives_the_worker_that_was_its_client` (2),
+`test_the_members_of_an_object_whose_server_is_gone` and
+`test_a_local_server_that_does_not_return_is_ended_with_proc_kill`.
+No other test ends a `MODALSRV.EXE` that works: the teardown of the
+COM tests and of the tool tests ends one only when it still runs after
+the test, which is a failure of that test. In four places a test has
+closed the program before the call of `PROC_KILL` or `proc_kill`
+(`test_get_active_attaches_to_a_running_server`, and the scenarios
+with Notepad, the Registry Editor and `HANG32`). These places end a
+process only when `PROC_LIST` still shows it, and the scenarios first
+wait up to 5 s for it to end.
