@@ -4036,12 +4036,22 @@ this, and each got its object from the server that ran:
 | a script of the bench (`COM_CREATE`, `DBG_CRASH`, `COM_CREATE`, with `PROC_LIST` after each): 4 runs, 6 runs without the wait of 4 s for the next worker, 3 runs after a server that `PROC_KILL` had ended in a call | 13 |
 
 On Windows Me the test accepts an object from a second process when
-`PROC_LIST` has both processes, and it prints the id of that process.
-It requires in every case that only the first server runs 3 s after
-the release of that object. Whether the second process ends with the
-release was not seen: the only run with a second process ended at the
-comparison of the ids. On the other systems the test requires that the
-object come from the process of the first server.
+`PROC_LIST` has both processes. It requires in every case that only
+the first server runs 3 s after the release of that object. Whether
+the second process ends with the release was not seen: the only run
+with a second process ended at the comparison of the ids. On the other
+systems the test requires that the object come from the process of the
+first server.
+
+`pytest -q` does not show what a passed test printed, so the summary of
+a run has one line for each case of the test that got its new object,
+after the line about the bridge clients. The line begins with `seen:`
+and says whether the object came from the server that ran or from a
+second process, with the process ids. At its end the test ends the
+first server with `PROC_KILL`, because nobody can release the object
+of the worker that ended. In the same way it ends every other
+`MODALSRV.EXE` that still runs. Such a process runs at that point only
+after a failure of the test.
 
 **A DLL in an Explorer window.**
 `test_explorer_shows_the_entries_that_fs_list_reports` takes the files

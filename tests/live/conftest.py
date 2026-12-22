@@ -151,6 +151,16 @@ def _bridge_counts() -> Iterator[None]:
         GuestClient.close = close  # type: ignore[method-assign]
 
 
+# What tests of this run saw where a test accepts more than one outcome.
+_SEEN: list[str] = []
+
+
+def seen_in_this_run(text: str) -> None:
+    """Adds a line to the summary of the run. pytest -q does not show
+    what a passed test printed; the summary is printed with -q too."""
+    _SEEN.append(text)
+
+
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     terminalreporter.write_line(
         "bridge clients: {clients}, questions for the guest clock: "
@@ -158,6 +168,8 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
             **_BRIDGE_COUNTS
         )
     )
+    for text in _SEEN:
+        terminalreporter.write_line(f"seen: {text}")
 
 
 class LinkClosed(ConnectionError):

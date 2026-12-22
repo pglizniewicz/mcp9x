@@ -706,8 +706,15 @@ The client passes it back as it was received.
   daemon as the client, ended by an exception while it held an object
   or was inside a call, the first part was the same on Windows 95 retail
   and Windows 98 SE (`docs/TESTING.md`): the server kept running, and
-  the next worker got a new object in that process. How long such a
-  server runs without a next client was not measured again.
+  the next worker got a new object in that process. On Windows Me, in
+  one of 25 creations, such a next worker got its object from a second
+  server process, which OLE had started while the first still ran
+  (`docs/TESTING.md`, "Windows Me: two tests"). In one later run of
+  `tests/live` on each of the three Windows 95 systems, Windows 98 SE,
+  the Polish Windows 98 SE and Windows Me (2026-12-22), the next worker
+  got its object from the server that ran, in both creations of the
+  run. How long such a server runs without a next client was not
+  measured again.
 
 ### Values
 
@@ -995,9 +1002,10 @@ payload:
   build, the first `COM_CREATE` of the worker did not return. After a
   restart of Windows and before any `PROC_KILL`, no creation failed.
   The daemon has no rule for this system; the bridge adds a note to its
-  texts there. On Windows 98 SE (4.10.2222, `OLE32.DLL` 4.71.2900),
-  Windows Me and the English Windows 95 OSR2 every creation whose
-  server process had the id of an ended process made an object.
+  texts there. On the Polish Windows 98 SE (4.10.2222,
+  `OLE32.DLL` 4.71.2900), Windows Me and the English Windows 95 OSR2
+  every creation whose server process had the id of an ended process
+  made an object.
 * **An in-process server that does not return.** The `com` worker
   stays occupied until the worker process of the daemon ends. A release
   build has no command for that but `SYS_RESET`, the restart of Windows.

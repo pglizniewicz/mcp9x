@@ -24,7 +24,7 @@ import time
 from typing import TYPE_CHECKING
 
 import pytest
-from conftest import LinkClosed
+from conftest import LinkClosed, seen_in_this_run
 from mcp9x_bridge import auth, commsg, fsmsg, procmsg, proto, regmsg, sysmsg, uimsg
 from mcp9x_bridge.text import codec_for_codepage
 from test_jobs import (
@@ -3201,17 +3201,28 @@ def test_a_local_server_outlives_the_worker_that_was_its_client(
         # server process, which OLE had started for it, while the first
         # still ran (docs/TESTING.md, "Windows Me: two tests"). Whether
         # the second process ends with the release below was not seen:
-        # that run ended at the comparison of the two ids.
+        # that run ended at the comparison of the two ids. The test
+        # adds a line to the summary of the run that says which process
+        # served the new object.
         assert server_pids(link) == [pid]
         new = create(link, LOCAL)
         served = get(link, new, "ProcessId").value
         assert isinstance(served, int)
         served &= 0xFFFFFFFF
+        case = "inside a call" if inside_a_call else "object held"
         if served != pid:
+            seen_in_this_run(
+                f"after the end of a worker ({case}) the next worker got its "
+                f"object from a second server process, {served}; the first is {pid}"
+            )
             assert link.hello is not None
             assert link.hello.os_minor == 90, (served, pid)
             assert sorted(server_pids(link)) == sorted([pid, served])
-            print(f"the object is in a second server process, {served}")
+        else:
+            seen_in_this_run(
+                f"after the end of a worker ({case}) the next worker got its "
+                f"object from the server that ran, {pid}"
+            )
         assert call(link, new, "Counter") == commsg.i4(1)
         released(link, new)
         # The object of the worker that ended is still counted: the
@@ -3219,7 +3230,11 @@ def test_a_local_server_outlives_the_worker_that_was_its_client(
         time.sleep(3.0)
         assert server_pids(link) == [pid]
     finally:
-        link.call(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99), ANSWER_MS)
+        # Nobody can release the object of the worker that ended, so
+        # PROC_KILL ends its server. A second server process is ended too
+        # when it still runs, which it does only after a failure above.
+        for left in server_pids(link):
+            link.call(proto.PROC_KILL, procmsg.pack_proc_kill(left, 99), ANSWER_MS)
         wait_for_no_server(link)
 
 
