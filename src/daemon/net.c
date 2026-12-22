@@ -112,22 +112,26 @@ static void conn_flush(int link)
     }
 }
 
-/* Queues one frame. */
-static void conn_frame(int link, u8 kind, u16 cmd, u16 flags, u16 status, u32 req_id,
-                       const u8 *payload, u32 len)
+/* Queues one frame. Its payload is the pre_len bytes at pre, then the
+   len bytes at payload. Without memory for the frame the connection is
+   dropped: the session ends, and the objects that its responses returned
+   are released. */
+static void conn_frame2(int link, u8 kind, u16 cmd, u16 flags, u16 status, u32 req_id,
+                        const u8 *pre, u32 pre_len, const u8 *payload, u32 len)
 {
     Conn *c = &s_conn[link];
     Mcp9xHeader h;
     OutBuf *b;
+    u32 total = pre_len + len;
 
     if (!c->state) {
         return;
     }
-    if (c->out_bytes + MCP9X_HEADER_SIZE + len > MAX_QUEUED) {
+    if (c->out_bytes + MCP9X_HEADER_SIZE + total > MAX_QUEUED) {
         conn_drop(link);            /* the peer does not read */
         return;
     }
-    b = (OutBuf *)mem_alloc(sizeof(OutBuf) + MCP9X_HEADER_SIZE + len);
+    b = (OutBuf *)mem_alloc(sizeof(OutBuf) + MCP9X_HEADER_SIZE + total);
     if (!b) {
         conn_drop(link);
         return;
@@ -135,16 +139,19 @@ static void conn_frame(int link, u8 kind, u16 cmd, u16 flags, u16 status, u32 re
     if (s_stalled) {
         flags |= MCP9X_FLAG_UI_STALLED;
     }
-    frame_fill(&h, kind, cmd, flags, status, req_id, len);
+    frame_fill(&h, kind, cmd, flags, status, req_id, total);
     /* The block was allocated with room for the header and the payload;
        data[1] is only the declared size. */
     /* cppcheck-suppress argumentSize */
     frame_encode(&h, b->data);
+    if (pre_len) {
+        mem_copy(b->data + MCP9X_HEADER_SIZE, pre, pre_len);
+    }
     if (len) {
-        mem_copy(b->data + MCP9X_HEADER_SIZE, payload, len);
+        mem_copy(b->data + MCP9X_HEADER_SIZE + pre_len, payload, len);
     }
     b->next = NULL;
-    b->len = MCP9X_HEADER_SIZE + len;
+    b->len = MCP9X_HEADER_SIZE + total;
     b->sent = 0;
     if (c->out_tail) {
         c->out_tail->next = b;
@@ -155,13 +162,19 @@ static void conn_frame(int link, u8 kind, u16 cmd, u16 flags, u16 status, u32 re
     c->out_bytes += b->len;
 }
 
+/* Queues one frame with the payload in one piece. */
+static void conn_frame(int link, u8 kind, u16 cmd, u16 flags, u16 status, u32 req_id,
+                       const u8 *payload, u32 len)
+{
+    conn_frame2(link, kind, cmd, flags, status, req_id, NULL, 0, payload, len);
+}
+
 /* Sends a response, in several frames when it exceeds the frame cap. */
 static void respond(int link, u16 cmd, u32 req_id, u16 status, const u8 *payload, u32 len)
 {
     Conn *c = &s_conn[link];
     u32 cap = c->max_payload;
     u8 first[4];
-    u8 *chunk;
     u32 done, n;
 
     if (!c->state) {
@@ -177,18 +190,10 @@ static void respond(int link, u16 cmd, u32 req_id, u16 status, const u8 *payload
         return;
     }
     /* First frame: u32 total length, then as much as fits. */
-    chunk = (u8 *)mem_alloc(cap);
-    if (!chunk) {
-        conn_frame(link, MCP9X_KIND_RESPONSE, cmd, 0, MCP9X_E_TOO_LARGE, req_id, NULL, 0);
-        conn_flush(link);
-        return;
-    }
     put_u32(first, len);
-    mem_copy(chunk, first, 4);
     n = cap - 4;
-    mem_copy(chunk + 4, payload, n);
-    conn_frame(link, MCP9X_KIND_RESPONSE, cmd, MCP9X_FLAG_MORE, status, req_id, chunk, cap);
-    mem_free(chunk);
+    conn_frame2(link, MCP9X_KIND_RESPONSE, cmd, MCP9X_FLAG_MORE, status, req_id,
+                first, 4, payload, n);
     done = n;
     while (done < len && s_conn[link].state) {
         n = len - done;
