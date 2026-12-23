@@ -6031,19 +6031,19 @@ neither of them.
 | Windows 98 SE, Polish | the same; the restart that this run started was a hung restart (below) | after a new start of the guest: exit status 0, after 24.7 s |
 | Windows Me | the same | exit status 0, after 28.8 s |
 
-**Two hung restarts in the check.** Two of the 17 restarts of this
-section were hung restarts, both on the emulated machine of the Windows
-98 SE guests: the second restart of the English guest, and the first
-restart of the Polish guest. The screen stayed at the picture of the
-shutdown. In the first case the tool ended with 1 after its 180 s. In
-the second the tool had ended after its 5 s, and a wait of 300 s for
-the port of the daemon began 20 s later. No connection was made during
-that wait. The state of each machine was read once, with the calls that
-the script of the second series uses ("A restart of Windows 98 SE after
-which the machine did not start", "The eight states together"). The
-reading on the English guest was made about 17 minutes of the machine's
-time after its last reset, and the reading on the Polish guest about
-8 minutes after its last reset.
+**Two hung restarts in the check.** Two of the 17 restarts of the check
+on the seven systems were hung restarts, both on the emulated machine
+of the Windows 98 SE guests: the second restart of the English guest,
+and the first restart of the Polish guest. The screen stayed at the
+picture of the shutdown. In the first case the tool ended with 1 after
+its 180 s. In the second the tool had ended after its 5 s, and a wait
+of 300 s for the port of the daemon began 20 s later. No connection was
+made during that wait. The state of each machine was read once, with
+the calls that the script of the second series uses ("A restart of
+Windows 98 SE after which the machine did not start", "The eight states
+together"). The reading on the English guest was made about 17 minutes
+of the machine's time after its last reset, and the reading on the
+Polish guest about 8 minutes after its last reset.
 
 | | English guest | Polish guest |
 | :--- | :--- | :--- |
@@ -6070,6 +6070,40 @@ The two restarts are in neither series, and no count of the series
 changes. After each, the emulator was stopped, the guest was started
 again, and the check of that guest continued with the command of step
 5.
+
+**The command of step 5 against the release build.** The check on the
+seven systems ran against the debug build. On 2026-12-23, after that
+check, the command of step 5 was run once against the release build of
+the package, on the Windows 98 SE guest. The test daemon of the guest
+wrote the four files of `build/dist` to `C:\Program Files\MCP9X` and
+ran `MCP9X.EXE /install /quiet` there; the command was not typed at
+Start > Run. `MCP9X.EXE` was the build that step 1 of "A real machine"
+names (81408 bytes, SHA-256
+`b1747327dfccc45eec2159f659a4cdabe5cf3b1e5f5ce08ad04fb62c79d3da9b`),
+and `MCP9X.INI` had the three settings of step 2: a secret, the address
+of the bridge host and `Log=1`. `/install` stopped the test daemon, and
+the daemon of that directory answered 0.5 s after the connection to the
+test daemon had ended. Its hello had no `CAP_DEBUG`, its only write
+class was `General`, and the `RunServices` value named
+`C:\PROGRAM FILES\MCP9X\MCP9X.EXE`. The tool was then run with the
+address of the guest and the secret of the package, without `--force`
+and without `--wait`.
+
+| | Reading |
+| :--- | :--- |
+| Before the request | the tick count of Windows was 44772, and the worker of the package daemon had run for 1327 ms |
+| The tool | "SYS_RESET accepted (not forced)", then "the daemon of a new run of Windows answers after 26.3 s; its worker has run for 3523 ms"; exit status 0 |
+| The daemon after the restart | the same `RunServices` value; two processes of `C:\PROGRAM FILES\MCP9X\MCP9X.EXE`, with other process ids than before the request; a `SYS_HEALTH` report with an uptime of 31.0 s and no restart of the worker; `MCP9X.EXE` in that directory had the checksum above |
+| `MCP9X.LOG` of that daemon | 12 lines. Of the run of Windows before the request: the start of the worker, `net: listening on port 9800` 88 ms later, and three sessions, the last at the tick count 44771. Of the next run: the start of the worker at the tick count 11615, `net: listening on port 9800` at 14609, the first session at 15137, and at the end the two lines of the stop that the `/install` of the test daemon requested |
+
+This was one restart, on one system, and it completed; it is not one of
+the 17 restarts of the check above. In step 5 of the procedure the
+daemon has run since the start of Windows of step 4; in this run its
+worker had run for 1.3 s when the request was sent. Afterwards
+`/install /quiet` of the test daemon was run through the package
+daemon, the five files of the directory (the four and `MCP9X.LOG`) and
+the directory were deleted through the test daemon, and the guest
+reached the screen "It's now safe to turn off your computer".
 
 **The UI tests after a key press.** Windows 98 and Me restrict
 `SetForegroundWindow`: a process in the background cannot set the
@@ -6185,7 +6219,9 @@ no file of the bench has to be on the machine. "A daemon installed from
 the package alone" records a run of steps 1 to 3, 6 and 7 on a VM, with
 an earlier build; in place of step 4 that run shut the machine down and
 started it again. "A restart through the daemon:
-`tools/restart_check.py`" records step 5 on the seven systems.
+`tools/restart_check.py`" records step 5 on the seven systems with the
+debug build, and one restart on Windows 98 SE with the release build of
+the package.
 
 **Before the run.** The machine has Windows 95, 98 or Me, a network card
 with TCP/IP, and an address that the bridge host reaches. It is at its
@@ -6301,8 +6337,11 @@ box and `MCP9X.LOG` into the record of the run.
   its recompiler, with another emulated machine or with another of
   the seven systems, and which code the other five systems run for
   the reset was not read.
-* `tools/restart_check.py` against the release build: its check ran
-  against the debug build that the guests had installed ("A restart
+* `tools/restart_check.py` against the release build on six of the
+  seven systems, and more than one restart by the tool with that
+  build: the check on the seven systems ran against the debug build
+  that the guests had installed, and with the release build of the
+  package the tool made one restart, on Windows 98 SE ("A restart
   through the daemon: `tools/restart_check.py`"). Step 9 of
   `tools/install_check.py` sends the same request, with `force`, to
   the release build.
