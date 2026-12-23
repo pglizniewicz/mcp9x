@@ -6370,7 +6370,13 @@ run:
   line of the tool.
 * On the machine, the file `MCP9X.LOG` in the directory of
   `MCP9X.EXE`. The daemon appends to that file, and each line begins
-  with the tick count of Windows in milliseconds. A daemon that
+  with the tick count of Windows in milliseconds. Other programs can
+  read the file while a daemon has it open: on the Windows 98 SE
+  guest, `COPY` and `TYPE` of `COMMAND.COM` and Notepad read it, with
+  its newest line, while the daemon of the package ran (2026-12-23).
+  A listing of the directory through that daemon gave the size that
+  the file had when it was last closed, 0 for a log that had three
+  lines or more; `DIR` and the Explorer were not tried. A daemon that
   Windows started and that listens has written the lines
   `worker: start` and `net: listening on port 9800`. On the Windows
   98 SE guest these two lines were 2 to 3 s apart, at tick counts
