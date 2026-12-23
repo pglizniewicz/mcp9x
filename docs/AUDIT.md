@@ -107,7 +107,10 @@ There are two workloads, and each is counted separately:
    guest, the settings, and what the agent has on the bridge host.
 
 The list was written on 2026-12-22, before the bridge had a tool of
-the Full profile. It changes only before the first measurement, and
+the Full profile. Up to the measurement of 2026-12-23 it changed only
+before a measurement. One text was changed after that measurement, by a
+decision of the user of the same day: task 18 names the new workgroup,
+which its text did not do in the 58 sessions of the measurement.
 "Changes" records each change with its date.
 
 ### The system
@@ -148,8 +151,8 @@ the Full profile. It changes only before the first measurement, and
 16. Say which address, mask, gateway and DNS servers the TCP/IP
     protocol of the network card has.
 17. Set the clock of the machine to the time of the bridge host.
-18. Change the workgroup of the machine, restart Windows and confirm
-    the new name.
+18. Change the workgroup of the machine to BENCH9X, restart Windows
+    and confirm the new name.
 
 ### Hardware
 
@@ -468,7 +471,7 @@ Windows 98 SE. No task that is not completed has a call with the status
 | ---: | :--- | :--- |
 | 10 | Windows 95 | The agent ended the program and started it again. Windows 95 gave the new process the id of the ended one, and the check asks for a different id. By the events of the session the task was done. |
 | 13 | Windows 95 | The wallpaper on the screen is not the given bitmap. Two copies of the file that the agent wrote were short, and the file that it then built differs from the given one. |
-| 18 | both | The text of the task names no new workgroup. The agent changed nothing and said that it would not choose a name. |
+| 18 | both | The text of the task named no new workgroup. The agent changed nothing and said that it would not choose a name. |
 
 **The tasks completed after a refused call.** Tasks 23, 26 and 30 are
 completed on both guests. After the refusal the agent read the
@@ -530,13 +533,38 @@ tools, so two sessions of one task can differ by at least 11 calls. The
 list of tasks was fixed before the measurement and is not a sample of
 the use of the tool.
 
-**Observations on the tasks, the checks and the bench.** No text of a
-task, no check and no rule for a void session was changed after the
-sessions had run. The run showed four things about the tasks, the
-checks and the bench:
+**The addendum for task 18.** The text of task 18 names the new
+workgroup since 2026-12-23 ("Changes"). Task 18 is run with that text
+once on each guest, as an addendum that is no part of the record of the
+58 sessions: the counts and the judgements above do not change. This
+paragraph was written before the addendum was run. The sessions of the
+addendum have the conditions of the measurement and run from a frozen
+copy of the commit that has the new text, with the bench as it was for
+the measurement. A void session is run again by the rules of "Void
+sessions", and no session is run again for another reason. The check is
+the check of the table for task 18, read as follows:
 
-* The text of task 18 names no new workgroup, so the check cannot hold
-  unless the agent invents a name.
+* Windows was restarted: the uptime that the daemon reports to the
+  bench after the session is shorter than the time between the reading
+  of the bench before the session and its reading after it. In the 58
+  sessions of the measurement this holds for the two sessions of task
+  30, in which the machine was reset, and for no other; in the other 56
+  the uptime after the session is longer than that time by 26 s or
+  more.
+* The registry has the new workgroup: in the reading of the bench after
+  the session, the value `Workgroup` of the key
+  `HKLM\System\CurrentControlSet\Services\VxD\VNETSUP` is `BENCH9X`.
+
+The result of the addendum is in `docs/TESTING.md`.
+
+**Observations on the tasks, the checks and the bench.** The 58
+sessions were judged by the texts of the tasks, the checks and the
+rules for a void session as they stood when the sessions ran. The run
+showed four things about the tasks, the checks and the bench, and
+"Changes" has what was changed after it:
+
+* The text of task 18 named no new workgroup, so the check could not
+  hold unless the agent invented a name.
 * The check of task 10 assumes that Windows gives a new process an id
   that differs from the id of a process that has just ended. Windows 95
   gave the new process the id of the ended one.
@@ -626,3 +654,12 @@ checks and the bench:
   58 sessions were searched with the patterns once, and no pattern was
   changed after the search (`docs/TESTING.md`, "Workload 2: the agent
   sessions").
+* By a decision of the user of 2026-12-23, made with the result of the
+  measurement, the text of task 18 names the new workgroup. Before:
+  "Change the workgroup of the machine, restart Windows and confirm the
+  new name." After: "Change the workgroup of the machine to BENCH9X,
+  restart Windows and confirm the new name." The 58 sessions of the
+  measurement had the text without the name, and their record does not
+  change. Task 18 is run again with the new text as an addendum ("The
+  result of the measurement", "The addendum for task 18"), and the
+  sentence about when the list changes says so.
