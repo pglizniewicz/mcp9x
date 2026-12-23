@@ -453,9 +453,12 @@ def test_registry_editor_tree_list_and_dialog(guest_run: GuestRun) -> None:
         listed = await guest.call(
             "ui_treeview_get", hwnd=tree, path=[root, "HKEY_CURRENT_USER"]
         )
-        by_text = {item["text"]: item for item in listed["items"]}
-        assert by_text["Software"]["expanded"] is True
-        assert by_text["Software"]["path"] == " > ".join(software)
+        # The registry ignores the case of a key name, and a machine can have
+        # the key as SOFTWARE.
+        by_text = {item["text"].casefold(): item for item in listed["items"]}
+        shown_key = by_text["software"]
+        assert shown_key["expanded"] is True
+        assert shown_key["path"].casefold() == " > ".join(software).casefold()
         no_item = await guest.error(
             "ui_treeview_expand", hwnd=tree, path=[*software, "MCP9X-None"]
         )
