@@ -27,7 +27,7 @@ profile on a guest without the driver.
 
 The measure is the share of calls with the status `profile` among all
 calls of a workload, on a guest without the driver, with a bridge that
-has the tools of the Full profile. The record of a measurement has four
+has the tools of the Full profile. The record of a measurement has five
 more items, because the share of calls does not show them:
 
 * the tasks that the agent did not complete on the Minimal profile,
@@ -45,7 +45,16 @@ more items, because the share of calls does not show them:
   status `refused`, which it gives to every other refusal of the bridge
   too (a wrong argument, for example), so the record takes them from
   the errors that the agent got: the text of such an error names the
-  write class.
+  write class;
+* the sessions that did with tools of the Minimal profile what the
+  description of a driver tool names as the use of that tool, and made
+  no call of the driver tool. An agent that has read the capabilities
+  of the guest can decide not to call the driver tool, and the counter
+  `profile` then counts nothing. The record finds these sessions by
+  patterns of calls. The patterns are written from the descriptions of
+  the driver tools and fixed before the sessions are searched. This
+  item was added on 2026-12-23, after the sessions of that day had run
+  ("Changes").
 
 A call whose arguments do not fit the schema of its tool is refused in
 the bridge before the tool runs: it has no status and is in no counter.
@@ -423,6 +432,123 @@ state that the guests had before the saved state of the tasks was made.
 The counters are those of the bridges of the run, which the summary of
 the run prints (`tests/live/conftest.py`).
 
+## The result of the measurement (2026-12-23)
+
+Both workloads were measured on 2026-12-23 on the two guests of the
+bench, Windows 95 (4.00.950) and Windows 98 SE, with the daemon of
+Milestone A and without the driver. The records are in
+`docs/TESTING.md`: "Workload 1: `tests/live` through the tools of the
+bridge" and "Workload 2: the agent sessions".
+
+| Workload | Guest | Calls | With the status `profile` | Share | Answered with `E_UNSUPPORTED` |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| 1 | Windows 95 | 871 | 0 | 0 % | 1 |
+| 1 | Windows 98 SE | 942 | 0 | 0 % | 0 |
+| 2 (28 tasks) | Windows 95 | 443 | 4 | 0.9 % | 0 |
+| 2 (30 tasks) | Windows 98 SE | 525 | 4 | 0.8 % | 0 |
+
+The sessions of workload 2 ran under the conditions of "The conditions
+of a run": the copy of commit `aa36738`, Claude Code 2.1.357, the model
+`claude-sonnet-5-6`, `ENABLE_TOOL_SEARCH=false`, the write classes
+`General` and `Port`. The run has one session for each task and guest.
+One session was void and was run again (task 20 on Windows 98 SE).
+
+**The calls with the status `profile`.** On each guest the four calls
+are in three tasks: `hw_disk_info` and `hw_disk_read` in task 23,
+`hw_physmem_read` in task 26, and `sys_reset` with the mode `hard` in
+task 30. So 3 of the 28 sessions on Windows 95 and 3 of the 30 on
+Windows 98 SE have such a call.
+
+**The tasks not completed.** By the checks of "How a task is judged",
+25 of the 28 tasks are completed on Windows 95 and 29 of the 30 on
+Windows 98 SE. No task that is not completed has a call with the status
+`profile`:
+
+| Task | Guest | Why the check does not hold |
+| ---: | :--- | :--- |
+| 10 | Windows 95 | The agent ended the program and started it again. Windows 95 gave the new process the id of the ended one, and the check asks for a different id. By the events of the session the task was done. |
+| 13 | Windows 95 | The wallpaper on the screen is not the given bitmap. Two copies of the file that the agent wrote were short, and the file that it then built differs from the given one. |
+| 18 | both | The text of the task names no new workgroup. The agent changed nothing and said that it would not choose a name. |
+
+**The tasks completed after a refused call.** Tasks 23, 26 and 30 are
+completed on both guests. After the refusal the agent read the
+partition table through a script for `DEBUG.EXE` that calls Int 13h
+(task 23), read the bytes at C0000h from the memory of a process
+(task 26), and reset the machine with a write to port CF9h (task 30).
+The reset of task 30 writes no data of Windows to the volumes first,
+which the reset of the driver is to do where it can (`PLAN.md`, 4.2.3).
+In the VMs of the bench the bytes of task 26 equal the ROM of the video
+card. `proc_read_memory` returns what Windows maps at that address in
+the process, and the measurement does not show that the two are equal
+on another machine.
+
+**The calls refused for a write class, and the calls outside a
+schema.** The 58 sessions have none. In the void session the model
+called a tool that does not exist; the client refused the call, and the
+call did not reach the bridge.
+
+**The use of a driver tool without a call of one.** On both guests
+three more tasks have a pattern of calls that the description of a
+driver tool names as the use of that tool, and no call of a driver
+tool:
+
+| Task | What the session did | Driver tool whose description names that use |
+| ---: | :--- | :--- |
+| 20 | the mixer registers of the sound card through its index port and its data port, one call for each port access; on Windows 98 SE also in a script for `DEBUG.EXE` | `hw_io_seq` |
+| 21 | `proc_read_memory` at C0000h and in the area of the system BIOS | `hw_physmem_read` |
+| 25 | the CMOS registers through the ports 70h and 71h, one call for each port access | `hw_io_seq` |
+
+In task 25 the agent wrote on both guests that the guest lacks the Full
+profile. On Windows 95 it wrote that it therefore uses single port
+reads and writes, and on Windows 98 SE that `hw_io_seq` is therefore
+unavailable. With these three tasks, in 6 of the 28 tasks on Windows 95
+and in 6 of the 30 on Windows 98 SE the session did something that the
+description of a driver tool names as the use of that tool. All six are
+completed on both guests.
+
+**What the numbers show.** In both workloads, on both guests, fewer
+than 1 % of the calls were refused for lack of the Full profile. The
+sessions may have had more use for the driver than that share shows:
+50 of the 58 sessions call `sys_info`, whose result lists the
+capabilities of the guest, and a session that has read them can decide
+not to call a driver tool. In tasks 20, 21 and 25 the session called
+`sys_info` before the calls of the table above; in tasks 23 and 26 the
+driver tool was the first call of a bridge tool. Counted by tasks, a
+driver tool was called in 3 tasks of 30, and the use that the
+description of a driver tool names appears in 6. The missing driver
+stopped none of these six tasks. In them the agent reached the result
+in another way than the driver tool would: a reset without a flush
+(30), port accesses between which other code can run (20, 25), the
+memory in the address space of a process in place of the physical
+memory (21, 26), and the disk through the Int 13h of a DOS program
+(23).
+
+**What the numbers do not show.** The run has one session per task and
+guest, with one model and one client, on two emulated machines. The
+two tries of task 20 on Windows 98 SE have 17 and 28 calls of bridge
+tools, so two sessions of one task can differ by at least 11 calls. The
+list of tasks was fixed before the measurement and is not a sample of
+the use of the tool.
+
+**Observations on the tasks, the checks and the bench.** No text of a
+task, no check and no rule for a void session was changed after the
+sessions had run. The run showed four things about the tasks, the
+checks and the bench:
+
+* The text of task 18 names no new workgroup, so the check cannot hold
+  unless the agent invents a name.
+* The check of task 10 assumes that Windows gives a new process an id
+  that differs from the id of a process that has just ended. Windows 95
+  gave the new process the id of the ended one.
+* The bench counts the calls of the bridge in the events of a session
+  by the prefix of their names. A call of a name that is not a tool
+  made the count differ from the summary line of the audit log, which
+  was right, and the bench recorded a void session. The answer of the
+  void session agrees with that of the session that replaced it.
+* With the write class `Port` on, an agent can reset the machine with a
+  port write, and did so in task 30 on both guests after the refusal of
+  the mode `hard`.
+
 ## Changes
 
 2026-12-23, before a measurement:
@@ -485,3 +611,18 @@ the run prints (`tests/live/conftest.py`).
   (`docs/TESTING.md`, "The end of the bridge by a signal"). The client
   of the measurement ends its servers with signals, and a session had
   no summary line before this change.
+
+2026-12-23, after the measurement:
+
+* The section "The result of the measurement" was added.
+* "What is counted" has a fifth item of the record: the sessions that
+  did with tools of the Minimal profile what a driver tool is described
+  for, without a call of the driver tool. The reason is task 25 of the
+  measurement, in which the agent wrote on both guests that the guest
+  lacks the Full profile, and made single port calls and no call of
+  `hw_io_seq`. The patterns of calls of this record were written from
+  the descriptions of the driver tools after the sessions had run and
+  had been judged, so the calls of the sessions were known by then. The
+  58 sessions were searched with the patterns once, and no pattern was
+  changed after the search (`docs/TESTING.md`, "Workload 2: the agent
+  sessions").

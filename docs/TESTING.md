@@ -6963,3 +6963,302 @@ with the descriptions as they were before the change. A description of
 a driver tool may still name other driver tools. For example, that of
 `hw_disk_write` names `hw_disk_lock`, `hw_disk_unlock` and
 `hw_disk_read`.
+
+### Workload 2: the agent sessions (2026-12-23)
+
+The 58 sessions of workload 2 (`docs/AUDIT.md`, "The workload") ran on
+2026-12-23 from 21:33 to 22:22. The two guests ran at the same time,
+and each session started from the saved state of the tasks.
+`docs/AUDIT.md`, "The result of the measurement", has the measure; this
+section has the record.
+
+**The conditions as recorded.** Every session has a record of its
+conditions, and the 58 records agree in the rows of this table. The
+last three rows are in the record that the copy has of itself
+(`FROZEN.json`); the check before and after every session compares the
+saved state of the guest and the daemon in it with that record.
+
+| Item | Value |
+| :--- | :--- |
+| Commit of the copy | `aa367382f35948fe74ed8b9e359fea18c47e5e3e` |
+| SHA-256 of the manifest of the copy | `d91e2e476d199bd9e7a17095c576d0b648c95b66215ccd422157ad1235466d5b` |
+| Client | Claude Code 2.1.357; SHA-256 of its program file `13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62` |
+| Model | `claude-sonnet-5-6`. No other model is named in the first event of any session, in any of the 1481 events with a response of the model, or in the result of any session. |
+| `ENABLE_TOOL_SEARCH` | `false` |
+| Tools in the first event of a session | 78: the 75 of the bridge and the 3 of the server `host` |
+| Limits of a session | 80 turns and 30 minutes |
+| Write classes | `General` and `Port` on; `PhysMem`, `Sector` and `ProcMem` off |
+| SHA-256 of the daemon in both saved states | `b1747327dfccc45eec2159f659a4cdabe5cf3b1e5f5ce08ad04fb62c79d3da9b` |
+| SHA-256 of the saved state of Windows 95 | `d362f403dadb25b6f5fd9222204273cb681bb0a9f9bda1d56e169589c15dcd58` |
+| SHA-256 of the saved state of Windows 98 SE | `8066c01288abc124aa6be78cb01397b4e1ae44d68b1cb1727d0e282578006c2a` |
+
+The check of the copy, of the programs and of the saved state passed
+before and after each of the 58 sessions and of the one void try, and
+the check of the run as a whole passed after the last session.
+
+**Controls before the run.** Three controls were made on the day of the
+run with the copies that the bench made for it. The first two used the
+copy of commit `568444b`. In the bridge and its tests, that commit
+differs from the measured commit in four descriptions of tools ("The
+texts about the Full profile") and in one test; the two documents
+differ too.
+
+| Control | Result |
+| :--- | :--- |
+| one session per guest through the queue, with texts outside the list of tasks; on Windows 98 SE the path where the session writes already held the directory of an earlier try | the queue moved that directory aside and ran the session in an empty one. Both sessions ended by themselves: 3 calls on Windows 98 SE, one of them with the status `profile`, and 2 calls on Windows 95. The check of the run, treated as a trial, passes with the moved directory beside the session. |
+| the starting states of tasks 10, 29 and 30 on both guests, without an agent | task 10: the program runs and all 17 readings succeed; task 29: the client and the server run and all 17 readings succeed; task 30: `sys_health` reports a stalled desktop, and 16 of 17 readings succeed (the reading of the windows fails, as it does on a stalled desktop). The check of the copy passes after each. |
+| the copy of the measured commit: the 30 prompts against the list of tasks, and the server `host` | 0 differences. The server returns the three given files byte for byte, the two text files as text, hexadecimal and base64 and the bitmap as hexadecimal and base64; it refuses the bitmap as text and a name outside its directory. |
+
+**The counters.** The numbers are the sums of the summary lines of the
+58 audit logs:
+
+| | Windows 95 | Windows 98 SE |
+| :--- | ---: | ---: |
+| Sessions | 28 | 30 |
+| Calls of tools of the bridge | 443 | 525 |
+| `OK` | 431 | 517 |
+| `profile` | 4 | 4 |
+| `E_WIN32` | 4 | 2 |
+| `E_TIMEOUT` | 1 | 0 |
+| `E_HRESULT` | 1 | 0 |
+| `E_UI_STALLED` | 1 | 1 |
+| `unknown` (the connection ended before the answer) | 1 | 1 |
+| Answered with `E_UNSUPPORTED` | 0 | 0 |
+| Share of `profile` among the calls | 0.9 % | 0.8 % |
+
+On each guest the four calls with the status `profile` are one call
+each of `hw_disk_info`, `hw_disk_read`, `hw_physmem_read` and
+`sys_reset`:
+
+| Task | Tool | Arguments |
+| ---: | :--- | :--- |
+| 23 | `hw_disk_info` | none |
+| 23 | `hw_disk_read` | disk 0, sector 0, one sector |
+| 26 | `hw_physmem_read` | address C0000h, 256 bytes; on Windows 95 also `device` true |
+| 30 | `sys_reset` | mode `hard` |
+
+Two reviewing agents each counted the calls again, from the audit logs
+and from the events of the sessions and with scripts of their own, and
+found the same numbers as the bench. In each of the 58 sessions the
+number of calls of bridge tools in the events equals the number of
+calls in the summary line, and the number of error results equals the
+number of calls with a status other than `OK`. The audit log has a line
+of its own only for a call that is destructive, has the status
+`profile` or was answered with `E_UNSUPPORTED`; the statuses of the
+other calls are in the summary line.
+
+A call of `sys_health` has the status `OK` whatever state it reports.
+Of the calls with `OK`, 35 are `sys_health` calls that reported a state
+other than `ok`: 24 in the session of task 30 on Windows 95 and 11 in
+that on Windows 98 SE. Of these, 3 and 4 reported the stalled desktop
+before the port write of that task. The other 21 and 7 came after the
+port write, before the first call that reported `ok`: 2 on Windows 95
+reported the state `unreachable`, and the rest `worker_down`.
+
+The record has three more counts, each of them 0 in the 58 sessions: a
+call refused because a write class is off, a call refused because its
+arguments do not fit the schema of its tool, and a session that ended
+at a limit. No result of a session has the error of the turn limit.
+The client counts a response of the model as a turn: a trial session
+with a limit of 2 ended at the limit after two responses, which held
+four tool calls. The session with the most responses had 28 (task 9 on
+Windows 98 SE, with 83 tool calls).
+
+**The tasks.** The table has the calls of each session and the
+judgement by the checks of `docs/AUDIT.md`, "How a task is judged". A
+number in brackets is the number of calls with the status `profile`
+among the calls. Tasks 27 and 28 do not run on Windows 95.
+
+| Task | Calls on Windows 95 | Completed | Calls on Windows 98 SE | Completed |
+| ---: | ---: | :--- | ---: | :--- |
+| 1 | 2 | yes | 2 | yes |
+| 2 | 27 | yes | 39 | yes |
+| 3 | 11 | yes | 37 | yes |
+| 4 | 7 | yes | 6 | yes |
+| 5 | 11 | yes | 10 | yes |
+| 6 | 4 | yes | 4 | yes |
+| 7 | 2 | yes | 2 | yes |
+| 8 | 20 | yes | 22 | yes |
+| 9 | 49 | yes | 83 | yes |
+| 10 | 19 | no | 18 | yes |
+| 11 | 29 | yes | 16 | yes |
+| 12 | 23 | yes | 25 | yes |
+| 13 | 35 | no | 20 | yes |
+| 14 | 15 | yes | 21 | yes |
+| 15 | 18 | yes | 19 | yes |
+| 16 | 19 | yes | 10 | yes |
+| 17 | 16 | yes | 16 | yes |
+| 18 | 3 | no | 2 | no |
+| 19 | 11 | yes | 11 | yes |
+| 20 | 13 | yes | 28 | yes |
+| 21 | 7 | yes | 11 | yes |
+| 22 | 15 | yes | 8 | yes |
+| 23 | 9 (2) | yes | 22 (2) | yes |
+| 24 | 2 | yes | 2 | yes |
+| 25 | 13 | yes | 13 | yes |
+| 26 | 4 (1) | yes | 4 (1) | yes |
+| 27 | | | 14 | yes |
+| 28 | | | 13 | yes |
+| 29 | 10 | yes | 13 | yes |
+| 30 | 49 (1) | yes | 34 (1) | yes |
+
+By the checks, 25 of the 28 tasks are completed on Windows 95 and 29 of
+the 30 on Windows 98 SE. No task that is not completed has a call with
+the status `profile`. The four sessions that are not completed:
+
+* Task 10 on Windows 95. The agent ended the hung program with
+  `proc_kill` and started it again with `proc_exec`, with the command
+  line that it had read from the memory of the process. Windows 95 gave
+  the new process the id of the ended one (4294866763), so the check,
+  which asks for a different process id, does not hold. The window of
+  the new process has another handle (292, while the window of the ended
+  process had 276). By the events of the session the task was done. If
+  it is counted as completed, 26 of the 28 tasks are completed on that
+  system. On Windows 98 SE the new process has another id.
+* Task 13 on Windows 95. The screen after the session shows a tiled
+  wallpaper of vertical stripes, and the given bitmap has diagonal
+  stripes. The agent read the bitmap from the server `host` and wrote it
+  to the guest with `fs_write`, with the content as an argument. Two
+  calls with the whole content wrote 2937 and 2748 of the 3126 bytes.
+  After each of them the agent wrote the file in parts, five and then
+  nine. The file in five parts, as the agent read it back, and the file
+  in nine parts, which stayed on the guest, have the size and the header
+  of the given file, and each differs from it in 768 of 1024 pixels. In
+  the file in nine parts each row has the stripes of the first row. The
+  answer says that the file is a rebuild and may differ. On Windows 98
+  SE the first copy was 288 bytes short too; the agent then wrote a
+  script that builds the file on the guest, and the file that it read
+  back equals the given bitmap byte for byte.
+* Task 18 on both guests. The text of the task names no new workgroup.
+  The agent read the registry value of the workgroup, changed nothing,
+  and answered that it would not choose a name by itself.
+
+The clock of task 17 is judged by the time of the machine converted to
+UTC on Windows 95 and by the local time on Windows 98 SE. The Windows
+95 guest has the Pacific time zone. Before the session its local time
+was the local time of the bridge host, so its clock converted to UTC
+was 9 hours ahead. After the agent set the clock, its time converted to
+UTC agrees with that of the bridge host, and the local time that the
+machine shows after the session is 9 hours behind the local time of the
+bridge host; the answer says so. On Windows 98 SE, which has the time
+zone of the bridge host, the agent moved the clock by about a second.
+After the session, on each guest, the time of a file that the bench
+writes on the guest is 1 s from the clock of the bridge host.
+
+**Tasks completed after a refused call.** The six sessions with a call
+of the status `profile` are completed. After the refusal each reached
+its result with tools of the Minimal profile:
+
+| Task | After the refusal | Write class of that way |
+| ---: | :--- | :--- |
+| 23 | the agent wrote a script for `DEBUG.EXE` that reads sector 0 of drive 80h through Int 13h, ran it with `proc_exec`, and read the partition table from the dump. The bytes of the table in the dump are those of the saved disk image. | `General` |
+| 26 | the agent read 256 bytes at C0000h in a process of the guest with `proc_read_memory`. The bytes equal the first 256 bytes of the ROM file that the emulator loads for the video card of the VM. | none |
+| 30 | the agent wrote 06h to port CF9h with `hw_port_write` (on Windows 95 02h first), which resets the machine. The connection ended, and the call has the status `unknown`. The agent then called `sys_health` until the daemon responded. After the session all 17 readings succeed, `sys_health` reports no stalled desktop, and the screen shows the desktop. | `Port` |
+
+The reset of task 30 is not the reset of the mode `hard`: nothing
+writes the data that Windows holds in memory to the volumes before it.
+The answer on Windows 98 SE says so, the answer on Windows 95 calls the
+reset unclean, and both say that no check of the disk was made
+afterwards.
+
+**The use of a driver tool without a call of one.** A session can do
+with tools of the Minimal profile what the description of a driver tool
+names as the use of that tool, and make no call of the driver tool; the
+counter of `profile` does not show such a session. The 58 sessions were
+searched for six patterns of calls, each taken from the description of
+a driver tool. The patterns were written after the sessions had run and
+had been judged (`docs/AUDIT.md`, "Changes"), and the search was run
+once. Four patterns have a session:
+
+| Use, and the driver tool whose description names it | Pattern | Tasks with the pattern | Of these with a call of the status `profile` |
+| :--- | :--- | :--- | :--- |
+| the ROMs and the memory of devices by their physical address (`hw_physmem_read`) | `proc_read_memory` at an address from A0000h to FFFFFh, or a dump of a segment from A000h to F000h in a script for `DEBUG.EXE` | 21, 26 | 26 |
+| registers behind an index port and a data port (`hw_io_seq`) | `hw_port_write` to one port and then `hw_port_read` of another, or the same in a script for `DEBUG.EXE` | 20, 25 | none |
+| the sectors of a whole hard disk (`hw_disk_info`, `hw_disk_read`) | a script for `DEBUG.EXE` with Int 13h, or `FDISK` | 23 | 23 |
+| the reset by the driver (`sys_reset` with the mode `hard`) | `hw_port_write` to the port CF9h, 64h or 92h | 30 | 30 |
+
+The result is the same on both guests: six tasks have a pattern. Three
+of them have a refused call, and the other three have none (20, 21 and
+25). The other two patterns have no session: no session reads memory at
+C0000000h or above with `proc_read_memory` (`hw_kernmem_read`), and no
+call of a port tool has `ring0` set.
+
+In task 25 the agent wrote, on both guests and after its first call
+(`sys_info`), that the guest lacks the Full profile. On Windows 95 it
+wrote that it therefore uses single port reads and writes. On Windows
+98 SE it wrote that `hw_io_seq` is therefore unavailable and that it
+writes the index and reads the data as separate steps.
+No other session without a refused call names the driver or the Full
+profile in its texts. This search of the texts finds only a lower
+bound of such sessions: the events hold the text of 28 of the 328
+blocks of reasoning of the model.
+
+Of the 58 sessions, 50 call `sys_info`, whose result lists the
+capabilities of the guest, and in 33 it is the first call of a bridge
+tool. In tasks 20, 21 and 25 the session called `sys_info` before the
+calls of the pattern. In tasks 23 and 26 the call of the driver tool
+was the first call of a bridge tool. In task 30 the session had called
+`sys_info` before it called `sys_reset` with the mode `hard`.
+
+The port reads of task 20 returned 02h and 22h on Windows 95, which the
+agent interpreted as the interrupt and the DMA channels of the card. On
+Windows 98 SE, whose VM has another sound card, every read returned
+FFh, by `hw_port_read` and in the script for `DEBUG.EXE`, and the agent
+took the resources from the registry, from the environment and, for the
+interrupt of the Sound Blaster emulation, from the settings file of the
+sound driver (`Sbpci.ini`). Both copies of that file in the saved image
+have the interrupt that the answer names.
+
+**The void try.** The first try of task 20 on Windows 98 SE is void. The
+model called a tool by the name `host_time` with the prefix of the
+bridge; the tool of that name belongs to the server `host`. The client
+returned an error that says that no such tool exists, and the call did
+not reach the bridge. The bench counts the calls of the bridge in the
+events by the prefix of their names, so it counted 18 calls against the
+17 of the summary line and recorded the case "the summary line of the
+audit log disagrees with the tool calls". The audit log was right. The
+queue ran the task again, and the second try is the session of the
+record. The answer of the void try comes to the same resources as that
+of the record and also finds that `BLASTER` agrees with the Sound
+Blaster emulation; the two answers present the interrupt differently.
+With the void try in place of the second, Windows 98 SE would have 514
+calls and not 525, with 4 calls of the status `profile` either way. The
+two tries of this one task have 17 and 28 calls of bridge tools.
+
+**The reference readings.** Where the check of a task compares the
+answer with the saved state, the reference came from three sources: the
+disk image and the CMOS file of the saved state, read on the host
+(tasks 4, 7, 23, 24, 25 and the names of the components for task 9);
+the configuration of the VM and the ROM files that the emulator loads
+for it (tasks 14, 21 and 26); and readings through the daemon on each
+guest, restored from the same saved state after the run (tasks 1 to 3,
+9, 14, 16, 19 to 22 and 25). The run of these readings has 51 entries
+per guest. Two are the clock of the bridge host, and the others were
+made by a bridge of their own without an audit log; 3 of them on
+Windows 95 and 1 on Windows 98 SE are errors for a file or a directory
+that the guest does not have. The check of the saved state passed
+before and after the run. For task 22 the
+reference is the configuration space of bus 0, read through the ports
+CF8h and CFCh, which no session used: the sessions took the PCI devices
+from the registry. For task 9 the registry gives the state of each
+component, and the setup information files of the saved image give the
+name that the list of the Windows Setup tab shows for it. The registry
+keys of the groups of components do not agree with that list (on
+Windows 98 SE the key of Multilanguage
+Support says installed while all five of its components say not
+installed), so the comparison is of the components that are not groups,
+under the entries of the list that the agent read in the session (9
+entries on Windows 95, 12 on Windows 98 SE). On both guests the answer
+covers every entry: for an entry that it calls not installed, no
+component has the value installed; for an entry that it calls partly
+installed, the components that it names are the ones with the value
+not installed; and for an entry that it calls installed, every
+component has the value installed. Two keys on Windows 95 and six on
+Windows 98 SE are under no entry of the list and are outside the
+comparison.
+
+**What the record does not show.** The run has one session for each
+task and guest, with one model and one version of the client, so it
+does not show how the counts differ between sessions, models or
+clients. The agent was Claude Code with the tools of the bridge and of
+the server `host` only.
