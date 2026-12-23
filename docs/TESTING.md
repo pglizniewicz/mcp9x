@@ -4550,18 +4550,19 @@ replacement of the daemon and no control build, and each lasted 12 to
 ## Milestone A: the installation and the release build (2026-12-22)
 
 This chapter is the record of the work on Milestone A (`PLAN.md`,
-section 9) on 2026-12-22 and 2026-12-23. The chapter describes the
-three switches of `MCP9X.EXE` that install, stop and remove the daemon,
-and the package that a person copies to a Windows machine. It then
-records the checks of the switches under Wine and on the seven systems
-of the bench, `tests/live` with the release build and with the debug
-build on those systems, the restarts of Windows 98 SE after which no
-daemon answered and what was found about them, a run against a daemon
-that was installed from the package alone, and the check of a tool that
-restarts Windows through the daemon. It ends with the counters that the
-bridge keeps for calls that a guest of the Minimal profile cannot run.
-The run on physical hardware is still open; "A real machine" has its
-procedure.
+section 9) on 2026-12-22 and 2026-12-23. The chapter describes the three
+switches of `MCP9X.EXE` that install, stop and remove the daemon, and
+the package that a person copies to a Windows machine. It then records
+the checks of the switches under Wine and on the seven systems of the
+bench, `tests/live` with the release build and with the debug build on
+those systems, the restarts of Windows 98 SE after which no daemon
+answered and what was found about them, a run against a daemon that was
+installed from the package alone, and the check of a tool that restarts
+Windows through the daemon. It then has the counters that the bridge
+keeps for calls that a guest of the Minimal profile cannot run. The last
+two sections before the list of what is not covered have the procedure
+for a real machine and the record of one run by that procedure on a
+machine with Windows 98 SE.
 
 ### The switches `/install`, `/stop` and `/uninstall`
 
@@ -6126,13 +6127,13 @@ above. In both runs `/install /quiet` was started through the test
 daemon. An `/install` of the release build typed at Start > Run was
 followed by a restart through the daemon only in the runs of
 `tools/install_check.py`, whose step 9 sends `SYS_RESET` with `force`
-("The check on a guest"). No run has the release build, the typed
-`/install` and a restart by `tools/restart_check.py`. At the end of
+("The check on a guest"). No run on the bench has the release build, the
+typed `/install` and a restart by `tools/restart_check.py`; the run on a
+real machine has all three ("The run on a real machine"). At the end of
 each run `/install /quiet` of the test daemon was run through the
 package daemon, the five files of the directory (the four and
-`MCP9X.LOG`) and the directory were deleted through the test daemon,
-and the guest reached the screen "It's now safe to turn off your
-computer".
+`MCP9X.LOG`) and the directory were deleted through the test daemon, and
+the guest reached the screen "It's now safe to turn off your computer".
 
 **The UI tests after a key press.** Windows 98 and Me restrict
 `SetForegroundWindow`: a process in the background cannot set the
@@ -6242,15 +6243,15 @@ tasks. Addresses above the first megabyte were not read.
 
 ### A real machine
 
-The run on physical hardware is still open; this section has its
-procedure. It uses the release build and the files of the package, and
-no file of the bench has to be on the machine. "A daemon installed from
-the package alone" records a run of steps 1 to 3, 6 and 7 on a VM, with
-an earlier build; in place of step 4 that run shut the machine down and
-started it again. "A restart through the daemon:
-`tools/restart_check.py`" records step 5 on the seven systems with the
-debug build, and three restarts on Windows 98 SE with the release build
-of the package.
+This section has the procedure of the run on physical hardware; "The run
+on a real machine" records the run of 2026-12-23. The procedure uses the
+release build and the files of the package, and no file of the bench has
+to be on the machine. "A daemon installed from the package alone"
+records a run of steps 1 to 3, 6 and 7 on a VM, with an earlier build;
+in place of step 4 that run shut the machine down and started it again.
+"A restart through the daemon: `tools/restart_check.py`" records step 5
+on the seven systems with the debug build, and three restarts on Windows
+98 SE with the release build of the package.
 
 **Before the run.** The machine has Windows 95, 98 or Me, a network card
 with TCP/IP, and an address that the bridge host reaches. It is at its
@@ -6399,10 +6400,101 @@ run:
 Do not run `/install` before the readings are taken: it writes the
 value again and starts a daemon.
 
+### The run on a real machine
+
+2026-12-23, by the procedure of "A real machine", with one person at the
+machine. The data are in `.cache/bench/ma/hw1/` (not in the repository).
+
+| | |
+| :--- | :--- |
+| System | Windows 98 SE, 4.10.2222 A, ANSI code page 1250, OEM code page 852 |
+| Board and BIOS | Abit BE6-II; the registry has the BIOS as Award, `I440BX-W977(BE6-II v1.1 / BF6)`, 12/03/01 |
+| Processor, memory | Intel, family 6, model 8, stepping 6; 256 MB |
+| Sound | a Crystal TidalWave32 card; a USB audio device; driver files of an AdLib ASB64 card that had been removed from the machine |
+| Build | `MCP9X.EXE` with the checksum `b1747327dfccc45eec2159f659a4cdabe5cf3b1e5f5ce08ad04fb62c79d3da9b`, the same for the file of step 1, for a copy read back from the share and for the installed file read through the daemon |
+
+| Step | Result |
+| :--- | :--- |
+| 2, `/install` typed at Start > Run | the box "MCP9X is installed and running." after about 2 s (estimated by the person, not timed). A window was seen before it for too short a time to read. The worker listened 0.36 s after its start |
+| 3, `tests/live` | 287 passed, 33 skipped, 1 failed, in 216 s. The failure was in the test (below); the corrected test passed in a run of only that test |
+| 4, restart from the Start menu | first try: stopped by a fatal exception in a sound driver (below). Second try, from a new run of Windows: the port did not respond from 14:06:17, and the daemon of the new run responded at 14:06:56 without a command; `test_sys.py` 42 passed, 11 skipped |
+| 5, `tools/restart_check.py` | exit status 0, "the daemon of a new run of Windows answers after 46.0 s"; Windows had started the daemon that got the request, and its worker had run for 67 s |
+| 6, `/stop` and a start without a switch | no window; connections refused from 14:12:17 and accepted from 14:12:36. The log has `net: stop requested` and `worker: exit code 0` |
+| 7, `/uninstall` | the box "MCP9X is stopped and will not start with Windows."; a window was seen before it for too short a time to read. Connections refused from 14:33:17, and still after a restart of Windows |
+
+The machine was started again four times in the run. After each of the
+three starts before `/uninstall`, Windows had started the daemon; its
+worker started at the tick counts 19900, 18820 and 18533 and listened
+0.5 to 0.6 s later. At the first of the three, a session was open while
+no `EXPLORER.EXE` ran yet.
+
+**The skipped tests.** 29 need the debug build, 3 need the write classes
+for ports and sectors, and 1 takes 12 minutes and needs `--long-tests`.
+
+**The failed test.** `test_registry_editor_tree_list_and_dialog` of
+`tests/live/test_ui.py` looked in the tree of the Registry Editor for an
+item with the text `Software`. On this machine the key is
+`HKEY_CURRENT_USER\SOFTWARE`. The registry ignores the case of a key
+name, and so do the tools of the bridge that follow a path in the tree;
+but the assertion compared the case. The corrected assertion ignores it.
+The complete `tests/live` was not run again after the change.
+
+**The fatal exception.** The first restart of step 4 stopped at a blue
+screen, "A fatal exception 0D has occurred at 2E4F:00005826", with the
+standard text "The current application will be terminated". At first the
+port of the daemon accepted connections and the worker did not respond;
+from 13:46:34 connections were refused. After Enter the shutdown did not
+continue: the desktop was there without icons and without the task bar,
+and at 13:47:48 the daemon responded again with the same worker. A
+16-bit program that reads the global heap through TOOLHELP, started
+through the daemon, gave these readings in the same run of Windows:
+
+* Selector 2E4F is the first segment of `ASB16WAV.DRV`, "AdLib ASB Audio
+  Driver" 2.61 of 1996. The instruction at 5826h is a far call through
+  a pointer at 415Eh of the driver's data segment. That pointer was
+  0000:0000 when it was read, after the exception.
+* `SYSTEM.INI` and the keys of the sound devices do not name the driver.
+  Under `Controls Folder\Power\shellex\PropertySheetHandlers` the key
+  "AdLib Multimedia Power Control Panel Extension" names, through its
+  class id, `ASBPOWR.DLL`, a file that has the texts `ASB16WAV.DRV` and
+  "Crystal Sound Hardware".
+
+The person had opened Power in the Control Panel before step 3, to turn
+the standby off as "Before the run" asks. Power had failed when it
+opened, and again on the tab with the name "Crystal ...". Power was thus
+failing before the tests ran; which module failed then was not read. The
+person also said that this machine had failed at a shutdown before MCP9X
+was on it. In the next two runs of Windows, in which nobody opened
+Power, the driver was not in the list of the 16-bit modules (read at
+14:01 and 14:02 in the first and at 14:07 in the second), and both
+restarts from them (step 4 and step 5) completed. The person saw no blue
+screen in these two restarts or in the one after `/uninstall`. The
+reading that opening Power loads the driver, and that the loaded driver
+stops the shutdown, fits all of this. It was not tested by opening Power
+again.
+
+A request of `tools/restart_check.py` in the run of Windows with the
+loaded driver, sent because the machine had no shell and did not respond
+to Ctrl+Alt+Del, ended at the same exception at the same address. After
+Enter the screen was empty, and after 3 minutes the person pressed the
+reset button. The tool ended with 0 after 355.7 s: it checks that a new
+run of Windows responds and does not check what started that run. This
+request is not the one of step 5.
+
+**What the run shows and what it does not.** It is one run on one
+machine with Windows 98 SE. It is the first with a typed `/install` of
+the release build and an unforced restart by `tools/restart_check.py`
+together. The second restart of step 4 and the restarts of steps 5 and 7
+completed, without the hang that the emulated Windows 98 SE machines
+showed at some restarts. Three restarts are too few to compare with a
+rate of 6 in 110.
+
 ### Not covered by this chapter
 
-* The run on a real machine (`PLAN.md`, section 8). "A real machine"
-  has its procedure.
+* A real machine with one of the other six systems, and a second real
+  machine: "The run on a real machine" is one run on Windows 98 SE.
+* A test that opens Power on purpose to reproduce the failure of the
+  AdLib driver ("The run on a real machine").
 * The cause of the hung restarts of Windows 98 SE on the bench ("A
   restart of Windows 98 SE after which the machine did not start"):
   no line of the emulator's source was found that explains the
@@ -6412,14 +6504,15 @@ value again and starts a daemon.
   its recompiler, with another emulated machine or with another of
   the seven systems, and which code the other five systems run for
   the reset was not read.
-* `tools/restart_check.py` against the release build on six of the
-  seven systems: the check on the seven systems ran against the debug
-  build that the guests had installed, and with the release build of
-  the package the tool made three restarts, all on Windows 98 SE, one
-  of them through a daemon that Windows had started from `RunServices`
-  ("A restart through the daemon: `tools/restart_check.py`"). Step 9
-  of `tools/install_check.py` sends the same request, with `force`, to
-  the release build.
+* `tools/restart_check.py` against the release build on six of the seven
+  systems: the check on the seven systems ran against the debug build
+  that the guests had installed, and with the release build of the
+  package the tool made three restarts on the bench and the one of step
+  5 on the real machine, all on Windows 98 SE, two of them through a
+  daemon that Windows had started from `RunServices` ("A restart through
+  the daemon: `tools/restart_check.py`"). Step 9 of
+  `tools/install_check.py` sends the same request, with `force`, to the
+  release build.
 * Of the lines with which `tools/restart_check.py` ends with 1, the
   runs on the guests produced only "no daemon answered at the end of
   the N s". The line "no restart was requested" was seen with an

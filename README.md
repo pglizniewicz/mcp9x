@@ -14,16 +14,17 @@ measurements with a blocked `Win16Mutex`.
 
 ## Status
 
-The exit checks of phases 0 to 3 of `PLAN.md` are met: the Ring 3
-daemon and the bridge with the tools for windows, menus, controls, screen
+The exit checks of phases 0 to 3 of `PLAN.md` are met: the Ring 3 daemon
+and the bridge with the tools for windows, menus, controls, screen
 capture and input, the registry, files, processes, ports, volume sectors
 and COM automation (`IDispatch`) pass them in 86Box and, for the
 commands that Wine supports, under Wine. The tests ran on Windows 95
 retail (4.00.950), Windows 95 OSR2, Windows 98, Windows 98 SE, the
-Polish Windows 98 SE and Windows Me (`docs/TESTING.md`,
-"The full test set"). The daemon has not run on physical hardware. The
-Ring 0 driver `MCP9X.VXD` (phase 4) and the serial emergency channel
-(phase 5) are not built.
+Polish Windows 98 SE and Windows Me (`docs/TESTING.md`, "The full test
+set"). On physical hardware the daemon ran on one machine, with Windows
+98 SE (`docs/TESTING.md`, "The run on a real machine"). The Ring 0
+driver `MCP9X.VXD` (phase 4) and the serial emergency channel (phase 5)
+are not built.
 
 The daemon and the bridge are at version 0.1 (`DAEMON_VERSION` in
 `proto/mcp9x.def`, `version` in `bridge/pyproject.toml`); version 1.0 is
