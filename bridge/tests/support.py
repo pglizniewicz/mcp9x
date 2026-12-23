@@ -102,8 +102,17 @@ def tool_commands(guest: FakeGuest) -> list[int]:
     return [command for command, _req_id in guest.requests if command >= 0x100]
 
 
-def audit_lines(path: Path) -> list[dict[str, Any]]:
-    """The records of an audit log file."""
+def _audit_records(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+
+
+def audit_lines(path: Path) -> list[dict[str, Any]]:
+    """The records of the calls in an audit log file."""
+    return [record for record in _audit_records(path) if "summary" not in record]
+
+
+def audit_summaries(path: Path) -> list[dict[str, Any]]:
+    """The counters that each closed bridge wrote to an audit log file."""
+    return [record["summary"] for record in _audit_records(path) if "summary" in record]

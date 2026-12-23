@@ -36,7 +36,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from . import health, proto, uimsg
-from .audit import STATUS_OK, AuditLog
+from .audit import STATUS_OK, STATUS_PROFILE, AuditLog
 from .client import GuestClient
 from .config import Config
 from .errors import (
@@ -46,7 +46,7 @@ from .errors import (
     GuestUnavailable,
     RequestTimeout,
 )
-from .sysmsg import SessionInfo
+from .sysmsg import CAP_NAMES, SessionInfo, names_of
 from .text import PayloadError
 
 # A tool that changes nothing on the guest.
@@ -105,6 +105,16 @@ _CAPABILITY_TEXT = {
     ),
 }
 
+# The capabilities that a daemon of the Minimal profile does not report:
+# the driver of the Full profile gives them, and its serial add-on.
+FULL_PROFILE_CAPS = (
+    proto.CAP_VXD_DYNAMIC
+    | proto.CAP_VXD_STATIC
+    | proto.CAP_SERIAL
+    | proto.CAP_HW_PHYSMEM
+    | proto.CAP_HW_DISK
+)
+
 _WIN32_TEXT = {
     2: "file or name not found",
     3: "path not found",
@@ -155,6 +165,10 @@ _T = TypeVar("_T")
 
 class Refusal(Exception):
     """The bridge refused the call before it sent the request."""
+
+
+class ProfileRefusal(Refusal):
+    """The guest lacks a capability of the Full profile that the tool needs."""
 
 
 class ToolFailure(Exception):
@@ -458,6 +472,14 @@ class Bridge:
 
     @staticmethod
     def check_session(session: SessionInfo, write_class: int, caps: int) -> None:
+        profile = caps & ~session.caps & FULL_PROFILE_CAPS
+        if profile:
+            names = ", ".join(names_of(profile, CAP_NAMES))
+            raise ProfileRefusal(
+                "This guest cannot run the tool: the tool needs the Full "
+                "profile (the driver MCP9X.VXD on the guest), and the hello of "
+                f"the daemon lacks {names}. Nothing was sent to the guest."
+            )
         for bit, reason in _CAPABILITY_TEXT.items():
             if caps & bit and not session.caps & bit:
                 raise Refusal(
@@ -532,6 +554,8 @@ class Bridge:
                 detail=f"{sent} request(s) sent, {answered} answered",
             )
             raise
+        except ProfileRefusal as exc:
+            raise fail(exc, STATUS_PROFILE, str(exc)) from exc
         except Refusal as exc:
             raise fail(exc, "refused", str(exc)) from exc
         except ToolFailure as exc:
@@ -626,6 +650,9 @@ class Bridge:
             # request and the margin, by the clock of the host.
             "guest_clock_questions": client.clock_questions,
             "unsupported_calls": dict(self.audit.unsupported),
+            # Calls that the bridge refused for a capability of the Full
+            # profile that the guest lacks.
+            "profile_refusals": dict(self.audit.profile),
         }
 
 

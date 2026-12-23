@@ -14,6 +14,7 @@ from typing import Any, TextIO
 import pytest
 from fakeguest import FakeGuest
 from mcp import Client, StdioServerParameters, stdio_client
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 from mcp9x_bridge import health, proto, server
 from mcp9x_bridge.audit import AuditLog
@@ -22,7 +23,7 @@ from mcp9x_bridge.config import ENV_CONFIG, Config
 from mcp9x_bridge.errors import ConnectionLost
 from mcp9x_bridge.runtime import Answer, Bridge, Guest, OutcomeUnknown, Refusal
 from mcp9x_bridge.text import pack_u32
-from support import audit_lines, sent, wait_until
+from support import audit_lines, audit_summaries, sent, tool_commands, wait_until
 
 TOOL_NAMES = ["sys_health", "sys_info", "sys_ping"]
 
@@ -120,6 +121,7 @@ async def test_sys_health_of_a_healthy_guest(guest: FakeGuest) -> None:
     assert result["bridge"]["reconnects"] == 0
     assert result["bridge"]["guest_clock_questions"] == 0
     assert result["bridge"]["unsupported_calls"] == {}
+    assert result["bridge"]["profile_refusals"] == {}
 
 
 async def test_sys_health_during_a_ui_stall(guest: FakeGuest) -> None:
@@ -197,13 +199,75 @@ async def test_tool_calls_are_counted_in_the_audit_log(
         await mcp_client.call_tool("sys_health", {})
         await guest.stop()
         await mcp_client.call_tool("sys_ping", {})
-    assert audit.counters() == {
+    counters = {
         "calls": 4,
         "by_status": {"OK": 3, "unavailable": 1},
         "unsupported": {},
+        "profile": {},
     }
-    # Read-only calls are counted; they are not written to the file.
-    assert not (tmp_path / "audit.jsonl").exists()
+    assert audit.counters() == counters
+    # Read-only calls are counted and have no line of their own; the
+    # bridge wrote the counters when it closed.
+    assert audit_lines(tmp_path / "audit.jsonl") == []
+    assert audit_summaries(tmp_path / "audit.jsonl") == [counters]
+
+
+async def test_call_that_needs_the_full_profile_is_refused_and_counted(
+    guest: FakeGuest, tmp_path: Path
+) -> None:
+    """The hello of the fake daemon has the capabilities of the Minimal profile."""
+    log = tmp_path / "audit.jsonl"
+    bridge = Bridge(config_for(guest), audit=AuditLog(log))
+    guest.caps &= ~proto.CAP_COM
+
+    async def body(_session: Guest) -> None:
+        raise AssertionError("the body of a refused call ran")
+
+    try:
+        with pytest.raises(ToolError) as physmem:
+            await bridge.run(
+                "hw_physmem_read",
+                {"address": 0xA0000},
+                body,
+                caps=proto.CAP_HW_PORT | proto.CAP_HW_PHYSMEM,
+            )
+        with pytest.raises(ToolError) as both:
+            await bridge.run(
+                "hw_disk_read",
+                {"lba": 0},
+                body,
+                caps=proto.CAP_VXD_DYNAMIC | proto.CAP_HW_DISK,
+            )
+        # A capability that the Minimal profile has too, missing in this
+        # hello: the refusal is not one of the profile.
+        with pytest.raises(ToolError) as com:
+            await bridge.run("com_create", {"class": "X"}, body, caps=proto.CAP_COM)
+        counters = {
+            "calls": 3,
+            "by_status": {"profile": 2, "refused": 1},
+            "unsupported": {},
+            "profile": {"hw_physmem_read": 1, "hw_disk_read": 1},
+        }
+        assert bridge.audit.counters() == counters
+        assert bridge.status()["profile_refusals"] == counters["profile"]
+    finally:
+        await bridge.close()
+    assert str(physmem.value) == (
+        "This guest cannot run the tool: the tool needs the Full profile (the "
+        "driver MCP9X.VXD on the guest), and the hello of the daemon lacks "
+        "CAP_HW_PHYSMEM. Nothing was sent to the guest."
+    )
+    assert "lacks CAP_VXD_DYNAMIC, CAP_HW_DISK." in str(both.value)
+    assert "the Full profile" not in str(com.value)
+    assert tool_commands(guest) == []
+    assert [
+        (line["tool"], line["status"], line["arguments"], line["destructive"])
+        for line in audit_lines(log)
+    ] == [
+        ("hw_physmem_read", "profile", {"address": 0xA0000}, False),
+        ("hw_disk_read", "profile", {"lba": 0}, False),
+    ]
+    assert audit_summaries(log) == [counters]
 
 
 async def test_call_that_the_client_gives_up_is_written_to_the_audit_log(

@@ -2,11 +2,23 @@
 
 Every call of a tool that changes the guest is written with its
 arguments, one JSON object per line; its line has `destructive` true,
-also for a tool whose annotation is not the destructive hint. The log
-also counts the calls that were refused with
-E_UNSUPPORTED, per tool: the count measures how often the profile of the
-guest lacked a feature. Such a refusal is written as a line too, so the
-count can be made again from the file.
+also for a tool whose annotation is not the destructive hint.
+
+The log also counts, per tool, the calls that did not run for lack of a
+feature, in two counters:
+
+* `profile`: the bridge refused the call because the hello of the guest
+  lacks a capability that only the Full profile gives. Such a call has
+  the status "profile". This count, against the number of all calls, is
+  the measure of how far the Minimal profile reaches (PLAN.md,
+  Milestone A).
+* `unsupported`: the daemon answered E_UNSUPPORTED. The daemon gives
+  that status also to a command that the Windows version of the guest
+  cannot serve and to a command that the build does not know, so this
+  count is not a count of profile refusals.
+
+A call of either kind is written as a line too, so both counts can be
+made again from the file.
 
 Line format:
 
@@ -17,6 +29,16 @@ Line format:
 the bridge such as "unavailable". A call that the MCP client gave up while
 it ran has the status "cancelled". A `detail` key is present when the
 caller gave one.
+
+A call that only reads and that ran has no line. The number of all calls
+is in the line that `close` writes, with the counters of the bridge
+process:
+
+    {"ts": "2026-12-22T17:00:00.000+00:00",
+     "summary": {"calls": 412, "by_status": {"OK": 409, "profile": 3},
+                 "unsupported": {}, "profile": {"hw_physmem_read": 3}}}
+
+A bridge process that is ended by force writes no such line.
 """
 
 from __future__ import annotations
@@ -30,6 +52,7 @@ from pathlib import Path
 
 STATUS_OK = "OK"
 STATUS_UNSUPPORTED = "E_UNSUPPORTED"
+STATUS_PROFILE = "profile"
 
 
 def _jsonable(value: object) -> object:
@@ -50,7 +73,7 @@ class AuditLog:
 
     With `path` None nothing is written; the counters still work.
     `log_all` writes a line for every call, not only for destructive calls
-    and E_UNSUPPORTED refusals.
+    and for the calls that the two feature counters count.
     """
 
     def __init__(
@@ -64,9 +87,12 @@ class AuditLog:
         self.log_all = log_all
         self._clock = clock
         self._fd: int | None = None
-        # Calls per status name, and E_UNSUPPORTED refusals per tool.
+        # Calls per status name; per tool, the E_UNSUPPORTED answers of
+        # the daemon and the profile refusals of the bridge.
         self.statuses: Counter[str] = Counter()
         self.unsupported: Counter[str] = Counter()
+        self.profile: Counter[str] = Counter()
+        self._summarized = False
 
     def record(
         self,
@@ -81,9 +107,12 @@ class AuditLog:
         self.statuses[status] += 1
         if status == STATUS_UNSUPPORTED:
             self.unsupported[tool] += 1
+        elif status == STATUS_PROFILE:
+            self.profile[tool] += 1
         if self.path is None:
             return
-        if not (destructive or self.log_all or status == STATUS_UNSUPPORTED):
+        counted = status in (STATUS_UNSUPPORTED, STATUS_PROFILE)
+        if not (destructive or self.log_all or counted):
             return
         entry: dict[str, object] = {
             "ts": self._clock().isoformat(timespec="milliseconds"),
@@ -105,9 +134,19 @@ class AuditLog:
             "calls": sum(self.statuses.values()),
             "by_status": dict(self.statuses),
             "unsupported": dict(self.unsupported),
+            "profile": dict(self.profile),
         }
 
     def close(self) -> None:
+        """Writes the summary line of a log with calls and closes the file."""
+        if self.path is not None and self.statuses and not self._summarized:
+            self._summarized = True
+            entry = {
+                "ts": self._clock().isoformat(timespec="milliseconds"),
+                "summary": self.counters(),
+            }
+            line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
+            self._write(self.path, line.encode("utf-8") + b"\n")
         if self._fd is not None:
             os.close(self._fd)
             self._fd = None
