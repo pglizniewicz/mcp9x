@@ -6471,7 +6471,13 @@ restarts from them (step 4 and step 5) completed. The person saw no blue
 screen in these two restarts or in the one after `/uninstall`. The
 reading that opening Power loads the driver, and that the loaded driver
 stops the shutdown, fits all of this. It was not tested by opening Power
-again.
+again with the key in place.
+
+After the run the key "AdLib Multimedia Power Control Panel Extension"
+was deleted from the registry at the request of the person. Power then
+opened without a failure, the driver was not in the list of the 16-bit
+modules while the window of Power was open, and the next restart of
+Windows completed without a blue screen.
 
 A request of `tools/restart_check.py` in the run of Windows with the
 loaded driver, sent because the machine had no shell and did not respond
@@ -6493,8 +6499,8 @@ rate of 6 in 110.
 
 * A real machine with one of the other six systems, and a second real
   machine: "The run on a real machine" is one run on Windows 98 SE.
-* A test that opens Power on purpose to reproduce the failure of the
-  AdLib driver ("The run on a real machine").
+* A test that opens Power with the registry key of the AdLib driver in
+  place, to reproduce the failure ("The run on a real machine").
 * The cause of the hung restarts of Windows 98 SE on the bench ("A
   restart of Windows 98 SE after which the machine did not start"):
   no line of the emulator's source was found that explains the
