@@ -1,0 +1,67 @@
+/*
+ * mcp9x.rc - the resources of MCP9X.EXE: the version resource and the
+ * status window of /install and /uninstall.
+ *
+ * obj/version.h has the version numbers; the Makefile writes it from
+ * DAEMON_VERSION of proto/mcp9x.def. The Comments value carries the
+ * notice of the Open Watcom C runtime that the program contains
+ * (README.md, "License"). The debug build is compiled with MCP9X_DEBUG.
+ *
+ * The text is in code page 1252 (block 040904E4), so the name in the
+ * copyright line has no diacritic.
+ */
+#include <windows.h>
+#include "version.h"
+#include "resid.h"
+
+/*
+ * The status window (super.c): a caption, one text of two lines, no
+ * button and no system menu. It is a topmost window, as the boxes are.
+ * tools/install_check.py tells it from a box by its height: a box has a
+ * row with a button.
+ */
+IDD_STATUS DIALOGEX 0, 0, 230, 32
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_VISIBLE
+EXSTYLE WS_EX_TOPMOST
+CAPTION "MCP9X"
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT "", IDC_STATUS_TEXT, 8, 8, 214, 16
+END
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     VER_MAJOR, VER_MINOR, 0, 0
+PRODUCTVERSION  VER_MAJOR, VER_MINOR, 0, 0
+FILEFLAGSMASK   0x3FL
+#ifdef MCP9X_DEBUG
+FILEFLAGS       VS_FF_DEBUG
+#else
+FILEFLAGS       0x0L
+#endif
+FILEOS          VOS__WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904E4"
+        BEGIN
+#ifdef MCP9X_DEBUG
+            VALUE "FileDescription",  "MCP9X daemon (debug build)\0"
+#else
+            VALUE "FileDescription",  "MCP9X daemon\0"
+#endif
+            VALUE "FileVersion",      VER_TEXT
+            VALUE "InternalName",     "MCP9X\0"
+            VALUE "OriginalFilename", "MCP9X.EXE\0"
+            VALUE "ProductName",      "mcp9x\0"
+            VALUE "ProductVersion",   VER_TEXT
+            VALUE "LegalCopyright",   "Copyright (c) 2026 Piotr Glizniewicz, MIT License\0"
+            VALUE "Comments",         "https://github.com/pglizniewicz/mcp9x. Contains the C runtime library of Open Watcom, under the Sybase Open Watcom Public License 1.0; its source code is available under that license from https://github.com/open-watcom/open-watcom-v2\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1252
+    END
+END

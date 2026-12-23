@@ -78,6 +78,18 @@ def type_text(auto, text, per_key=0.06):
         time.sleep(per_key / 2)
 
 
+def taskbar_colour(r, g, b):
+    """Whether a pixel has the face colour of the taskbar.
+
+    Windows 95 and 98 draw it in the grey 192, which a 6-bit palette
+    gives as 194. Windows Me draws it in (212, 208, 200); a screen of
+    16-bit colour gave (213, 205, 197).
+    """
+    if r == g == b:
+        return 186 <= r <= 198
+    return 208 <= r <= 216 and 202 <= g <= 210 and 194 <= b <= 202
+
+
 def classify(path):
     """Words for what a screenshot of a Windows 9x guest shows."""
     from PIL import Image
@@ -102,8 +114,7 @@ def classify(path):
         words.append("safe")
     if h >= 480:
         row = [px[x, h - 12] for x in range(0, w, 2)]
-        # The taskbar grey is 192 or, through a 6-bit palette, 194.
-        if sum(1 for r, g, b in row if r == g == b and 186 <= r <= 198) > len(row) * 0.5:
+        if sum(1 for r, g, b in row if taskbar_colour(r, g, b)) > len(row) * 0.5:
             words.append("desktop")
         for y in range(h - 30):
             run = sum(1 for x in range(0, w, 2)

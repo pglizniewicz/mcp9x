@@ -15,6 +15,7 @@
 #include "comwire.h"
 #include "frame.h"
 #include "ini.h"
+#include "instwait.h"
 #include "sha256.h"
 
 static int s_checks;
@@ -567,6 +568,50 @@ static void test_comwire(void)
     CHECK(!cw_read(&r, &v));
 }
 
+/* What /install concludes from the result of the worker (PLAN.md 3.2). */
+static void test_instwait(void)
+{
+    const u32 limit = 35000;
+
+    /* No result: the wait goes on until the limit or the end of the
+       supervisor. */
+    CHECK(inst_verdict(SH_LISTEN_NONE, 0, 0, 0, limit) == INST_WAIT);
+    CHECK(inst_verdict(SH_LISTEN_NONE, 0, 0, limit - 1, limit) == INST_WAIT);
+    CHECK(inst_verdict(SH_LISTEN_NONE, 0, 0, limit, limit) == INST_NO_RESULT);
+    CHECK(inst_verdict(SH_LISTEN_NONE, 0, 1, 100, limit) == INST_NO_RESULT);
+    /* A port in use is no result before the limit. A worker that still
+       tries the port at the limit: the port is in use. */
+    CHECK(inst_verdict(SH_LISTEN_BUSY, 10048, 0, 29999, limit) == INST_WAIT);
+    CHECK(inst_verdict(SH_LISTEN_BUSY, 0, 0, 29999, limit) == INST_WAIT);
+    CHECK(inst_verdict(SH_LISTEN_BUSY, 10048, 0, limit, limit) == INST_PORT_IN_USE);
+    CHECK(inst_verdict(SH_LISTEN_BUSY, 10048, 1, 5000, limit) == INST_NO_RESULT);
+    CHECK(inst_verdict(SH_LISTEN_BUSY, 10048, 1, limit, limit) == INST_NO_RESULT);
+    /* A result counts before the limit and before the end of the
+       supervisor. */
+    CHECK(inst_verdict(SH_LISTEN_OPEN, 0, 0, 500, limit) == INST_OK);
+    CHECK(inst_verdict(SH_LISTEN_OPEN, 0, 1, limit + 1, limit) == INST_OK);
+    CHECK(inst_verdict(SH_LISTEN_FAILED, 10049, 0, 300, limit) == INST_BAD_ADDRESS);
+    CHECK(inst_verdict(SH_LISTEN_FAILED, 10048, 0, 30500, limit) == INST_PORT_IN_USE);
+    CHECK(inst_verdict(SH_LISTEN_FAILED, 10048, 1, limit + 1, limit) == INST_PORT_IN_USE);
+    CHECK(inst_verdict(SH_LISTEN_FAILED, 10050, 0, 300, limit) == INST_WINSOCK);
+    /* "failed" with the error 0 is a read while the supervisor clears the
+       fields: no result. */
+    CHECK(inst_verdict(SH_LISTEN_FAILED, 0, 0, 300, limit) == INST_WAIT);
+    CHECK(inst_verdict(SH_LISTEN_FAILED, 0, 0, limit, limit) == INST_NO_RESULT);
+    CHECK(inst_verdict(SH_LISTEN_FAILED, 0, 1, 300, limit) == INST_NO_RESULT);
+    /* The values are the exit statuses of /install. */
+    CHECK(INST_OK == 0 && INST_NO_RESULT == 3 && INST_BAD_ADDRESS == 4);
+    CHECK(INST_PORT_IN_USE == 5 && INST_WINSOCK == 6);
+
+    CHECK(inst_seconds_left(0, 30000) == 30);
+    CHECK(inst_seconds_left(1, 30000) == 30);
+    CHECK(inst_seconds_left(1000, 30000) == 29);
+    CHECK(inst_seconds_left(3000, 30000) == 27);
+    CHECK(inst_seconds_left(29001, 30000) == 1);
+    CHECK(inst_seconds_left(30000, 30000) == 0);
+    CHECK(inst_seconds_left(40000, 30000) == 0);
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : "tests/vectors";
@@ -580,6 +625,7 @@ int main(int argc, char **argv)
     test_ini();
     test_comvalues(dir);
     test_comwire();
+    test_instwait();
     printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;
 }

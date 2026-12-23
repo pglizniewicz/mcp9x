@@ -3,10 +3,13 @@
  *
  *   MCP9X.EXE             the supervisor (this is what RunServices starts)
  *   MCP9X.EXE /worker     the worker process; started by the supervisor
- *   MCP9X.EXE /install    write the RunServices value and start
+ *   MCP9X.EXE /install    write the RunServices value, stop a daemon
+ *                         that runs, start this one and wait until it
+ *                         listens
  *   MCP9X.EXE /uninstall  remove the value and stop
  *   MCP9X.EXE /stop       stop the running daemon
- *   /quiet                with /install or /uninstall: no message box
+ *   /quiet                with /install or /uninstall: no status window and no
+ *                         message box
  */
 #include "mcp9x.h"
 

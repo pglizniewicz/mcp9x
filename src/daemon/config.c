@@ -14,9 +14,12 @@
  *                       it gives up; a worker that has served for 60 s
  *                       starts the count again
  *
- *   [write]             write classes, all off by default (PLAN.md 6)
- *   Port=0  PhysMem=0  Sector=0  ProcMem=0
- *   General=1           registry, file and process changes
+ *   [write]             write classes (PLAN.md 6); the first four are off by
+ *   Port=0  PhysMem=0   default
+ *   Sector=0  ProcMem=0
+ *   General=1           registry, file, process and COM changes and
+ *                       SYS_RESET; the bridge applies it to its window and
+ *                       input tools as well
  */
 #include "ini.h"
 #include "mcp9x.h"

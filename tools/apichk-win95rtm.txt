@@ -76,6 +76,7 @@ kernel32!SetEvent OK
 kernel32!SetFilePointer OK
 kernel32!Sleep OK
 kernel32!TerminateProcess OK
+kernel32!UnmapViewOfFile OK
 kernel32!WaitForMultipleObjects OK
 kernel32!WaitForSingleObject OK
 advapi32!RegCloseKey OK
@@ -86,6 +87,9 @@ advapi32!RegSetValueExA OK
 user32!DispatchMessageA OK
 user32!FindWindowA OK
 user32!MessageBoxA OK
+user32!CreateDialogParamA OK
+user32!DestroyWindow OK
+user32!SetDlgItemTextA OK
 user32!MsgWaitForMultipleObjects OK
 user32!PeekMessageA OK
 user32!TranslateMessage OK

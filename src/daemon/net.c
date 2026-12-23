@@ -897,11 +897,25 @@ int net_run(void)
         /* No supervisor (a worker started by hand): own stop event. */
         s_stop = CreateEventA(NULL, TRUE, FALSE, NAME_STOP);
     }
-    err = tp_open(30000);
+    /* The result goes into the shared memory for /install (instwait.h).
+       A first try without a wait shows whether the port is in use. That
+       is not yet an error: the port of a worker that has just ended is
+       in use for a moment too. */
+    err = tp_open(0);
+    if ((u32)err == INST_WSAEADDRINUSE) {
+        tp_close();
+        g_shared->listen_error = (DWORD)err;
+        g_shared->listen_state = SH_LISTEN_BUSY;
+        err = tp_open(BIND_RETRY_MS);
+    }
     if (err != 0) {
+        g_shared->listen_error = (DWORD)err;
+        g_shared->listen_state = SH_LISTEN_FAILED;
         log_text_u("net: cannot listen, Winsock error ", (u32)err);
         return EXIT_BIND;
     }
+    g_shared->listen_error = 0;
+    g_shared->listen_state = SH_LISTEN_OPEN;
     log_text_u("net: listening on port ", g_cfg.port);
 
     for (;;) {

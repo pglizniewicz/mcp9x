@@ -63,7 +63,13 @@ const char *config_error_text(int code);
 
 /* ---- shared with the supervisor ---------------------------------- */
 
+#include "instwait.h"
+
 #define SHARED_MAGIC 0x53583943UL
+
+/* How long a worker tries, at its start, to bind a port that is in use
+   (net_run). */
+#define BIND_RETRY_MS 30000UL
 
 typedef struct {
     DWORD         magic;
@@ -71,6 +77,12 @@ typedef struct {
     DWORD         worker_pid;
     DWORD         restarts;     /* workers started after the first one */
     DWORD         last_exit;    /* exit code of the previous worker */
+    /* The result of the worker's start for /install (instwait.h). The net
+       thread writes the error before the state. The supervisor clears
+       both before it starts a worker, and /install clears them in a block
+       that is left from a daemon that it stopped. */
+    DWORD         listen_state; /* SH_LISTEN_* */
+    DWORD         listen_error; /* Winsock error of the last try */
 } Shared;
 
 extern Shared *g_shared;

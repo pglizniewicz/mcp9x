@@ -29,7 +29,7 @@ kernel32!GetCurrentThreadId            ?  # CRT thread data
 kernel32!GetFileType                   ?  # CRT handle init
 kernel32!GetModuleFileNameA            ?  # CRT startup (argv[0]); path of MCP9X.EXE (config.c); module of an unhandled exception (worker.c)
 kernel32!GetModuleFileNameW            ?  # CRT startup; exported by the KERNEL32.DLL of Windows 95 RTM (a stub on 9x)
-kernel32!GetModuleHandleA              ?  # CRT startup; RegisterServiceProcess lookup (worker.c)
+kernel32!GetModuleHandleA              ?  # CRT startup; RegisterServiceProcess lookup (worker.c); module of the status window (super.c)
 kernel32!GetOEMCP                      ?  # CRT multibyte init; code page reported by SYS_HELLO
 kernel32!GetProcAddress                ?  # CRT (GetEnvironmentStrings); RegisterServiceProcess lookup (absent on the NT family)
 kernel32!GetStdHandle                  ?  # CRT handle init
@@ -83,19 +83,20 @@ kernel32!InterlockedExchange           ?  # ui stamp
 kernel32!InterlockedIncrement          ?  # job counters; net counter in MCP9X.Shared
 kernel32!IsDBCSLeadByte                ?  # last backslash of the path of MCP9X.EXE
 kernel32!MapViewOfFile                 ?  # view of MCP9X.Shared
-kernel32!OpenEventA                    ?  # worker and /stop: the event MCP9X.Stop
-kernel32!OpenFileMappingA              ?  # worker: MCP9X.Shared
-kernel32!OpenMutexA                    ?  # /install and /stop: is a supervisor running
+kernel32!OpenEventA                    ?  # worker, /install, /stop and /uninstall: the event MCP9X.Stop
+kernel32!OpenFileMappingA              ?  # worker and /install: MCP9X.Shared
+kernel32!OpenMutexA                    ?  # /install, /stop and /uninstall: whether a supervisor is running
 kernel32!QueryPerformanceCounter       ?  # nonce seed
 kernel32!ReadFile                      ?  # MCP9X.INI
 kernel32!ReleaseMutex                  ?  # supervisor exit
 kernel32!SetErrorMode                  ?  # no critical-error and no fault dialog in the daemon processes
 kernel32!SetEvent                      ?  # job queues; /stop
 kernel32!SetFilePointer                ?  # append to MCP9X.LOG
-kernel32!Sleep                         ?  # bind retry, /stop wait; DBG_UI_ECHO and DBG_IO_ECHO delay
+kernel32!Sleep                         ?  # bind retry; waits of /stop, /install and /uninstall; DBG_UI_ECHO and DBG_IO_ECHO delay
 kernel32!TerminateProcess              ?  # supervisor ends a worker whose net thread is stuck; fault filter of the worker
+kernel32!UnmapViewOfFile               ?  # /install: its views of MCP9X.Shared
 kernel32!WaitForMultipleObjects        ?  # supervisor: stop event or worker exit
-kernel32!WaitForSingleObject           ?  # job queues, stop event, worker exit
+kernel32!WaitForSingleObject           ?  # job queues, stop event, worker exit; /install: whether its supervisor has ended
 
 # --- ADVAPI32 ---
 advapi32!RegCloseKey                   ?  # /install, /uninstall
@@ -105,11 +106,14 @@ advapi32!RegOpenKeyExA                 ?  # /uninstall (KEY_WRITE)
 advapi32!RegSetValueExA                ?  # /install (REG_SZ)
 
 # --- USER32: the ui worker and the installer commands; never the net thread (tools/check_netthread.py) ---
-user32!DispatchMessageA                ?  # ui worker message loop
+user32!DispatchMessageA                ?  # ui worker message loop; messages of the status window
 user32!FindWindowA                     ?  # DBG_UI_ECHO (debug build only)
 user32!MessageBoxA                     ?  # result of /install and /uninstall
+user32!CreateDialogParamA              ?  # status window of /install and /uninstall
+user32!DestroyWindow                   ?  # status window of /install and /uninstall
+user32!SetDlgItemTextA                 ?  # status window of /install and /uninstall
 user32!MsgWaitForMultipleObjects       ?  # ui worker: wait for a job or a message
-user32!PeekMessageA                    ?  # ui worker message loop
+user32!PeekMessageA                    ?  # ui worker message loop; messages of the status window
 user32!TranslateMessage                ?  # ui worker message loop
 
 # --- WSOCK32: Winsock 1.1, the net thread (transport_tcp.c) ---
