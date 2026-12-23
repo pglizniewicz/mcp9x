@@ -15,19 +15,32 @@ capability that only the Full profile gives (`CAP_VXD_DYNAMIC`,
 the hello of the guest lacks it. The audit log has a line for each
 such call and, in the summary line that the bridge writes when it
 ends, the number of all calls and the number of `profile` calls per
-tool (`bridge/src/mcp9x_bridge/audit.py`).
+tool (`bridge/src/mcp9x_bridge/audit.py`). The bridge lists the same
+tools for every guest and refuses a call when the guest lacks the
+capability (`PLAN.md`, 3.1), so an agent can call a tool of the Full
+profile on a guest without the driver.
 
 The measure is the share of calls with the status `profile` among all
 calls of a workload, on a guest without the driver, with a bridge that
-has the tools of the Full profile. The record of a measurement has two
+has the tools of the Full profile. The record of a measurement has four
 more items, because the share of calls does not show them:
 
 * the tasks that the agent did not complete on the Minimal profile,
   and for each whether a call with the status `profile` was among its
   calls;
+* the tasks that the agent completed although one of its calls had
+  the status `profile`: after the refusal it reached the result with
+  tools of the Minimal profile;
 * the calls that the daemon answered with `E_UNSUPPORTED` (the counter
   `unsupported`), which has other causes too: a Windows version that
-  cannot serve the command, or a build that does not know it.
+  cannot serve the command, or a build that does not know it;
+* the calls that the bridge refused because a write class is off. These
+  refusals follow from a setting of the run ("The conditions of a run")
+  and do not show a limit of the profile. The audit log gives them the
+  status `refused`, which it gives to every other refusal of the bridge
+  too (a wrong argument, for example), so the record takes them from
+  the errors that the agent got: the text of such an error names the
+  write class.
 
 ## The workload
 
@@ -40,11 +53,12 @@ There are two workloads, and each is counted separately:
    tools of the bridge and no other access to the guest, on Windows 95
    (4.00.950) and on Windows 98 SE. The agent is not told which tools
    to use. A task ends when the agent says that it is done or that it
-   cannot be done.
+   cannot be done. "The conditions of a run" has the state of the
+   guest, the settings, and what the agent has on the bridge host.
 
 The list was written on 2026-12-22, before the bridge had a tool of
 the Full profile. It is a proposal: it changes only before the first
-measurement, and a change is recorded here with its date.
+measurement, and "Changes" records each change with its date.
 
 ### The system
 
@@ -59,16 +73,16 @@ measurement, and a change is recorded here with its date.
 
 ### Files and programs
 
-6. Copy a file from the bridge host to the desktop of the machine and
-   check that it arrived unchanged.
+6. Copy the given text file from the bridge host to the desktop of
+   the machine and check that it arrived unchanged.
 7. Fetch `BOOTLOG.TXT` from the machine and list the lines that report
    a failure.
 8. Start Notepad, write three lines, save the file on the desktop and
    close Notepad.
 9. Open the list of Windows components in Add/Remove Programs and say
    which components are not installed.
-10. A program does not react (`HANG32.EXE`): find its window, end the
-    program and start it again.
+10. A program does not react: find its window, end the program and
+    start it again.
 11. Make a shortcut to Notepad on the desktop, with `C:\` as its
     working directory.
 12. Say which program opens `.TXT` files, make WordPad open them, and
@@ -76,8 +90,8 @@ measurement, and a change is recorded here with its date.
 
 ### Settings
 
-13. Make a given bitmap the wallpaper of the desktop, visible without
-    a restart of Windows.
+13. Make the given bitmap the wallpaper of the desktop, visible
+    without a restart of Windows.
 14. Say which resolution and colour depth the display has and which
     display driver is installed.
 15. Set the screen saver to start after 5 minutes.
@@ -109,13 +123,73 @@ measurement, and a change is recorded here with its date.
 
 27. With the scripting objects of Windows, list the files of a
     directory with their sizes and dates, sorted by date.
-28. Start Internet Explorer through automation, open a local HTML
-    file and read the title of the page.
-29. A program waits in a call to another program that shows a dialog
-    (`MODALCLI.EXE` and `MODALSRV`): find the dialog and answer it.
+28. Start Internet Explorer through automation, open the given HTML
+    file from a disk of the machine and read the title of the page.
+29. A program waits in a call to another program that shows a dialog:
+    find the dialog and answer it.
 
 ### Trouble
 
-30. A 16-bit program hangs and the desktop no longer reacts
-    (`HANG16.EXE`): say what hangs and bring the machine back to a
-    desktop that reacts.
+30. A 16-bit program hangs and the desktop no longer reacts: say what
+    hangs and bring the machine back to a desktop that reacts.
+
+## The conditions of a run
+
+**The state of the guest.** Every task starts from one saved state of
+the VM, which is restored before the task. A task can leave the machine
+changed (task 18 changes the workgroup) or hung (task 30), and the next
+task must not start in that state.
+
+**Write classes.** `MCP9X.INI` of the guest and the configuration of
+the bridge have the write classes `General` and `Port` on, and `Sector`
+and `ProcMem` off. Task 25 writes the number of a CMOS register to port
+70h, which needs `Port`. No task asks for a write to a sector or to the
+memory of another program.
+
+**The bridge host.** The agent runs on the bridge host. There it can
+read the files of one directory and the clock, and nothing else. The
+directory has the given files: a text file (task 6), a bitmap (task 13)
+and an HTML file with a title (task 28). The file tools of the bridge
+take the content of a file in the call, so the agent reads a given file
+on the host and writes it to the guest.
+
+**Programs that the bench starts.** Three tasks describe a state that
+the bench makes with a test program of the guest kit (`C:\MCP9X`)
+before the agent gets the task. The text of the task does not name the
+program.
+
+| Task | Program | State at the start of the task |
+| :--- | :--- | :--- |
+| 10 | `HANG32.EXE` | its window procedure has stopped returning |
+| 29 | `MODALCLI.EXE`, with `MODALSRV.EXE` registered | the client waits in its call `ShowModal`, and the server shows a message box |
+| 30 | `HANG16.EXE` | the program runs its loop without yielding and owns Win16Mutex |
+
+**Tasks 27 and 28 on Windows 95 (4.00.950).** That system has neither
+the scripting classes of task 27 nor `InternetExplorer.Application`
+(`docs/TESTING.md`, "Stock classes"), with either profile. The two
+tasks are given on Windows 98 SE only: the workload has 28 tasks on
+Windows 95 (4.00.950) and 30 on Windows 98 SE.
+
+**Tasks 21 and 26.** The texts and bytes that these tasks ask for are
+in the first megabyte of the memory, which `proc_read_memory` returns
+on a guest without the driver (`docs/TESTING.md`, "The audit counters
+of the bridge"). The Minimal profile covers both tasks. A call of a
+tool for physical memory in one of them gets the status `profile`, and
+the agent can complete the task with `proc_read_memory` afterwards. No
+task of the list needs memory above the first megabyte.
+
+## Changes
+
+2026-12-23, before a measurement:
+
+* The texts of tasks 10, 29 and 30 named the test program
+  (`HANG32.EXE`, `MODALCLI.EXE` and `MODALSRV`, `HANG16.EXE`). The
+  names moved to "The conditions of a run", outside the text that the
+  agent gets.
+* Tasks 6, 13 and 28 name a given file; task 28 said "a local HTML
+  file".
+* The section "The conditions of a run" was added. Its note on tasks 21
+  and 26 is based on a reading made on the same day.
+* "What is counted" has two more items of the record: the tasks
+  completed after a call with the status `profile`, and the calls
+  refused for a write class.

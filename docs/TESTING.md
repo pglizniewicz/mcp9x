@@ -4550,17 +4550,18 @@ replacement of the daemon and no control build, and each lasted 12 to
 ## Milestone A: the installation and the release build (2026-12-22)
 
 This chapter is the record of the work on Milestone A (`PLAN.md`,
-section 9) on 2026-12-22 and in the first hours of 2026-12-23. The
-chapter describes the three switches of `MCP9X.EXE` that install, stop
-and remove the daemon, and the package that a person copies to a Windows
-machine. It then records the checks of the switches under Wine and on
-the seven systems of the bench, `tests/live` with the release build and
-with the debug build on those systems, the restarts of Windows 98 SE
-after which no daemon answered and what was found about them, and a run
-against a daemon that was installed from the package alone. It ends with
-the counters that the bridge keeps for calls that a guest of the Minimal
-profile cannot run. The run on physical hardware is still open; "A real
-machine" has its procedure.
+section 9) on 2026-12-22 and 2026-12-23. The chapter describes the
+three switches of `MCP9X.EXE` that install, stop and remove the daemon,
+and the package that a person copies to a Windows machine. It then
+records the checks of the switches under Wine and on the seven systems
+of the bench, `tests/live` with the release build and with the debug
+build on those systems, the restarts of Windows 98 SE after which no
+daemon answered and what was found about them, a run against a daemon
+that was installed from the package alone, and the check of a tool that
+restarts Windows through the daemon. It ends with the counters that the
+bridge keeps for calls that a guest of the Minimal profile cannot run.
+The run on physical hardware is still open; "A real machine" has its
+procedure.
 
 ### The switches `/install`, `/stop` and `/uninstall`
 
@@ -5664,7 +5665,7 @@ The saved memory shows the rest:
   and `AAS` leaves the low digit of `AL` in `AX`; when that digit is
   above 9 or the auxiliary carry flag is set, it first takes 6 from
   `AL` and 1 from `AH` and sets both carry flags. Of the offsets
-  3B70h to 3B8Fh, only a start at 3B7Eh, 3B7Fh, 3B81h, 3B83h, 3B85h,
+  3B40h to 3B8Fh, only a start at 3B7Eh, 3B7Fh, 3B81h, 3B83h, 3B85h,
   3B87h or 3B89h reaches the fault at 3B8Fh after one `PUSH ES` and
   one `INC BX`. Among the seven are the offsets of the `MOV`, the
   `OUT` and the `HLT` of `WIN.COM`.
@@ -5884,8 +5885,18 @@ A real processor starts at F000:FFF0 after a reset, so a real machine
 that works correctly cannot give these readings; a real machine can
 stop at the same screen for another reason. Step 4 of "A real
 machine" restarts Windows from the Start menu and says what to record
-when the machine does not start again; that procedure has no restart
-through `SYS_RESET`.
+when the machine does not start again, and step 5 restarts it through
+`SYS_RESET`.
+
+**A ninth and a tenth state.** On 2026-12-23 two restarts in the check
+of `tools/restart_check.py` were hung restarts: one of the English
+Windows 98 SE guest, after a `SYS_RESET` without `force`, and one of
+the Polish guest, after a `SYS_RESET` with `force` ("A restart through
+the daemon: `tools/restart_check.py`"). Their readings match those of
+the eight states; in the last column of the table of "The eight states
+together" they would have 18h and 00h. The two restarts are in neither
+series, and the counts and comparisons of this section do not include
+them.
 
 ### A daemon installed from the package alone
 
@@ -5971,6 +5982,130 @@ No test failed. The run summary had the line about the missing
 daemon of that directory ran `/install /quiet` of the test daemon,
 and the two files and the directory were deleted.
 
+### A restart through the daemon: `tools/restart_check.py`
+
+Step 5 of "A real machine" restarts Windows through the daemon. Its
+tool, `tools/restart_check.py`, was written on 2026-12-23. It opens a
+session with the daemon, reads `SYS_HEALTH`, sends `SYS_RESET` with the
+mode "restart", and waits for the `SYS_HEALTH` answer of a daemon that
+a new run of Windows started. `force` is set only with the switch
+`--force`, and the wait is 180 s unless `--wait` gives another time.
+The wait and the test for a new run are `wait_for_restart()` and
+`daemon_after_reset()` of the bridge
+(`bridge/src/mcp9x_bridge/tools_sys.py`), which the tool `sys_reset` of
+the bridge uses when it is called with `wait_s`: an answer counts when
+the tick count of the guest is lower than it was before the request, or
+when another supervisor of the daemon answers. The tool ends with 0
+after such an answer. It ends with 1 when the request failed or when no
+such answer came in the wait, and its last line says which: no restart
+was requested, the request started no restart (the daemon answered it
+with an error, or could not be reached for it), the request got no
+valid response, or which daemon, if any, answered at the end of the
+wait.
+
+**The check on the seven systems.** On 2026-12-23 each guest of the
+bench was started and restarted twice with the tool. The daemon was the
+test daemon that the guest starts from `RunServices`
+(`C:\MCP9X\MCP9XD.EXE`, a debug build that the earlier runs of this
+chapter had left there). The first restart has `--force --wait 5`. No
+restart completes within 5 s, so the tool must end with 1. The second
+restart, requested from the desktop of the next run of Windows, uses
+the command of step 5: without `--force`, with the wait of 180 s. The
+times are those of the host; up to three guests ran at the same time.
+After these runs the tool was changed in the lines that it prints when
+the request fails before the wait, where the tool tells a request
+without a valid response apart from a request that the daemon answered
+with an error, and in its docstring. The two restarts were then
+repeated with the changed file on Windows 98: exit status 1 after the
+5 s, and exit status 0 after 22.9 s. The texts of two of the changed
+lines were changed once more after that repeat; the repeat printed
+neither of them.
+
+| System | `--force --wait 5` | The command of step 5 |
+| :--- | :--- | :--- |
+| Windows 95 (4.00.950) | exit status 1, "no daemon answered at the end of the 5 s" | exit status 0, "the daemon of a new run of Windows answers after 39.3 s" |
+| Windows 95 OSR2 | the same | exit status 0, after 22.4 s |
+| Windows 95 OSR2, Polish | the same | exit status 0, after 27.9 s |
+| Windows 98 | the same | exit status 0, after 22.3 s |
+| Windows 98 SE | the same | exit status 1, "no daemon answered at the end of the 180 s" (a hung restart, below); in the repeat exit status 0, after 27.6 s |
+| Windows 98 SE, Polish | the same; the restart that this run started was a hung restart (below) | after a new start of the guest: exit status 0, after 24.7 s |
+| Windows Me | the same | exit status 0, after 28.8 s |
+
+**Two hung restarts in the check.** Two of the 17 restarts of this
+section were hung restarts, both on the emulated machine of the Windows
+98 SE guests: the second restart of the English guest, and the first
+restart of the Polish guest. The screen stayed at the picture of the
+shutdown. In the first case the tool ended with 1 after its 180 s. In
+the second the tool had ended after its 5 s, and a wait of 300 s for
+the port of the daemon began 20 s later. No connection was made during
+that wait. The state of each machine was read once, with the calls that
+the script of the second series uses ("A restart of Windows 98 SE after
+which the machine did not start", "The eight states together"). The
+reading on the English guest was made about 17 minutes of the machine's
+time after its last reset, and the reading on the Polish guest about
+8 minutes after its last reset.
+
+| | English guest | Polish guest |
+| :--- | :--- | :--- |
+| Request | `SYS_RESET` without `force` | `SYS_RESET` with `force` |
+| Soft and hard resets that the emulator had counted since the start of the VM | 2 and 2, after one restart that completed | 1 and 1 |
+| `CS`, `EBX`, `EDX`, `FS`, `GS` | F000h, 1, 543h, 0, 0 | the same |
+| Stack at 0000:FFF8 | the frame with the return address F000:3B8F and the flags 0002h, then the word 0000h | the same |
+| Vector of interrupt 0 at 0000:0000 | `8b 01 00 00` | `ff 0f ca 00` |
+| `EAX` | 9 | 1 |
+| Value in `AL` at F000:3B81 that gives the byte at 0000:0000, `EAX` and the flags, if that byte was 9Eh before | 18h, and no other | 00h, and no other |
+
+The emulator counts 1 hard reset when a VM starts, and a restart that
+completes adds one soft and one hard reset, so each of the two restarts
+added a soft reset and no hard reset, as each hung restart of the
+series did. On the Polish guest the last three bytes of the vector are
+those of the reading of 2026-12-23 in "A restart of Windows 98 SE after
+which the machine did not start" (`9e 0f ca 00`). The two states are a
+ninth and a tenth with the readings of the eight. The tenth has 00h in
+`AL`, the value that `AL` holds after a reset, as four of the eight
+have. The ninth needs another value, as the other four do. The ninth is
+the first hung restart that followed a `SYS_RESET` without `force`:
+none of the 20 restarts of the way `soft` in the second series hung.
+The two restarts are in neither series, and no count of the series
+changes. After each, the emulator was stopped, the guest was started
+again, and the check of that guest continued with the command of step
+5.
+
+**The UI tests after a key press.** Windows 98 and Me restrict
+`SetForegroundWindow`: a process in the background cannot set the
+foreground window before a time-out has passed since the last input of
+the user (the foreground lock time-out). The time-out of the guests was
+not read; the wait of 230 s below assumes that it is 200 s. In step 3
+of "A real machine" the person at the machine has closed the box of
+`/install` with a key press or a click shortly before the tests start.
+The two test files that work with windows and typed input,
+`tests/live/test_ui.py` and `tests/live/test_scenarios.py`, were
+therefore run twice on two guests: immediately after a Shift key press
+that the emulator sent to the guest, and again after 230 s of the host
+in which the guest got no key.
+
+| System | Immediately after the key press | After the 230 s | Time of the guest between the two runs |
+| :--- | :--- | :--- | :--- |
+| Windows 98 SE | 17 passed | 17 passed | not read; at the end of the guest's run the worker of the daemon had an uptime of 361.8 s for about 362 s of the host |
+| Windows Me, first try | 16 passed, 1 skipped | 16 passed, 1 skipped | not read; the worker had an uptime of 340.2 s for about 484 s of the host |
+| Windows Me, second try | 16 passed, 1 skipped | 16 passed, 1 skipped | 230.2 s by the tick count of the guest |
+
+In the first try on Windows Me the second phase took 402 s, of which
+the wait took 230 s and the tests took 47 s. In that time the host was
+out of memory, and its kernel ended two programs. The uptime in the
+table shows that the guest counted less time than the host in that try,
+so the time of the guest between its two runs is not known. In the
+second try the tick count of the guest was read before and after each
+run of the tests. In a separate run, a Windows Me guest that got no key
+for 531 s answered each of 58 `SYS_HEALTH` requests, one about every
+10 s, within 0.21 s, and its screen showed the desktop at each of them.
+
+The skipped test is `test_explorer_makes_a_folder`, which skips itself
+on Windows Me (`PLAN.md`, section 10, item 14). `test_ui.py` accepts a
+`foreground` action that Windows refuses (`E_WIN32`), so the runs do
+not show whether Windows refused one; they show that no test of the two
+files failed after the key press.
+
 ### The audit counters of the bridge
 
 The audit box of Milestone A in `PLAN.md` asks for the calls that were
@@ -6013,20 +6148,58 @@ counts and on which workload.
 | `close` of a log with calls (`test_close_writes_the_counters_as_a_summary_line`) | one summary line with the counters |
 | `close` of a log without calls (`test_close_of_a_log_without_calls_writes_nothing`) | no line, no file |
 
+**The first megabyte through `PROC_READ_MEM`.** Tasks 21 and 26 of
+`docs/AUDIT.md` ask for the date and the version text of the system
+BIOS and of the video BIOS, and for bytes of the video BIOS. Another
+reading of the first megabyte through the daemon, at the address 0x10,
+is in "Phase 2 checks (2026-12-11)". On 2026-12-23, `PROC_READ_MEM`
+requests with the id of a process of the daemon read 16 bytes at each
+of four addresses on two guests, and every request returned them:
+
+| Address | Windows 95 (4.00.950) | Windows 98 SE |
+| :--- | :--- | :--- |
+| 0x10 | `65 04 70 00 54 ff 00 f0 fd 00 00 f0 10 eb 00 f0` | `65 04 70 00 54 ff 00 f0 08 80 00 f0 6f ef 00 f0` |
+| 0xC0000 | `55 aa 40 eb 04 37 34 30 30 e9 80 14 00 00 00 00` | `55 aa 40 eb 04 37 34 30 30 ba c4 03 b8 08 06 ef` |
+| 0xF3B70 | `3c 03 3c 03 3c 6a 3c 77 3c 03 3c 91 3c ce 3c dd` | `06 43 c0 03 bf 3f ff ff 00 00 02 ff 00 be 3f 00` |
+| 0xFFFF0 | `ea 5b e0 00 f0 30 37 2f 33 30 2f 39 36 00 fc 00` | `ea 5b e0 00 f0 30 34 2f 32 38 2f 39 39 00 fc c6` |
+
+At 0xC0000 both guests have `55 aa`, the first two bytes of an
+expansion ROM. At 0xFFFF0 both have a far jump to F000:E05B and a date
+as text, `07/30/96` and `04/28/99`. On the Windows 98 SE guest the
+16 bytes at 0xF3B70 are those that the emulator returns for that
+address of the memory of the machine: the eight copies of the first
+megabyte that were saved in hung restarts of that guest have them there
+("A restart of Windows 98 SE after which the machine did not start", "A
+restart through the daemon: `tools/restart_check.py`"). An agent can
+therefore do tasks 21 and 26 with `proc_read_memory`, a tool of the
+Minimal profile. If the agent calls a tool for physical memory first,
+that call gets the status `profile`, and the agent can complete the
+task afterwards; `docs/AUDIT.md` has an item of the record for such
+tasks. Addresses above the first megabyte were not read.
+
 ### A real machine
 
 The run on physical hardware is still open; this section has its
 procedure. It uses the release build and the files of the package, and
 no file of the bench has to be on the machine. "A daemon installed from
-the package alone" is the same procedure on a VM.
+the package alone" records a run of steps 1 to 3, 6 and 7 on a VM, with
+an earlier build; in place of step 4 that run shut the machine down and
+started it again. "A restart through the daemon:
+`tools/restart_check.py`" records step 5 on the seven systems.
 
-**Before the run.** The machine has Windows 95, 98 or Me, a network
-card with TCP/IP, and an address that the bridge host reaches. It is
-at its desktop, without an open window, and nobody uses its keyboard
-or mouse during step 3. The procedure leaves the write classes for
+**Before the run.** The machine has Windows 95, 98 or Me, a network card
+with TCP/IP, and an address that the bridge host reaches. It is at its
+desktop, without an open window, and nobody uses its keyboard or mouse
+during step 3. Its power management does not put it into standby or
+suspend during the run: step 3 takes minutes without a key press, and on
+the bench a Windows 95 guest suspended about 10 minutes after the last
+key press although a client read `SYS_HEALTH` from its daemon every 5 s
+("Windows 95 after a suspend"). A machine in that state does not respond
+to any request. The screen saver is off too; a screen saver that starts
+during step 3 was not tried. The procedure leaves the write classes for
 port I/O, sector I/O and process memory off. With `Sector=1` in
-`MCP9X.INI`, two tests of `tests/live` write sector 60000 of drive
-`D:`: that setting is not for a machine with data on a drive `D:`.
+`MCP9X.INI`, two tests of `tests/live` write sector 60000 of drive `D:`:
+that setting is not for a machine with data on a drive `D:`.
 
 1. On the host: `make` and `make dist`, then
    `sha256sum build/dist/MCP9X.EXE`. The record of the run names that
@@ -6078,11 +6251,29 @@ port I/O, sector I/O and process memory off. With `Sector=1` in
    the system, the board and the BIOS in the record of the run. Then
    switch the machine off and on, and continue with the check of this
    step.
-5. `C:\MCP9X\MCP9X.EXE /stop` at Start > Run, then
+5. On the host, restart Windows through the daemon:
+
+   ```sh
+   uv run --project bridge python tools/restart_check.py --guest ADDRESS \
+       --secret SECRET
+   ```
+
+   The tool sends `SYS_RESET` without `force` and waits up to 180 s for
+   the daemon of the next run of Windows; `--wait SECONDS` gives a
+   machine with a longer start more time (at most 900). Expected: the
+   line "the daemon of a new run of Windows answers after N s" and the
+   exit status 0. On the VMs N was between 22 and 40. When the tool
+   ends with 1, its last line says why. Either the request failed, or
+   one of three things was observed at the end of the wait: no daemon
+   answered, the daemon that ran before the restart still answered, or
+   the supervisor of that daemon had started the worker again. A screen
+   that stays at the picture of the shutdown is the failure that step 4
+   describes, and is reported in the same way.
+6. `C:\MCP9X\MCP9X.EXE /stop` at Start > Run, then
    `C:\MCP9X\MCP9X.EXE` without a switch. Expected: connections to
    port 9800 are refused after the first and accepted after the
    second.
-6. `C:\MCP9X\MCP9X.EXE /uninstall`. Expected: the status window
+7. `C:\MCP9X\MCP9X.EXE /uninstall`. Expected: the status window
    "Stopping MCP9X..." and then the box "MCP9X is stopped and will not
    start with Windows."; connections are refused, and still are after a
    restart of Windows. Copy `C:\MCP9X\MCP9X.LOG` into the record of the
@@ -6106,13 +6297,31 @@ box and `MCP9X.LOG` into the record of the run.
 * The cause of the hung restarts of Windows 98 SE on the bench ("A
   restart of Windows 98 SE after which the machine did not start"):
   no line of the emulator's source was found that explains the
-  readings, and neither was the origin of the values in `AL` in four
-  of the eight states or the reason why only some restarts hang. No
+  readings, and neither was the origin of the values in `AL` in five
+  of the ten states or the reason why only some restarts hang. No
   series was made with the interpreter of the emulator in place of
   its recompiler, with another emulated machine or with another of
   the seven systems, and which code the other five systems run for
-  the reset was not read. The procedure of "A real machine" restarts
-  Windows from the Start menu; it has no restart through `SYS_RESET`.
+  the reset was not read.
+* `tools/restart_check.py` against the release build: its check ran
+  against the debug build that the guests had installed ("A restart
+  through the daemon: `tools/restart_check.py`"). Step 9 of
+  `tools/install_check.py` sends the same request, with `force`, to
+  the release build.
+* Of the lines with which `tools/restart_check.py` ends with 1, the
+  runs on the guests produced only "no daemon answered at the end of
+  the N s". The line "no restart was requested" was seen with an
+  address at which no daemon listens, and no run produced the other
+  lines.
+* Whether Windows 98 or Me refused a `foreground` action after the key
+  press of "A restart through the daemon: `tools/restart_check.py`":
+  the tests do not record it. The foreground lock time-out of the
+  guests was not read either.
+* A screen saver or a standby of the power management that starts
+  during step 3 of "A real machine".
+* A daemon with a `Bind` address on a machine that gets the address
+  after `RunServices` has run (`PLAN.md`, section 10, item 25): read
+  from the source, not tried.
 * The rules of `/install` for which no check fails with a control
   build ("The control builds" lists them).
 * The exit statuses 2, 3 and 6 of `/install` and their boxes with the
