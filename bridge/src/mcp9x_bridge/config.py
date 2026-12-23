@@ -14,6 +14,7 @@ MCP9X_BRIDGE_CONFIG. Layout, every key optional unless noted:
     [write]                     # write classes enabled on the bridge
     general = true              # registry, file, process and window changes
     port = false                # writes to hardware ports
+    physmem = false             # writes to physical memory (Full profile)
     sector = false              # sector writes and volume locks
     procmem = false             # writes into the memory of a process
 
@@ -43,6 +44,7 @@ from .proto import (
     DEFAULT_TIMEOUT_MS,
     TCP_PORT,
     W_GENERAL,
+    W_PHYSMEM,
     W_PORT,
     W_PROCMEM,
     W_SECTOR,
@@ -69,6 +71,7 @@ _BRIDGE_KEYS = {"audit_log"}
 WRITE_KEYS = {
     "general": W_GENERAL,
     "port": W_PORT,
+    "physmem": W_PHYSMEM,
     "sector": W_SECTOR,
     "procmem": W_PROCMEM,
 }

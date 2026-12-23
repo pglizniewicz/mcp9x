@@ -4,6 +4,12 @@ hw_sector_read, hw_sector_write, hw_volume_lock and hw_volume_unlock.
 The daemon has these commands on Windows 9x only. Port writes need the
 write class port, sector writes and volume locks the write class sector,
 each in the configuration of the bridge and in MCP9X.INI of the guest.
+
+The two port tools have an argument `ring0`. A call with `ring0` true
+needs the driver of the Full profile, as the tools of tools_drv do: on a
+guest without CAP_HW_IO_SEQ it gets the status "profile", and on a guest
+that has the capability it fails with NO_COMMAND_YET until the driver
+has the command.
 """
 
 from __future__ import annotations
@@ -19,11 +25,13 @@ from .errors import BridgeError, GuestError
 from .runtime import (
     CHANGES,
     DESTRUCTIVE,
+    NO_COMMAND_YET,
     READ_ONLY,
     Bridge,
     Guest,
     OutcomeUnknown,
     Refusal,
+    ToolFailure,
     in_range,
     number,
 )
@@ -167,13 +175,24 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "its hexadecimal form `hex`. Reading a port can change the state of "
             "its device (a status register that is cleared by the read, the "
             "data port of the keyboard); the bridge sends the request once and "
-            "does not repeat it. Windows 9x only."
+            "does not repeat it. The daemon reads the port from Ring 3, as "
+            "any program does: for a port that a virtual device driver of "
+            "Windows traps (the interrupt and DMA controllers, the keyboard "
+            "controller, the serial and parallel ports, an emulated sound "
+            "card) the value is the state that Windows keeps for programs, "
+            "not the register of the device. With `ring0` true the driver "
+            "MCP9X.VXD reads the port, and no other driver traps that read; "
+            "this needs the Full profile on the guest. Windows 9x only."
         ),
         annotations=READ_ONLY,
     )
-    async def hw_port_read(port: int | str, width: int = 1) -> dict[str, Any]:
+    async def hw_port_read(
+        port: int | str, width: int = 1, ring0: bool = False
+    ) -> dict[str, Any]:
         async def body(guest: Guest) -> dict[str, Any]:
             number_of_port = port_of(port, width)
+            if ring0:
+                raise ToolFailure(NO_COMMAND_YET)
             need_ports(guest)
             # changes=True: a lost connection does not send the read again.
             answer = await guest.request(
@@ -189,7 +208,12 @@ def register(server: MCPServer, bridge: Bridge) -> None:
                 "hex": f"0x{value:0{2 * width}X}",
             }
 
-        return await bridge.run("hw_port_read", {"port": port, "width": width}, body)
+        return await bridge.run(
+            "hw_port_read",
+            {"port": port, "width": width, "ring0": ring0},
+            body,
+            caps=proto.CAP_HW_IO_SEQ if ring0 else 0,
+        )
 
     @server.tool(
         description=(
@@ -197,20 +221,27 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "instruction). `port` is the port number from 0 to 65535 and "
             "`value` the value (numbers, or text such as '0x80'); `width` is 1, "
             "2 or 4 bytes. A wrong port or value can stop a device or the whole "
-            "guest. Port 0x80 (the POST code port) is harmless. Windows 9x "
+            "guest. Port 0x80 (the POST code port) is harmless. The daemon "
+            "writes the port from Ring 3, as any program does: a write to a "
+            "port that a virtual device driver of Windows traps goes to that "
+            "driver, which decides what reaches the device. With `ring0` true "
+            "the driver MCP9X.VXD writes the port, and no other driver traps "
+            "that write; this needs the Full profile on the guest. Windows 9x "
             "only. Needs the write class port, which is off by default on the "
             "bridge and on the daemon."
         ),
         annotations=DESTRUCTIVE,
     )
     async def hw_port_write(
-        port: int | str, value: int | str, width: int = 1
+        port: int | str, value: int | str, width: int = 1, ring0: bool = False
     ) -> dict[str, Any]:
         async def body(guest: Guest) -> dict[str, Any]:
             number_of_port = port_of(port, width)
             written = in_range(
                 number(value, "value"), 0, (1 << (8 * width)) - 1, "value"
             )
+            if ring0:
+                raise ToolFailure(NO_COMMAND_YET)
             need_ports(guest)
             await guest.request(
                 proto.HW_PORT_WRITE,
@@ -226,10 +257,11 @@ def register(server: MCPServer, bridge: Bridge) -> None:
 
         return await bridge.run(
             "hw_port_write",
-            {"port": port, "value": value, "width": width},
+            {"port": port, "value": value, "width": width, "ring0": ring0},
             body,
             changes=True,
             write_class=proto.W_PORT,
+            caps=proto.CAP_HW_IO_SEQ if ring0 else 0,
         )
 
     @server.tool(

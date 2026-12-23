@@ -58,6 +58,8 @@ CAP_HW_PORT = 0x00002000  # port I/O
 CAP_HW_VOLUME = 0x00004000  # logical volume sectors and locks
 CAP_HW_PHYSMEM = 0x00008000  # physical memory (driver)
 CAP_HW_DISK = 0x00010000  # physical sectors (driver)
+CAP_HW_IO_SEQ = 0x00020000  # port I/O in Ring 0 and atomic sequences (driver)
+CAP_HARD_RESET = 0x00040000  # machine reset (driver)
 
 W_PORT = 0x01
 W_PHYSMEM = 0x02

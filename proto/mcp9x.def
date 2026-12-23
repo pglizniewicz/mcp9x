@@ -56,6 +56,8 @@ cap HW_PORT      0x00002000 -- port I/O
 cap HW_VOLUME    0x00004000 -- logical volume sectors and locks
 cap HW_PHYSMEM   0x00008000 -- physical memory (driver)
 cap HW_DISK      0x00010000 -- physical sectors (driver)
+cap HW_IO_SEQ    0x00020000 -- port I/O in Ring 0 and atomic sequences (driver)
+cap HARD_RESET   0x00040000 -- machine reset (driver)
 
 # Write classes (PLAN.md section 6); a bitmap in the SYS_HELLO response.
 wclass W_PORT     0x01

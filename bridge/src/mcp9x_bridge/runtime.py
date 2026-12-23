@@ -83,6 +83,7 @@ _MESSAGES_OUT_MAX = 0x80000
 _WRITE_CLASS_KEYS = {
     proto.W_GENERAL: ("general", "General"),
     proto.W_PORT: ("port", "Port"),
+    proto.W_PHYSMEM: ("physmem", "PhysMem"),
     proto.W_SECTOR: ("sector", "Sector"),
     proto.W_PROCMEM: ("procmem", "ProcMem"),
 }
@@ -113,6 +114,17 @@ FULL_PROFILE_CAPS = (
     | proto.CAP_SERIAL
     | proto.CAP_HW_PHYSMEM
     | proto.CAP_HW_DISK
+    | proto.CAP_HW_IO_SEQ
+    | proto.CAP_HARD_RESET
+)
+
+# The error text of a call of the Full profile on a guest that reports the
+# capability: the bridge has the tool with its name and its arguments, and
+# the daemon command is added together with the driver (PLAN.md, Phase 4).
+NO_COMMAND_YET = (
+    "The hello of the guest has the capability that this call needs, but "
+    "this version of the bridge has no command for the call. Nothing was "
+    "sent to the guest."
 )
 
 _WIN32_TEXT = {
@@ -471,15 +483,21 @@ class Bridge:
             )
 
     @staticmethod
-    def check_session(session: SessionInfo, write_class: int, caps: int) -> None:
+    def check_profile(session: SessionInfo, caps: int) -> None:
+        """Refuses a call that needs a capability of the Full profile that
+        the guest lacks."""
         profile = caps & ~session.caps & FULL_PROFILE_CAPS
         if profile:
             names = ", ".join(names_of(profile, CAP_NAMES))
             raise ProfileRefusal(
-                "This guest cannot run the tool: the tool needs the Full "
+                "This guest cannot run the call: the call needs the Full "
                 "profile (the driver MCP9X.VXD on the guest), and the hello of "
                 f"the daemon lacks {names}. Nothing was sent to the guest."
             )
+
+    @staticmethod
+    def check_session(session: SessionInfo, write_class: int, caps: int) -> None:
+        Bridge.check_profile(session, caps)
         for bit, reason in _CAPABILITY_TEXT.items():
             if caps & bit and not session.caps & bit:
                 raise Refusal(
@@ -516,7 +534,11 @@ class Bridge:
         `changes` marks a tool that changes the guest: its call goes to
         the audit log. `write_class` and `caps` are checked before the
         body runs: the class in the configuration of the bridge and in the
-        hello of the daemon, the capabilities in the hello. `hints` gives
+        hello of the daemon, the capabilities in the hello. The class in
+        the configuration is checked first, without a session, unless
+        `caps` has a capability of the Full profile: such a call opens the
+        session first, and on a guest that lacks the capability it gets the
+        status "profile" whatever the write classes are. `hints` gives
         a sentence for a status code of the daemon, in place of the
         general one. The record of a call that returns a result has
         `audit_status` and `audit_detail` of its `Guest`.
@@ -535,8 +557,13 @@ class Bridge:
             return ToolError(text)
 
         try:
-            self._check_config(write_class)
-            session = await self.client.connect()
+            if caps & FULL_PROFILE_CAPS:
+                session = await self.client.connect()
+                self.check_profile(session, caps)
+                self._check_config(write_class)
+            else:
+                self._check_config(write_class)
+                session = await self.client.connect()
             self.check_session(session, write_class, caps)
             guest = Guest(self, session)
             result = await body(guest)

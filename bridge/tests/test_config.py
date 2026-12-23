@@ -234,6 +234,7 @@ def test_write_table_sets_and_clears_classes() -> None:
         proto.W_GENERAL | proto.W_PORT | proto.W_SECTOR | proto.W_PROCMEM
     )
     assert parse_write_table({"general": False, "procmem": True}) == proto.W_PROCMEM
+    assert parse_write_table({"general": False, "physmem": True}) == proto.W_PHYSMEM
     assert parse_write_table({"port": False}) == proto.W_GENERAL
     with pytest.raises(ConfigError, match=r"write\.port must be true or false"):
         parse_write_table({"port": 1})

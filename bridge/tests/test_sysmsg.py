@@ -99,7 +99,7 @@ def test_name_tables_come_from_proto() -> None:
     assert sysmsg.CAP_NAMES[proto.CAP_DEBUG] == "CAP_DEBUG"
     assert sysmsg.WRITE_CLASS_NAMES[proto.W_SECTOR] == "W_SECTOR"
     assert sysmsg.HEALTH_FLAG_NAMES[proto.HEALTH_EXEC_FULL] == "HEALTH_EXEC_FULL"
-    assert len(sysmsg.CAP_NAMES) == 14
+    assert len(sysmsg.CAP_NAMES) == 16
 
 
 def test_health_response_is_parsed_into_named_fields() -> None:

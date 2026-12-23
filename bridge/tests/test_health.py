@@ -200,6 +200,9 @@ def test_every_state_has_a_hint() -> None:
 def test_hints_name_the_recovery_of_plan_section_3_3() -> None:
     assert "manual reset" in health.HINTS[health.STATE_UI_STALLED]
     assert "driver reset" in health.HINTS[health.STATE_UI_STALLED]
+    # The hint names the call, so that a client on a guest without the
+    # driver makes it and the bridge counts the refusal (docs/AUDIT.md).
+    assert "sys_reset with the mode 'hard'" in health.HINTS[health.STATE_UI_STALLED]
     assert "supervisor restarts" in health.HINTS[health.STATE_WORKER_DOWN]
     assert "supervisor kills and restarts" in health.HINTS[health.STATE_WORKER_HUNG]
     assert "manual reset" in health.HINTS[health.STATE_UNREACHABLE]

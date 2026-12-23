@@ -64,6 +64,8 @@
 #define MCP9X_CAP_HW_VOLUME        0x00004000    /* logical volume sectors and locks */
 #define MCP9X_CAP_HW_PHYSMEM       0x00008000UL  /* physical memory (driver) */
 #define MCP9X_CAP_HW_DISK          0x00010000UL  /* physical sectors (driver) */
+#define MCP9X_CAP_HW_IO_SEQ        0x00020000UL  /* port I/O in Ring 0 and atomic sequences (driver) */
+#define MCP9X_CAP_HARD_RESET       0x00040000UL  /* machine reset (driver) */
 
 #define MCP9X_W_PORT               0x01
 #define MCP9X_W_PHYSMEM            0x02

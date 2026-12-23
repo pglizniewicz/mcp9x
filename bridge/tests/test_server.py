@@ -253,7 +253,7 @@ async def test_call_that_needs_the_full_profile_is_refused_and_counted(
     finally:
         await bridge.close()
     assert str(physmem.value) == (
-        "This guest cannot run the tool: the tool needs the Full profile (the "
+        "This guest cannot run the call: the call needs the Full profile (the "
         "driver MCP9X.VXD on the guest), and the hello of the daemon lacks "
         "CAP_HW_PHYSMEM. Nothing was sent to the guest."
     )

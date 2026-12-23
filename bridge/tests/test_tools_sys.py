@@ -54,7 +54,7 @@ async def test_sys_reset_checks_before_sending(guest: FakeGuest) -> None:
         wait = await tools.error("sys_reset", wait_s=901)
     async with tools_for(guest, write_classes=0) as tools:
         off = await tools.error("sys_reset")
-    assert "mode must be 'restart', 'shutdown' or 'logoff'" in mode
+    assert "mode must be 'restart', 'shutdown', 'logoff' or 'hard'" in mode
     assert "wait_s must be from 0 to 900; it is 901" in wait
     assert "write class general is off in the configuration of the bridge" in off
     assert guest.resets == []

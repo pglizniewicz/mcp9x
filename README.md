@@ -42,8 +42,8 @@ cable to the bridge host (`PLAN.md` sections 2 and 6):
   an attacker on the network path.
 - Set `Bridge` in `MCP9X.INI` to the address of the bridge host. With the
   default `0.0.0.0` the daemon accepts a connection from any address.
-- The write classes for ports, sectors and process memory are off by
-  default; each one has to be switched on in both
+- The write classes for ports, physical memory, sectors and process
+  memory are off by default; each one has to be switched on in both
   `MCP9X.INI` and the configuration of the bridge.
 - `tests/guest/MCP9X.INI` and `tests/guest/bridge-*.toml` hold a secret
   that is published here (`test-secret`); `tests/guest/MCP9X.INI` also

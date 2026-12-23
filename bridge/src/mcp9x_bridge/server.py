@@ -2,8 +2,9 @@
 
 The tools are in the modules `tools_fs`, `tools_reg`, `tools_proc`,
 `tools_ui`, `tools_buttons`, `tools_controls`, `tools_tabs`, `tools_toolbar`,
-`tools_input`, `tools_com`, `tools_hw` and `tools_sys` (sys_reset); this
-file has sys_ping, sys_health and sys_info. The session with the daemon is
+`tools_input`, `tools_com`, `tools_hw`, `tools_drv` (the tools that need
+the driver of the Full profile) and `tools_sys` (sys_reset); this file
+has sys_ping, sys_health and sys_info. The session with the daemon is
 opened at the first tool call, so the server starts and lists its tools
 while the guest is down.
 """
@@ -24,6 +25,7 @@ from . import (
     tools_buttons,
     tools_com,
     tools_controls,
+    tools_drv,
     tools_fs,
     tools_hw,
     tools_input,
@@ -49,7 +51,11 @@ INSTRUCTIONS = (
     "Bridge to the MCP9X daemon of a Windows 9x guest: files (fs_*), registry "
     "(reg_*), processes (proc_*), windows, controls, keyboard and mouse (ui_*), "
     "COM objects through IDispatch (com_*) and, on Windows 9x, I/O ports and "
-    "disk sectors (hw_*). When a tool fails, or before a long task, call "
+    "disk sectors (hw_*). Physical and kernel memory, port I/O in Ring 0, "
+    "whole hard disks and the mode 'hard' of sys_reset need the Full profile "
+    "(the driver MCP9X.VXD on the guest). Without the driver the bridge "
+    "refuses a call that uses one of them and sends nothing. When a tool "
+    "fails, or before a long task, call "
     "sys_health: it names the state of the guest (ok, ui_stalled, worker_down, "
     "worker_hung, unreachable, rejected) and the way to recover. Text of the "
     "guest is in its ANSI code page; a character that the code page lacks "
@@ -189,6 +195,7 @@ def build_server(
     tools_input.register(server, bridge)
     tools_com.register(server, bridge)
     tools_hw.register(server, bridge)
+    tools_drv.register(server, bridge)
     tools_sys.register(server, bridge)
     forbid_unknown_arguments(server)
     return server

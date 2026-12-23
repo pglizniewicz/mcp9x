@@ -39,6 +39,10 @@ READ_ONLY = {
     "ui_button_get",
     "com_members",
     "com_result",
+    "hw_physmem_read",
+    "hw_kernmem_read",
+    "hw_disk_info",
+    "hw_disk_read",
 }
 # Tools that add or change state without the loss of data.
 CHANGES = {
@@ -58,6 +62,8 @@ CHANGES = {
     "com_attach",
     "com_get",
     "com_release",
+    "hw_disk_lock",
+    "hw_disk_unlock",
 }
 DESTRUCTIVE = {
     "fs_write",
@@ -83,11 +89,29 @@ DESTRUCTIVE = {
     "ui_toolbar_press",
     "com_call",
     "com_set",
+    "hw_physmem_write",
+    "hw_io_seq",
+    "hw_disk_write",
 }
 # Tools that change the guest and check no write class: the daemon checks
 # none for COM_RELEASE, and without W_GENERAL no handle exists that the
 # tool could take (docs/PROTOCOL.md, "Common rules of the tool commands").
 NO_WRITE_CLASS = {"com_release"}
+# Tools that need a write class and the driver of the Full profile. For a
+# call that needs the driver the bridge opens the session before it checks
+# the class in its configuration (Bridge.run), so these are called on a
+# fake daemon whose hello has the capabilities of the driver.
+NEEDS_DRIVER = {"hw_physmem_write", "hw_disk_write", "hw_disk_lock", "hw_disk_unlock"}
+# hw_io_seq needs the class port only for a list with an 'out' step, and
+# the list is no argument that sample_value can fill (test_tools_drv.py).
+CLASS_BY_ARGUMENT = {"hw_io_seq"}
+DRIVER_CAPS = (
+    proto.CAP_VXD_DYNAMIC
+    | proto.CAP_HW_PHYSMEM
+    | proto.CAP_HW_DISK
+    | proto.CAP_HW_IO_SEQ
+    | proto.CAP_HARD_RESET
+)
 
 
 async def test_every_tool_has_the_annotations_of_its_kind(guest: FakeGuest) -> None:
@@ -95,7 +119,7 @@ async def test_every_tool_has_the_annotations_of_its_kind(guest: FakeGuest) -> N
         listing = await mcp_client.list_tools()
     tools = {tool.name: tool for tool in listing.tools}
     assert set(tools) == READ_ONLY | CHANGES | DESTRUCTIVE
-    assert len(listing.tools) == len(tools) == 66
+    assert len(listing.tools) == len(tools) == 75
     for name, tool in tools.items():
         hints = tool.annotations
         assert hints is not None, name
@@ -159,16 +183,20 @@ def error_text(result: CallToolResult) -> str:
     return block.text
 
 
-ALL_CLASSES = proto.W_GENERAL | proto.W_PORT | proto.W_SECTOR | proto.W_PROCMEM
+ALL_CLASSES = (
+    proto.W_GENERAL | proto.W_PORT | proto.W_PHYSMEM | proto.W_SECTOR | proto.W_PROCMEM
+)
 
 
-async def refusals(guest: FakeGuest, bridge_classes: int) -> dict[str, str]:
-    """Calls every tool that needs a write class; returns the error of each."""
+async def refusals(
+    guest: FakeGuest, bridge_classes: int, names: set[str]
+) -> dict[str, str]:
+    """Calls the tools in `names`; returns the error of each."""
     config = config_for(guest, write_classes=bridge_classes)
     texts: dict[str, str] = {}
     async with Client(server.build_server(config)) as mcp_client:
         for tool in (await mcp_client.list_tools()).tools:
-            if tool.name in READ_ONLY | NO_WRITE_CLASS:
+            if tool.name not in names:
                 continue
             schema = tool.input_schema
             arguments = {
@@ -187,19 +215,28 @@ async def test_no_tool_changes_the_guest_without_its_write_class(
     # The daemon checks no write class for the UI commands (PLAN.md,
     # section 10, item 17): for those the check of the bridge is the only
     # one, so it is tested for every tool that is not read-only.
-    changing = (CHANGES | DESTRUCTIVE) - NO_WRITE_CLASS
+    changing = (CHANGES | DESTRUCTIVE) - NO_WRITE_CLASS - CLASS_BY_ARGUMENT
+    plain = changing - NEEDS_DRIVER
+    assert NEEDS_DRIVER <= changing
 
     # The classes are off in the configuration of the bridge.
-    off_here = await refusals(guest, 0)
-    assert set(off_here) == changing
+    off_here = await refusals(guest, 0, plain)
+    assert set(off_here) == plain
     for name, text in off_here.items():
         assert "is off in the configuration of the bridge" in text, (name, text)
     # Refused before a session was opened.
     assert guest.connections == 0
 
+    # The same for the tools that need the driver, on a guest that has it.
+    guest.caps |= DRIVER_CAPS
+    off_here = await refusals(guest, 0, NEEDS_DRIVER)
+    assert set(off_here) == NEEDS_DRIVER
+    for name, text in off_here.items():
+        assert "is off in the configuration of the bridge" in text, (name, text)
+
     # The classes are on in the bridge and off on the daemon.
     guest.write_classes = 0
-    off_there = await refusals(guest, ALL_CLASSES)
+    off_there = await refusals(guest, ALL_CLASSES, changing)
     assert set(off_there) == changing
     for name, text in off_there.items():
         assert "is off on the daemon" in text, (name, text)
@@ -230,7 +267,7 @@ async def test_every_tool_refuses_an_unknown_argument(guest: FakeGuest) -> None:
     # fails when a later SDK ignores what that function sets.
     async with Client(server.build_server(config_for(guest))) as mcp_client:
         listing = await mcp_client.list_tools()
-        assert len(listing.tools) == 66
+        assert len(listing.tools) == 75
         for tool in listing.tools:
             schema = tool.input_schema
             assert schema["additionalProperties"] is False, tool.name

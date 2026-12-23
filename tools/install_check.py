@@ -1198,7 +1198,8 @@ class Guest:
         say(f"  hello: {hello.os_name}, daemon {hello.daemon_version_text}, "
             f"caps {hello.cap_names}, write classes {hello.write_class_names}")
         unwanted = (proto.CAP_DEBUG | proto.CAP_VXD_DYNAMIC | proto.CAP_VXD_STATIC
-                    | proto.CAP_SERIAL | proto.CAP_HW_PHYSMEM | proto.CAP_HW_DISK)
+                    | proto.CAP_SERIAL | proto.CAP_HW_PHYSMEM | proto.CAP_HW_DISK
+                    | proto.CAP_HW_IO_SEQ | proto.CAP_HARD_RESET)
         self.check(not hello.caps & unwanted,
                    f"{what}: the hello has no debug, driver or serial capability")
         self.check(hello.write_classes == proto.W_GENERAL,

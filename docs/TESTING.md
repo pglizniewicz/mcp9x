@@ -6199,10 +6199,11 @@ The log has:
   bridge process and the number of all calls. A bridge process that is
   ended by force writes none.
 
-No tool of the bridge needs one of those five capabilities: the tools of
-the driver come with Phase 4. The counter `profile` is therefore 0 in
-every run of this chapter, and the box of `PLAN.md` stays unticked until
-the bridge has those tools. `docs/AUDIT.md` says what the measurement
+On 2026-12-22 no tool of the bridge needed one of those five
+capabilities, so the counter `profile` was 0 in every run of this
+chapter. Since 2026-12-23 the bridge has had the tools of the driver
+("Phase 4, step 0", below). Two more capabilities of the Full profile
+were added with those tools. `docs/AUDIT.md` says what the measurement
 counts and on which workload.
 
 | Check | Result |
@@ -6554,6 +6555,71 @@ rate of 6 in 110.
   machine, and the slowest run of the record had 47.5 s of the host
   for 30.6 s of the machine.
 * The counters of the bridge for refused calls with a guest of the Full
-  profile: there is no such guest before Phase 4, and the second box of
-  Milestone A stays unticked until then ("The audit counters of the
-  bridge").
+  profile: on 2026-12-23 no such guest exists. The audit box of
+  Milestone A, its third, stays unticked until the measurement of
+  `docs/AUDIT.md` is made, which needs no such guest ("The audit
+  counters of the bridge").
+
+## Phase 4, step 0: the tools of the Full profile and the audit (2026-12-23)
+
+The audit measurement of Milestone A (`docs/AUDIT.md`) needs a bridge
+that has the tools of the Full profile and a guest without the driver.
+This chapter has the checks of those tools.
+
+### The tools of the Full profile in the bridge
+
+The bridge has nine tools that need the driver (`tools_drv.py`), the
+argument `ring0` of `hw_port_read` and `hw_port_write`, and the mode
+`hard` of `sys_reset`; `docs/AUDIT.md`, "The tools of the Full profile",
+lists them with their capabilities and write classes. They have names,
+arguments and descriptions, and no command of the daemon for them.
+With a session, a call ends in one of three ways:
+
+* On a guest whose hello lacks the capability of the call, the call
+  gets the status `profile`, and nothing is sent.
+* On a guest whose hello has the capability, a call with a wrong
+  argument or with its write class off is refused with a text that
+  names the argument or the class.
+* Every other call on such a guest gets the status `failed`, with a
+  text that says that this version of the bridge has no command for
+  the call.
+
+Such a call opens the session before any other check, so without a
+guest that answers it gets the status `unavailable`.
+
+`proto/mcp9x.def` has two more capabilities, `CAP_HW_IO_SEQ` and
+`CAP_HARD_RESET`, and the bridge has the write class `physmem`, which
+the daemon and the protocol had before.
+
+**The order of the checks.** Before this change the bridge checked the
+write class in its configuration first, without a session. Since the
+change, for a call that names a capability of the Full profile, it
+opens the session and checks that capability first. The audit
+measurement runs with the class `sector` off, and with the earlier
+order a call of `hw_disk_write` would have had the status `refused`
+there.
+
+| Check | Result |
+| :--- | :--- |
+| `uv run --project bridge pytest bridge/tests` | 985 passed |
+| the twelve calls on the model of a Minimal guest, with the write classes of the bridge and of the model off and on (`test_without_the_driver_every_call_gets_the_status_profile`) | each has the status `profile`, a line in the log and the text that names its capability; the model received no frame of a tool and no reset |
+| the same test with the order of the checks as it was before the change (the class first) | the case with the classes off fails; the case with the classes on passes |
+| the twelve calls on a model whose hello has the capabilities of the driver (`test_with_the_driver_every_call_fails_for_lack_of_a_command`) | each has the status `failed` and the text about the missing command; the model received no frame of a tool |
+| the same model with the classes off in the bridge, then off on the model (`test_with_the_driver_the_write_class_is_checked`) | the seven calls that need a class are refused with the text that names it; the five others end as in the row above |
+| `hw_io_seq` with the class `port` off (`test_io_seq_needs_the_class_port_for_a_list_with_an_out_step`) | a list of two reads is not refused for the class; a list with a write is |
+| 36 calls with a wrong argument (`test_arguments_are_checked_before_the_missing_command_is_named`) | each is refused with the text that names the argument |
+
+**The gates and the build.** `include/mcp9x_proto.h` has the two
+constants of these capabilities, so `make` compiled the daemon again.
+The release build differs from the build of the Milestone A record
+(`b1747327...`) in 21 bytes: the link time stamp of the PE header, the
+time stamps of the five resource directories, and the file date in the
+version resource. The guests of the bench keep the daemons that they
+have.
+
+| Gate | Result |
+| :--- | :--- |
+| `make` | exit status 0 |
+| `make gate-selftest check-proto hosttest analyze cppcheck lint` | exit status 0; `hosttest`: 1464 checks, 0 failed |
+| `ruff check bridge/`, `ruff format --check bridge/` | nothing reported |
+| `tools/wine-smoke.sh build/debug/MCP9X.EXE` | 290 passed, 31 skipped |

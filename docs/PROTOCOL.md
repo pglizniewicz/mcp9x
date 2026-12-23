@@ -1266,6 +1266,31 @@ Windows refuses that unlock call, the lock stays recorded and a lock
 request for the drive gives `E_BUSY`; the daemon makes the call again
 after every request of the `io` worker and at least once a second.
 
+## HW (with the driver)
+
+The commands that need `MCP9X.VXD` have no number and no layout in this
+document: they are defined together with the driver (`PLAN.md`, Phase
+4). `proto/mcp9x.def` has the capabilities that the hello reports for
+them when the guest has the driver. A daemon on a guest without the
+driver reports none of them.
+
+| Capability | What needs it |
+| :--- | :--- |
+| `CAP_HW_PHYSMEM` | reads and writes of physical memory, and reads at linear addresses of the kernel |
+| `CAP_HW_IO_SEQ` | port I/O that the driver makes in Ring 0, where no virtual device driver traps it: single reads and writes, and lists of them that run with interrupts off |
+| `CAP_HW_DISK` | sectors of a whole hard disk, and the lock of the physical drive |
+| `CAP_HARD_RESET` | the reset of the machine by the driver, a further mode of `SYS_RESET` |
+
+`CAP_VXD_DYNAMIC` and `CAP_VXD_STATIC` say how the driver was loaded.
+The commands of "HW (without the driver)" stay as they are when the
+guest has the driver: the daemon serves them from Ring 3, and a request
+for access to the port itself selects the Ring 0 path.
+
+The bridge has the tools that need these capabilities
+(`bridge/src/mcp9x_bridge/tools_drv.py`; `docs/AUDIT.md`, "The tools of
+the Full profile"). It refuses a call when the hello lacks the
+capability, and sends nothing.
+
 ## Debug commands (builds with `CAP_DEBUG`)
 
 | Command | Request | Effect |

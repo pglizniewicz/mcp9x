@@ -12,9 +12,22 @@ from mcp.server.mcpserver import MCPServer
 from . import proto
 from .client import GuestClient
 from .errors import BridgeError
-from .runtime import DESTRUCTIVE, Bridge, Guest, Refusal, in_range
+from .runtime import (
+    DESTRUCTIVE,
+    NO_COMMAND_YET,
+    Bridge,
+    Guest,
+    Refusal,
+    ToolFailure,
+    in_range,
+)
 
 MODES = {"restart": 0, "shutdown": 1, "logoff": 2}
+# The mode 'hard' is the reset by the driver of the Full profile. The
+# bridge has it before the driver exists (tools_drv): such a call needs
+# CAP_HARD_RESET, and on a guest that has that capability it fails with
+# NO_COMMAND_YET.
+MODE_HARD = "hard"
 # Longest wait of one sys_reset call for the guest to answer again.
 WAIT_MAX_S = 900
 # Pause between two attempts to reach the guest while it restarts.
@@ -142,7 +155,8 @@ def register(server: MCPServer, bridge: Bridge) -> None:
     @server.tool(
         description=(
             "Restart, shut down or log off Windows on the guest (ExitWindowsEx). "
-            "`mode` is 'restart' (default), 'shutdown' or 'logoff'. The daemon "
+            "`mode` is 'restart' (default), 'shutdown' or 'logoff'; a fourth "
+            "mode, 'hard', is at the end of this text. The daemon "
             "answers first and starts the action half a second later, so the "
             "call returns before the connection ends; a second call while the "
             "first action has not finished gives E_BUSY. `force` true ends the "
@@ -163,7 +177,15 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "restart takes about 30 to 40 seconds, so 90 is a usual value. "
             "With `wait_s` 0 call sys_health later to see the guest come "
             "back. After a shutdown the guest does not answer until someone "
-            "starts it again. Needs the write class general."
+            "starts it again. `mode` 'hard' resets the machine through the "
+            "driver and does not ask Windows: the driver writes the cached "
+            "data of the volumes to disk where it can and then resets the "
+            "machine. Use it when the desktop is blocked (sys_health reports "
+            "ui_stalled) and the other modes fail with E_UI_STALLED. No "
+            "program is closed, unsaved data is lost, `force` has no "
+            "meaning, and `wait_s` is used as with the mode 'restart'. The "
+            "mode 'hard' needs the Full profile (the driver MCP9X.VXD on the "
+            "guest). Needs the write class general."
         ),
         annotations=DESTRUCTIVE,
     )
@@ -171,9 +193,12 @@ def register(server: MCPServer, bridge: Bridge) -> None:
         mode: str = "restart", force: bool = False, wait_s: int = 0
     ) -> dict[str, Any]:
         async def body(guest: Guest) -> dict[str, Any]:
-            if mode not in MODES:
-                raise Refusal("mode must be 'restart', 'shutdown' or 'logoff'.")
+            if mode != MODE_HARD and mode not in MODES:
+                raise Refusal("mode must be 'restart', 'shutdown', 'logoff' or 'hard'.")
             in_range(wait_s, 0, WAIT_MAX_S, "wait_s")
+            if mode == MODE_HARD:
+                raise ToolFailure(NO_COMMAND_YET)
+            # The mode 'hard' gets this wait too when it gets its command.
             waits = wait_s > 0 and mode == "restart"
             before: Mapping[str, object] = {}
             if waits:
@@ -226,6 +251,7 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             body,
             changes=True,
             write_class=proto.W_GENERAL,
+            caps=proto.CAP_HARD_RESET if mode == MODE_HARD else 0,
             hints={
                 proto.E_BUSY: (
                     "One of two causes. An earlier sys_reset has not finished: "
