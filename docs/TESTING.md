@@ -6123,12 +6123,16 @@ counts 15375 and 14774.
 The two runs made three restarts, all on one emulated machine, and each
 of them completed; none of them is among the 17 restarts of the check
 above. In both runs `/install /quiet` was started through the test
-daemon: no run combined an `/install` typed at Start > Run with a
-restart by the tool. At the end of each run `/install /quiet` of the
-test daemon was run through the package daemon, the five files of the
-directory (the four and `MCP9X.LOG`) and the directory were deleted
-through the test daemon, and the guest reached the screen "It's now
-safe to turn off your computer".
+daemon. An `/install` of the release build typed at Start > Run was
+followed by a restart through the daemon only in the runs of
+`tools/install_check.py`, whose step 9 sends `SYS_RESET` with `force`
+("The check on a guest"). No run has the release build, the typed
+`/install` and a restart by `tools/restart_check.py`. At the end of
+each run `/install /quiet` of the test daemon was run through the
+package daemon, the five files of the directory (the four and
+`MCP9X.LOG`) and the directory were deleted through the test daemon,
+and the guest reached the screen "It's now safe to turn off your
+computer".
 
 **The UI tests after a key press.** Windows 98 and Me restrict
 `SetForegroundWindow`: a process in the background cannot set the
@@ -6355,6 +6359,39 @@ from the third second on. Without a result of the daemon the box appears
 after 35 s. In each of these cases `/install` has stopped the daemon
 that it started, and the registry value is written. Put the text of the
 box and `MCP9X.LOG` into the record of the run.
+
+**When no daemon answers after a restart of Windows.** In steps 4 and 5
+the daemon that answers is one that Windows started from `RunServices`.
+When none answers after the machine has started again, take these
+readings before any other command, and put them into the record of the
+run:
+
+* On the host, the result of `ping ADDRESS`, and in step 5 the last
+  line of the tool.
+* On the machine, the file `MCP9X.LOG` in the directory of
+  `MCP9X.EXE`. The daemon appends to that file, and each line begins
+  with the tick count of Windows in milliseconds. A daemon that
+  Windows started and that listens has written the lines
+  `worker: start` and `net: listening on port 9800`. On the Windows
+  98 SE guest these two lines were 2 to 3 s apart, at tick counts
+  between 11615 and 15375 ("A restart through the daemon:
+  `tools/restart_check.py`"). A worker that could not listen has
+  written `net: cannot listen, Winsock error N`. When the file has no
+  line from the new run of Windows, no worker wrote to it in that run.
+  Only a worker writes to the file, so it does not show whether
+  Windows started the program.
+* In the Registry Editor, the value `MCP9X` of the key
+  `HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\RunServices`.
+  `/install` writes the path of `MCP9X.EXE` there, in quotation marks.
+* After these readings, run `C:\MCP9X\MCP9X.EXE` at Start > Run,
+  without a switch. While a daemon is running, this command starts no
+  second one. When a daemon answers after the command, the program and
+  its settings work on the machine at that time. The lines that
+  `MCP9X.LOG` had before the command show how far a daemon that
+  Windows started had come.
+
+Do not run `/install` before the readings are taken: it writes the
+value again and starts a daemon.
 
 ### Not covered by this chapter
 
