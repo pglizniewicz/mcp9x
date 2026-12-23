@@ -99,9 +99,11 @@ a sample with the keys of the Minimal profile, and all keys are listed
 at the top of `src/daemon/config.c`. `MCP9X.EXE /install` adds the
 daemon to `RunServices`, stops a running daemon and starts the daemon
 from this executable. It reports in a box and in its exit status
-whether that daemon listens (`PLAN.md` 3.2). `/uninstall` removes the
-`RunServices` value and stops the daemon, and `/stop` ends a running
-daemon.
+whether that daemon listens (`PLAN.md` 3.2). When that daemon does not
+listen, `/install` stops it, and the `RunServices` value stays
+written: Windows starts the daemon again at its next start. The box
+says so. `/uninstall` removes the `RunServices` value and stops the
+daemon, and `/stop` ends a running daemon.
 `pkg/README.TXT` has the steps for the person at the Windows machine.
 
 `docs/TESTING.md` describes the test VMs under 86Box, how a build
