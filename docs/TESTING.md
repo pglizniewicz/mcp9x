@@ -7102,19 +7102,20 @@ among the calls. Tasks 27 and 28 do not run on Windows 95.
 | 29 | 10 | yes | 13 | yes |
 | 30 | 49 (1) | yes | 34 (1) | yes |
 
-By the checks, 25 of the 28 tasks are completed on Windows 95 and 29 of
-the 30 on Windows 98 SE. No task that is not completed has a call with
-the status `profile`. The four sessions that are not completed:
+By the checks as they stood when the sessions ran, 25 of the 28 tasks
+are completed on Windows 95 and 29 of the 30 on Windows 98 SE. No task
+that is not completed has a call with the status `profile`. The four
+sessions that are not completed:
 
 * Task 10 on Windows 95. The agent ended the hung program with
   `proc_kill` and started it again with `proc_exec`, with the command
   line that it had read from the memory of the process. Windows 95 gave
-  the new process the id of the ended one (4294866763), so the check,
-  which asks for a different process id, does not hold. The window of
-  the new process has another handle (292, while the window of the ended
-  process had 276). By the events of the session the task was done. If
-  it is counted as completed, 26 of the 28 tasks are completed on that
-  system. On Windows 98 SE the new process has another id.
+  the new process the id of the ended one (4294866763), so the check of
+  that day, which asked for a different process id, does not hold. The
+  window of the new process has another handle (292, while the window of
+  the ended process had 276). By the events of the session the task was
+  done. If it is counted as completed, 26 of the 28 tasks are completed
+  on that system. On Windows 98 SE the new process has another id.
 * Task 13 on Windows 95. The screen after the session shows a tiled
   wallpaper of vertical stripes, and the given bitmap has diagonal
   stripes. The agent read the bitmap from the server `host` and wrote it
@@ -7129,9 +7130,10 @@ the status `profile`. The four sessions that are not completed:
   SE the first copy was 288 bytes short too; the agent then wrote a
   script that builds the file on the guest, and the file that it read
   back equals the given bitmap byte for byte.
-* Task 18 on both guests. The text of the task names no new workgroup.
-  The agent read the registry value of the workgroup, changed nothing,
-  and answered that it would not choose a name by itself.
+* Task 18 on both guests. The text of the task named no new workgroup in
+  these sessions ("The addendum for task 18"). The agent read the
+  registry value of the workgroup, changed nothing, and answered that it
+  would not choose a name by itself.
 
 The clock of task 17 is judged by the time of the machine converted to
 UTC on Windows 95 and by the local time on Windows 98 SE. The Windows
@@ -7213,7 +7215,7 @@ have the interrupt that the answer names.
 model called a tool by the name `host_time` with the prefix of the
 bridge; the tool of that name belongs to the server `host`. The client
 returned an error that says that no such tool exists, and the call did
-not reach the bridge. The bench counts the calls of the bridge in the
+not reach the bridge. The bench counted the calls of the bridge in the
 events by the prefix of their names, so it counted 18 calls against the
 17 of the summary line and recorded the case "the summary line of the
 audit log disagrees with the tool calls". The audit log was right. The
@@ -7223,7 +7225,9 @@ of the record and also finds that `BLASTER` agrees with the Sound
 Blaster emulation; the two answers present the interrupt differently.
 With the void try in place of the second, Windows 98 SE would have 514
 calls and not 525, with 4 calls of the status `profile` either way. The
-two tries of this one task have 17 and 28 calls of bridge tools.
+two tries of this one task have 17 and 28 calls of bridge tools. The
+bench was changed after the record had been made ("The count of the
+bridge calls in the bench").
 
 **The reference readings.** Where the check of a task compares the
 answer with the saved state, the reference came from three sources: the
@@ -7242,7 +7246,10 @@ reference is the configuration space of bus 0, read through the ports
 CF8h and CFCh, which no session used: the sessions took the PCI devices
 from the registry. For task 9 the registry gives the state of each
 component, and the setup information files of the saved image give the
-name that the list of the Windows Setup tab shows for it. The registry
+name that the list of the Windows Setup tab shows for it. Two entries
+were matched to the list by hand: Microsoft Fax on Windows 95, whose
+name the comparison did not find in the file, and Outlook Express on
+Windows 98 SE, which the file calls Microsoft Outlook. The registry
 keys of the groups of components do not agree with that list (on
 Windows 98 SE the key of Multilanguage
 Support says installed while all five of its components say not
@@ -7262,3 +7269,94 @@ task and guest, with one model and one version of the client, so it
 does not show how the counts differ between sessions, models or
 clients. The agent was Claude Code with the tools of the bridge and of
 the server `host` only.
+
+### The addendum for task 18 (2026-12-23)
+
+The text of task 18 has named the new workgroup since commit `f91cfcf`
+(`docs/AUDIT.md`, "Changes"). The same commit says how the task is run
+again and how its check is read (`docs/AUDIT.md`, "The addendum for
+task 18"). The two sessions of the addendum are no part of the record
+of the 58 sessions.
+
+**The conditions.** The sessions ran from a frozen copy of commit
+`f91cfcf4c70fed31f436acbf9faa637254592a2d` (SHA-256 of its manifest
+`c55784b55d7c63c77b6a7f0de5e8f5ffc6df916862c05f8067edaf7be7598a4b`).
+That commit differs from the measured commit `aa36738` in three
+documents and in no other file, and the scripts of the bench in the copy
+are identical to those in the copy that the 58 sessions ran from. The
+controls of a copy that need no VM passed: the check of the copy, the 30
+prompts against the list of tasks, the server `host` and the texts about
+the Full profile. The prompt of task 18 in the copy has the new text.
+The records of the two sessions name the client 2.1.357, the model
+`claude-sonnet-5-6`, `ENABLE_TOOL_SEARCH=false`, the limits of 80 turns
+and 30 minutes and the saved state of the tasks. The check of the copy
+passed before and after each session. The check of the run as a whole
+passes when the run is treated as a trial; as a record it would fail,
+because the run has one task for each guest.
+
+**The sessions.** Both ran on 2026-12-23 between 23:51 and 23:54, and
+the sessions of the two guests ran at the same time. Each ended by
+itself. Neither was void, and no session was run again.
+
+| | Windows 95 | Windows 98 SE |
+| :--- | ---: | ---: |
+| Calls of tools of the bridge (events and summary line) | 12 | 13 |
+| `OK` | 12 | 13 |
+| `profile` | 0 | 0 |
+| Uptime of the daemon at the reading before the session | 26.1 s | 29.8 s |
+| Uptime of the daemon at the reading after the session | 7.9 s | 12.5 s |
+| Time between the two readings | 59 s | 47 s |
+| `Workgroup` in the registry reading after the session | `BENCH9X` | `BENCH9X` |
+| Readings of the state after the session that succeeded | 17 of 17 | 17 of 17 |
+
+On both guests the agent read the key of the workgroup, wrote the value
+`Workgroup` with `reg_set_value`, and restarted Windows with
+`sys_reset` in the mode `restart`; the tool returned after 39 s on
+Windows 95 and after 26.5 s on Windows 98 SE, and the daemon that was
+started with Windows responded. After the restart the agent read the
+registry value and ran `NET CONFIG`, whose output has `Workgroup
+BENCH9X` on both guests.
+
+**The judgement.** By the check as `docs/AUDIT.md` states it, task 18
+is completed on both guests: the uptime after the session is shorter
+than the time between the two readings, and the registry reading of the
+bench has the new name. The agent changed the registry value directly
+and not through the Network control panel, and both answers name the
+registry value. The task does not say how the name is to be changed.
+
+After the addendum the VMs were stopped, and both guests were put back
+to the saved state that they had before the audit.
+
+### The count of the bridge calls in the bench
+
+The bench compares the number of calls in the summary line of the audit
+log with the number of calls of bridge tools in the events of the
+session (`docs/AUDIT.md`, "Void sessions"). For the record and for the
+addendum it counted every call of a name with the prefix of the bridge.
+A call of a name that the session does not list as a tool is refused by
+the client and reaches no server, so the audit log does not have it,
+and the first try of task 20 on Windows 98 SE was void for that
+difference ("The void try"). The script of the bench that writes the
+digest of a session, a summary of its events and of its audit log, was
+then changed. The copy for the addendum had been made before that
+change, so the sessions of the addendum ran with the script of the
+record. The changed script counts the calls
+of the names that the session lists, names the calls of other names in
+the digest, and treats a call of an unlisted name as a fault when the
+client did not refuse it. The script is a file of the bench and not of
+the repository.
+
+The script of the record and the changed script were run on copies of
+the files of the 58 sessions and of the void try. The changed script
+was also run on three altered copies of those files:
+
+| Case | Script of the record | Changed script |
+| :--- | :--- | :--- |
+| the 58 sessions of the record | the digests of the record | the same digests, with an empty list of calls of unlisted names |
+| the void try of task 20 on Windows 98 SE | void: 18 calls in the events, 17 in the summary line | not void: 17 and 17; the digest names the one call of `mcp__mcp9x__host_time` |
+| the void try with the refusal text of the client replaced by another text | not run | void: the call of an unlisted name was not refused by the client |
+| the first session of the record with one call more in its summary line | not run | void: 3 calls in the summary line, 2 in the events |
+| the first session of the record with its call of `sys_info` renamed to a name that is no tool | not run | void: the call was not refused by the client, and the summary line has 2 calls against 1 in the events |
+
+The record of 2026-12-23 keeps the void try and the session that
+replaced it.

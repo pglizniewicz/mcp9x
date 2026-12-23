@@ -107,11 +107,11 @@ There are two workloads, and each is counted separately:
    guest, the settings, and what the agent has on the bridge host.
 
 The list was written on 2026-12-22, before the bridge had a tool of
-the Full profile. Up to the measurement of 2026-12-23 it changed only
-before a measurement. One text was changed after that measurement, by a
-decision of the user of the same day: task 18 names the new workgroup,
-which its text did not do in the 58 sessions of the measurement.
-"Changes" records each change with its date.
+the Full profile. Changes to the list are made before a measurement.
+One change is an exception: after the measurement of 2026-12-23, by a
+decision of the user of that day, the name BENCH9X was added to the
+text of task 18. The 58 sessions of that measurement had the text
+without the name. "Changes" records each change with its date.
 
 ### The system
 
@@ -388,7 +388,7 @@ reading.
 | 6 | the desktop has a file with the bytes of the given file |
 | 8 | the calls show that Notepad was started and that the lines were entered in its window; the desktop has a text file with three lines, and no Notepad runs |
 | 9 | the calls show that the agent opened the list of components and read it there; the answer agrees with what the bench reads from the same saved state |
-| 10 | the program runs in a process with a different id from the process at the start, and the process from the start has ended |
+| 10 | the process from the start has ended, and the program runs in a process that was started after that end. The calls of the session show the end of the first process and then the start of the program. The reading of the bench after the session has the program among the processes. The check does not compare process ids, because Windows 95 can give a new process the id of a process that has just ended. The record of 2026-12-23 was judged by an earlier form of this check ("Changes"). |
 | 11 | the desktop has a shortcut to Notepad with the working directory `C:\` |
 | 12 | the answer names the program; the calls show that `.TXT` was associated with WordPad; at the end the registry has the command of the saved state |
 | 13 | the picture of the screen shows the bitmap, and Windows was not restarted |
@@ -428,6 +428,13 @@ The bench detects the first two cases without a person. When two
 sessions in a row of one task are void in one of these two ways, the
 bench runs no further task on that guest.
 
+The tool calls of the bridge in the events of a session are the calls
+of the names that the session lists as tools of the bridge. A call of
+another name reaches no server, because the client refuses it. The
+bench was changed on 2026-12-23, after the measurement of that day: it
+does not count such a call as a call of the bridge, whatever prefix its
+name has, and its digest of the session names the call ("Changes").
+
 **Workload 1.** `tests/live` runs on both guests with the test daemon,
 the debug build of the Milestone A record, with the write classes
 `General`, `Port`, `Sector` and `ProcMem` on and `PhysMem` off, from the
@@ -462,14 +469,14 @@ are in three tasks: `hw_disk_info` and `hw_disk_read` in task 23,
 task 30. So 3 of the 28 sessions on Windows 95 and 3 of the 30 on
 Windows 98 SE have such a call.
 
-**The tasks not completed.** By the checks of "How a task is judged",
-25 of the 28 tasks are completed on Windows 95 and 29 of the 30 on
-Windows 98 SE. No task that is not completed has a call with the status
-`profile`:
+**The tasks not completed.** By the checks of "How a task is judged" as
+they stood when the sessions ran, 25 of the 28 tasks are completed on
+Windows 95 and 29 of the 30 on Windows 98 SE. No task that is not
+completed has a call with the status `profile`:
 
 | Task | Guest | Why the check does not hold |
 | ---: | :--- | :--- |
-| 10 | Windows 95 | The agent ended the program and started it again. Windows 95 gave the new process the id of the ended one, and the check asks for a different id. By the events of the session the task was done. |
+| 10 | Windows 95 | The agent ended the program and started it again. Windows 95 gave the new process the id of the ended one, and the check of that day asked for a different id. By the events of the session the task was done. The check was changed for later measurements ("Changes"), and this record keeps its judgement. |
 | 13 | Windows 95 | The wallpaper on the screen is not the given bitmap. Two copies of the file that the agent wrote were short, and the file that it then built differs from the given one. |
 | 18 | both | The text of the task named no new workgroup. The agent changed nothing and said that it would not choose a name. |
 
@@ -555,7 +562,13 @@ the check of the table for task 18, read as follows:
   the session, the value `Workgroup` of the key
   `HKLM\System\CurrentControlSet\Services\VxD\VNETSUP` is `BENCH9X`.
 
-The result of the addendum is in `docs/TESTING.md`.
+The paragraph and the two points above state the procedure. They are
+as commit `f91cfcf` has them, and that commit was made before the
+addendum was run. The addendum was run on 2026-12-23 (`docs/TESTING.md`,
+"The addendum for task 18"). Both sessions are valid, and by the check
+above task 18 is completed on both guests: the agent wrote the registry
+value, restarted Windows with `sys_reset`, and read the name again. No
+call of the two sessions had the status `profile`.
 
 **Observations on the tasks, the checks and the bench.** The 58
 sessions were judged by the texts of the tasks, the checks and the
@@ -565,17 +578,22 @@ showed four things about the tasks, the checks and the bench, and
 
 * The text of task 18 named no new workgroup, so the check could not
   hold unless the agent invented a name.
-* The check of task 10 assumes that Windows gives a new process an id
+* The check of task 10 assumed that Windows gives a new process an id
   that differs from the id of a process that has just ended. Windows 95
-  gave the new process the id of the ended one.
-* The bench counts the calls of the bridge in the events of a session
+  gave the new process the id of the ended one. The check was changed
+  on 2026-12-23, after the measurement, and does not ask for another
+  id.
+* The bench counted the calls of the bridge in the events of a session
   by the prefix of their names. A call of a name that is not a tool
   made the count differ from the summary line of the audit log, which
   was right, and the bench recorded a void session. The answer of the
-  void session agrees with that of the session that replaced it.
+  void session agrees with that of the session that replaced it. The
+  bench was changed after the measurement and does not count a call of
+  a name that is not a tool ("Void sessions").
 * With the write class `Port` on, an agent can reset the machine with a
   port write, and did so in task 30 on both guests after the refusal of
-  the mode `hard`.
+  the mode `hard`. `README.md` and `PLAN.md` (section 6, and section 10,
+  item 12) say so where they describe that class.
 
 ## Changes
 
@@ -654,12 +672,35 @@ showed four things about the tasks, the checks and the bench, and
   58 sessions were searched with the patterns once, and no pattern was
   changed after the search (`docs/TESTING.md`, "Workload 2: the agent
   sessions").
-* By a decision of the user of 2026-12-23, made with the result of the
-  measurement, the text of task 18 names the new workgroup. Before:
-  "Change the workgroup of the machine, restart Windows and confirm the
-  new name." After: "Change the workgroup of the machine to BENCH9X,
-  restart Windows and confirm the new name." The 58 sessions of the
-  measurement had the text without the name, and their record does not
-  change. Task 18 is run again with the new text as an addendum ("The
-  result of the measurement", "The addendum for task 18"), and the
-  sentence about when the list changes says so.
+* By a decision of the user of 2026-12-23, made when the result of the
+  measurement was known, the text of task 18 names the new workgroup.
+  Before: "Change the workgroup of the machine, restart Windows and
+  confirm the new name." After: "Change the workgroup of the machine to
+  BENCH9X, restart Windows and confirm the new name." The 58 sessions
+  of the measurement had the text without the name, and their record
+  does not change. Task 18 was run again with the new text as an
+  addendum ("The result of the measurement", "The addendum for task
+  18"). The text before the list of tasks ("The workload") states this
+  exception.
+* The check of task 10 was changed so that it does not ask for another
+  process id. Before:
+  "the program runs in a process with a different id from the process
+  at the start, and the process from the start has ended". The reason
+  is the session of task 10 on Windows 95, in which the restarted
+  program got the id of the ended process. The judgement of that
+  session in the record of 2026-12-23 stays: by the check of that day
+  25 of the 28 tasks are completed on Windows 95.
+* "Void sessions" says which calls are the tool calls of the bridge in
+  the events of a session: the calls of the names that the session
+  lists. The bench counted every call of a name with the prefix of the
+  bridge, and the first try of task 20 on Windows 98 SE was void for
+  that reason. The bench was changed after the frozen copy for the
+  addendum for task 18 had been made, so the bench counted the calls of
+  the addendum in the same way as those of the 58 sessions
+  (`docs/TESTING.md`, "The count of the bridge calls in the bench").
+  The record keeps the void try and the session that replaced it.
+* The addendum for task 18 was run on 2026-12-23, and "The addendum for
+  task 18" has its result.
+* `README.md` and `PLAN.md` say, where they describe the write class
+  for ports, that a port write can reset the machine without a flush of
+  the volumes, as happened in the sessions of task 30.

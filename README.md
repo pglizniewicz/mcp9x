@@ -44,7 +44,12 @@ cable to the bridge host (`PLAN.md` sections 2 and 6):
   default `0.0.0.0` the daemon accepts a connection from any address.
 - The write classes for ports, physical memory, sectors and process
   memory are off by default; each one has to be switched on in both
-  `MCP9X.INI` and the configuration of the bridge.
+  `MCP9X.INI` and the configuration of the bridge. With the class for
+  ports on, a port write can also reset the machine. This happened on
+  the two emulated machines of the audit measurement, where a write to
+  the reset control port of the chipset (0xCF9) reset the machine, and
+  nothing flushed the disks before the reset (`PLAN.md`, section 10,
+  item 12).
 - `tests/guest/MCP9X.INI` and `tests/guest/bridge-*.toml` hold a secret
   that is published here (`test-secret`); `tests/guest/MCP9X.INI` also
   switches the write classes for ports, sectors and process memory on.
