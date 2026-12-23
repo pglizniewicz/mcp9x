@@ -6073,12 +6073,13 @@ again, and the check of that guest continued with the command of step
 
 **The command of step 5 against the release build.** The check on the
 seven systems ran against the debug build. On 2026-12-23, after that
-check, the command of step 5 was run once against the release build of
-the package, on the Windows 98 SE guest. The test daemon of the guest
-wrote the four files of `build/dist` to `C:\Program Files\MCP9X` and
-ran `MCP9X.EXE /install /quiet` there; the command was not typed at
-Start > Run. `MCP9X.EXE` was the build that step 1 of "A real machine"
-names (81408 bytes, SHA-256
+check, the command of step 5 was run against the release build of the
+package, in two runs on the Windows 98 SE guest. The first run made one
+restart. The test daemon of the guest wrote the four files of
+`build/dist` to `C:\Program Files\MCP9X` and ran
+`MCP9X.EXE /install /quiet` there; the command was not typed at Start >
+Run. `MCP9X.EXE` was the build that step 1 of "A real machine" names
+(81408 bytes, SHA-256
 `b1747327dfccc45eec2159f659a4cdabe5cf3b1e5f5ce08ad04fb62c79d3da9b`),
 and `MCP9X.INI` had the three settings of step 2: a secret, the address
 of the bridge host and `Log=1`. `/install` stopped the test daemon, and
@@ -6096,14 +6097,38 @@ and without `--wait`.
 | The daemon after the restart | the same `RunServices` value; two processes of `C:\PROGRAM FILES\MCP9X\MCP9X.EXE`, with other process ids than before the request; a `SYS_HEALTH` report with an uptime of 31.0 s and no restart of the worker; `MCP9X.EXE` in that directory had the checksum above |
 | `MCP9X.LOG` of that daemon | 12 lines. Of the run of Windows before the request: the start of the worker, `net: listening on port 9800` 88 ms later, and three sessions, the last at the tick count 44771. Of the next run: the start of the worker at the tick count 11615, `net: listening on port 9800` at 14609, the first session at 15137, and at the end the two lines of the stop that the `/install` of the test daemon requested |
 
-This was one restart, on one system, and it completed; it is not one of
-the 17 restarts of the check above. In step 5 of the procedure the
-daemon has run since the start of Windows of step 4; in this run its
-worker had run for 1.3 s when the request was sent. Afterwards
-`/install /quiet` of the test daemon was run through the package
-daemon, the five files of the directory (the four and `MCP9X.LOG`) and
-the directory were deleted through the test daemon, and the guest
-reached the screen "It's now safe to turn off your computer".
+In step 5 of the procedure the daemon has run since the start of
+Windows of step 4; in the first run its worker had run for 1.3 s when
+the request was sent. The guest was therefore started once more that
+day for a second run, with the same files and the same commands and
+with two restarts. In that run the tool was run again about 25 s after
+the desktop that followed the first restart had appeared on the screen,
+so that its request went to a daemon that Windows had started from
+`RunServices`.
+
+| Restart of the second run | Before the request | The tool |
+| :--- | :--- | :--- |
+| The first, through a daemon that `/install` had started | the tick count of Windows was 44709, and the worker had run for 1315 ms | "the daemon of a new run of Windows answers after 27.4 s; its worker has run for 3572 ms"; exit status 0 |
+| The second, through the daemon that Windows had started | the tick count of Windows was 42401, and the worker had run for 29864 ms | "the daemon of a new run of Windows answers after 26.7 s; its worker has run for 2589 ms"; exit status 0 |
+
+After each of these two restarts the `RunServices` value, the number of
+processes of `MCP9X.EXE` and the checksum of the file were those of the
+first run, and `SYS_HEALTH` reported no restart of the worker.
+`MCP9X.LOG` had 17 lines. Three of them were `worker: start`: one for
+the daemon that `/install` started, and one for each run of Windows
+after a restart, at the tick counts 12537 and 12453. In those two runs
+of Windows the line `net: listening on port 9800` was at the tick
+counts 15375 and 14774.
+
+The two runs made three restarts, all on one emulated machine, and each
+of them completed; none of them is among the 17 restarts of the check
+above. In both runs `/install /quiet` was started through the test
+daemon: no run combined an `/install` typed at Start > Run with a
+restart by the tool. At the end of each run `/install /quiet` of the
+test daemon was run through the package daemon, the five files of the
+directory (the four and `MCP9X.LOG`) and the directory were deleted
+through the test daemon, and the guest reached the screen "It's now
+safe to turn off your computer".
 
 **The UI tests after a key press.** Windows 98 and Me restrict
 `SetForegroundWindow`: a process in the background cannot set the
@@ -6220,8 +6245,8 @@ the package alone" records a run of steps 1 to 3, 6 and 7 on a VM, with
 an earlier build; in place of step 4 that run shut the machine down and
 started it again. "A restart through the daemon:
 `tools/restart_check.py`" records step 5 on the seven systems with the
-debug build, and one restart on Windows 98 SE with the release build of
-the package.
+debug build, and three restarts on Windows 98 SE with the release build
+of the package.
 
 **Before the run.** The machine has Windows 95, 98 or Me, a network card
 with TCP/IP, and an address that the bridge host reaches. It is at its
@@ -6244,17 +6269,24 @@ that setting is not for a machine with data on a drive `D:`.
    and the build of the record has
    `fedc471f2f3594ecdcfd82cb670fa7207012cd51c8dd99ff659edb6a4752c943`
    ("The builds and the gates"); a `make` that links the program again
-   gives a file with another link time and another checksum.
+   gives a file with another link time and another checksum. The
+   record of the run names the checksum that `sha256sum` prints here
+   even when it differs from both of these. On 2026-12-23, in a copy
+   of the working tree that held the build with the first checksum,
+   `make` and `make dist` compiled and linked nothing, and the four
+   files of `build/dist` kept their checksums.
 2. In `build/dist/MCP9X.INI` set `Secret` to a text of your own,
    `Bridge` to the address of the bridge host, and `Log=1` (change the
-   line `;Log=0` to `Log=1`). Copy the four files of `build/dist` to a
-   directory of their own on the machine, for example `C:\MCP9X`, and
-   run `C:\MCP9X\MCP9X.EXE /install` at Start > Run. Expected: the
-   status window (a small window) "Starting MCP9X and waiting until it
-   listens on port 9800...", and then, in its place, the box "MCP9X is
-   installed and running." On the VMs the box appeared 1 to 2 s after
-   the command. Note the seconds from Enter to the box, and whether the
-   status window was seen.
+   line `;Log=0` to `Log=1`). Run `sha256sum` on the `MCP9X.EXE` on
+   the floppy disk, the CD or the share from which the machine will
+   get it; it must print the checksum of step 1. Copy the four files
+   of `build/dist` to a directory of their own on the machine, for
+   example `C:\MCP9X`, and run `C:\MCP9X\MCP9X.EXE /install` at
+   Start > Run. Expected: the status window (a small window) "Starting
+   MCP9X and waiting until it listens on port 9800...", and then, in
+   its place, the box "MCP9X is installed and running." On the VMs the
+   box appeared 1 to 2 s after the command. Note the seconds from Enter
+   to the box, and whether the status window was seen.
 3. On the host, with the address of the machine and the secret:
 
    ```sh
@@ -6338,12 +6370,12 @@ box and `MCP9X.LOG` into the record of the run.
   the seven systems, and which code the other five systems run for
   the reset was not read.
 * `tools/restart_check.py` against the release build on six of the
-  seven systems, and more than one restart by the tool with that
-  build: the check on the seven systems ran against the debug build
-  that the guests had installed, and with the release build of the
-  package the tool made one restart, on Windows 98 SE ("A restart
-  through the daemon: `tools/restart_check.py`"). Step 9 of
-  `tools/install_check.py` sends the same request, with `force`, to
+  seven systems: the check on the seven systems ran against the debug
+  build that the guests had installed, and with the release build of
+  the package the tool made three restarts, all on Windows 98 SE, one
+  of them through a daemon that Windows had started from `RunServices`
+  ("A restart through the daemon: `tools/restart_check.py`"). Step 9
+  of `tools/install_check.py` sends the same request, with `force`, to
   the release build.
 * Of the lines with which `tools/restart_check.py` ends with 1, the
   runs on the guests produced only "no daemon answered at the end of
