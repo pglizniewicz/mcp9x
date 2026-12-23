@@ -28,7 +28,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import struct
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -71,7 +72,8 @@ DESTRUCTIVE = ToolAnnotations(
     open_world_hint=False,
 )
 
-# Audit status of a call that the MCP client gave up while it ran.
+# Audit status of a call that the MCP client gave up while it ran, or that
+# still ran when a signal ended the bridge.
 STATUS_CANCELLED = "cancelled"
 
 # Limit of one window message when a tool gives none, in milliseconds.
@@ -456,6 +458,16 @@ class Guest:
         return results
 
 
+@dataclass(eq=False)
+class RunningCall:
+    """A tool call that has no record in the audit log yet."""
+
+    tool: str
+    arguments: object
+    changes: bool
+    guest: Guest | None = None
+
+
 class Bridge:
     """Configuration, client and audit log of one bridge process."""
 
@@ -468,9 +480,57 @@ class Bridge:
         self.config = config
         self.client = client if client is not None else make_client(config)
         self.audit = audit if audit is not None else AuditLog(config.audit_log)
+        self._running: set[RunningCall] = set()
 
     async def close(self) -> None:
         await self.client.close()
+        self.audit.close()
+
+    @contextmanager
+    def running(
+        self, tool: str, arguments: object, changes: bool = False
+    ) -> Iterator[RunningCall]:
+        """Holds a tool call among the running calls for the time of the block.
+
+        A call that is cancelled inside the block is recorded with the
+        status "cancelled". The audit line records `arguments`.
+        """
+        call = RunningCall(tool, arguments, changes)
+        self._running.add(call)
+        try:
+            yield call
+        except asyncio.CancelledError:
+            # The MCP client gave the call up. A request that was sent
+            # still runs on the guest, so the call is recorded, unless
+            # give_up has recorded it.
+            if call in self._running:
+                self._record_cancelled(call)
+            raise
+        finally:
+            self._running.discard(call)
+
+    def _record_cancelled(self, call: RunningCall) -> None:
+        sent = 0 if call.guest is None else call.guest.requests_sent
+        answered = 0 if call.guest is None else call.guest.requests_answered
+        self.audit.record(
+            call.tool,
+            call.arguments,
+            STATUS_CANCELLED,
+            destructive=call.changes,
+            detail=f"{sent} request(s) sent, {answered} answered",
+        )
+
+    def give_up(self) -> None:
+        """Ends the audit log of a process that ends at once.
+
+        Each running call is recorded with the status "cancelled", as a
+        call that the MCP client gave up, and then the log gets its
+        summary line. The session with the daemon is not closed: the
+        caller ends the process.
+        """
+        for call in self._running:
+            self._record_cancelled(call)
+        self._running.clear()
         self.audit.close()
 
     def _check_config(self, write_class: int) -> None:
@@ -543,8 +603,18 @@ class Bridge:
         general one. The record of a call that returns a result has
         `audit_status` and `audit_detail` of its `Guest`.
         """
-        logged = audit_arguments(arguments)
-        guest: Guest | None = None
+        with self.running(tool, audit_arguments(arguments), changes) as call:
+            return await self._run(call, body, write_class, caps, hints)
+
+    async def _run(
+        self,
+        call: RunningCall,
+        body: Callable[[Guest], Awaitable[_T]],
+        write_class: int,
+        caps: int,
+        hints: dict[int, str] | None,
+    ) -> _T:
+        tool, logged, changes = call.tool, call.arguments, call.changes
 
         def fail(
             exc: Exception, status: str, text: str, detail: str | None = None
@@ -565,22 +635,9 @@ class Bridge:
                 self._check_config(write_class)
                 session = await self.client.connect()
             self.check_session(session, write_class, caps)
-            guest = Guest(self, session)
+            guest = call.guest = Guest(self, session)
             result = await body(guest)
             status, audit_detail = guest.audit_status, guest.audit_detail
-        except asyncio.CancelledError:
-            # The MCP client gave the call up. A request that was sent
-            # still runs on the guest, so the call is recorded.
-            sent = 0 if guest is None else guest.requests_sent
-            answered = 0 if guest is None else guest.requests_answered
-            self.audit.record(
-                tool,
-                logged,
-                STATUS_CANCELLED,
-                destructive=changes,
-                detail=f"{sent} request(s) sent, {answered} answered",
-            )
-            raise
         except ProfileRefusal as exc:
             raise fail(exc, STATUS_PROFILE, str(exc)) from exc
         except Refusal as exc:

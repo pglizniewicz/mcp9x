@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, TextIO
+from unittest.mock import ANY
 
 import pytest
 from fakeguest import FakeGuest
@@ -316,6 +318,62 @@ async def test_call_that_the_client_gives_up_is_written_to_the_audit_log(
     assert bridge.audit.counters()["by_status"] == {"cancelled": 2}
 
 
+async def test_a_health_call_that_the_client_gives_up_is_counted(
+    guest: FakeGuest,
+) -> None:
+    # The daemon does not answer the handshake, so the call waits.
+    guest.silent = True
+    bridge = Bridge(config_for(guest, connect_timeout=5.0))
+    async with Client(server.build_server(bridge.config, bridge=bridge)) as mcp_client:
+        call = asyncio.create_task(mcp_client.call_tool("sys_health", {}))
+        await wait_until(lambda: guest.connections == 1)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        await wait_until(lambda: bridge.audit.counters()["calls"] == 1)
+    assert bridge.audit.counters()["by_status"] == {"cancelled": 1}
+
+
+async def test_give_up_records_the_running_calls_and_writes_the_summary(
+    guest: FakeGuest, tmp_path: Path
+) -> None:
+    """Checks what the handler of a signal does before the process ends."""
+    log = tmp_path / "audit.jsonl"
+    bridge = Bridge(config_for(guest), audit=AuditLog(log))
+    started = asyncio.Event()
+
+    async def body(_guest: Guest) -> None:
+        started.set()
+        await asyncio.sleep(30)
+
+    arguments = {"path": "C:\\X.TXT"}
+    change = asyncio.create_task(bridge.run("fs_delete", arguments, body, changes=True))
+    read = asyncio.create_task(bridge.run("fs_read", arguments, body))
+    try:
+        await started.wait()
+        await wait_until(lambda: len(bridge._running) == 2)
+        bridge.give_up()
+        assert [(line["tool"], line["status"]) for line in audit_lines(log)] == [
+            ("fs_delete", "cancelled")
+        ]
+        assert audit_summaries(log) == [
+            {
+                "calls": 2,
+                "by_status": {"cancelled": 2},
+                "unsupported": {},
+                "profile": {},
+            }
+        ]
+    finally:
+        change.cancel()
+        read.cancel()
+        await asyncio.gather(change, read, return_exceptions=True)
+        await bridge.client.close()
+    # The calls were recorded once: when they were cancelled after
+    # give_up, the set of running calls was empty.
+    assert bridge.audit.counters()["calls"] == 2
+
+
 async def test_request_once_returns_the_response_with_its_session_and_status(
     guest: FakeGuest,
 ) -> None:
@@ -471,3 +529,125 @@ async def test_real_server_over_stdio_lists_tools_and_pings(
     log = server_stderr.read()
     assert "session with 127.0.0.1" in log
     assert guest.secret.decode() not in log
+
+
+# These are the ways in which the test ends the server process. Claude
+# Code 2.1.357 sends SIGINT and SIGTERM, and a server that was started
+# through `uv run` gets both at the same moment (docs/TESTING.md, "The end
+# of the bridge by a signal").
+ENDS: dict[str, tuple[signal.Signals, ...]] = {
+    "end-of-input": (),
+    "SIGINT": (signal.SIGINT,),
+    "SIGTERM": (signal.SIGTERM,),
+    "SIGHUP": (signal.SIGHUP,),
+    "SIGINT-and-SIGTERM": (signal.SIGINT, signal.SIGTERM),
+}
+
+
+@pytest.mark.parametrize("signals", ENDS.values(), ids=ENDS.keys())
+async def test_the_server_process_ends_with_its_calls_in_the_audit_log(
+    guest: FakeGuest,
+    tmp_path: Path,
+    server_stderr: TextIO,
+    signals: tuple[signal.Signals, ...],
+) -> None:
+    """The process ends after one call that was answered and during one
+    that changes the guest. In the cases with a signal its input stays
+    open."""
+    log = tmp_path / "audit.jsonl"
+    config = tmp_path / "bridge.toml"
+    config.write_text(
+        f'[guest]\nhost = "127.0.0.1"\nport = {guest.port}\n'
+        f'secret = "{guest.secret.decode()}"\nconnect_timeout = 2.0\n'
+        f'[bridge]\naudit_log = "{log}"\n',
+        encoding="utf-8",
+    )
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "mcp9x_bridge",
+        "--config",
+        str(config),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=server_stderr,
+    )
+    assert process.stdin is not None
+    assert process.stdout is not None
+
+    async def send(message: dict[str, Any]) -> None:
+        process.stdin.write(json.dumps(message).encode() + b"\n")
+        await process.stdin.drain()
+
+    async def call(number: int, tool: str, **arguments: object) -> None:
+        await send(
+            {
+                "jsonrpc": "2.0",
+                "id": number,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments},
+            }
+        )
+
+    async def answer() -> dict[str, Any]:
+        return json.loads(await process.stdout.readline())
+
+    path = "C:\\WINDOWS\\TEMP\\GONE.TMP"
+    try:
+        async with asyncio.timeout(30):
+            await send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "0"},
+                    },
+                }
+            )
+            assert (await answer())["result"]["serverInfo"]["name"] == "mcp9x-bridge"
+            await send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            await call(2, "sys_ping")
+            assert (await answer())["result"]["structuredContent"]["ok"] is True
+            # The daemon answers the next request after the process ended.
+            guest.delay = 10.0
+            await call(3, "fs_delete", path=path)
+            await wait_until(lambda: sent(guest, proto.FS_DELETE) == 1)
+        if signals:
+            for number in signals:
+                process.send_signal(number)
+        else:
+            process.stdin.close()
+        # A server that does not handle SIGINT keeps running after that
+        # signal while it waits for input.
+        async with asyncio.timeout(5):
+            code = await process.wait()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    if signals:
+        # The exit status shows which signal ended the process.
+        assert -code in signals
+    else:
+        assert code == 0
+    assert audit_lines(log) == [
+        {
+            "ts": ANY,
+            "tool": "fs_delete",
+            "arguments": {"path": path},
+            "status": "cancelled",
+            "destructive": True,
+            "detail": "1 request(s) sent, 0 answered",
+        }
+    ]
+    assert audit_summaries(log) == [
+        {
+            "calls": 2,
+            "by_status": {"OK": 1, "cancelled": 1},
+            "unsupported": {},
+            "profile": {},
+        }
+    ]

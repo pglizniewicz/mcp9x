@@ -38,7 +38,11 @@ process:
      "summary": {"calls": 412, "by_status": {"OK": 409, "profile": 3},
                  "unsupported": {}, "profile": {"hw_physmem_read": 3}}}
 
-A bridge process that is ended by force writes no such line.
+The bridge writes the line when its input ends and when a signal of
+`server.END_SIGNALS` ends the process (`server.serve_stdio`); a call that
+still runs then has the status "cancelled" too. A bridge process that is
+ended in another way, for example by SIGKILL, writes no such line and
+has no record of the calls that still ran.
 """
 
 from __future__ import annotations

@@ -7,10 +7,18 @@ the driver of the Full profile) and `tools_sys` (sys_reset); this file
 has sys_ping, sys_health and sys_info. The session with the daemon is
 opened at the first tool call, so the server starts and lists its tools
 while the guest is down.
+
+The process ends when its input ends or when a signal of END_SIGNALS
+ends it (`serve_stdio`). In both cases each call that still runs is
+recorded with the status "cancelled", and the audit log gets its
+summary line.
 """
 
 from __future__ import annotations
 
+import asyncio
+import os
+import signal
 import sys
 import time
 from collections.abc import AsyncIterator, Sequence
@@ -95,9 +103,15 @@ def build_server(
     config: Config,
     client: GuestClient | None = None,
     audit: AuditLog | None = None,
+    bridge: Bridge | None = None,
 ) -> MCPServer:
-    """Builds the MCP server with its tools."""
-    bridge = Bridge(config, client, audit)
+    """Builds the MCP server with its tools.
+
+    `bridge` is the bridge that the tools use; without it the server has
+    one of its own, made of the three other arguments.
+    """
+    if bridge is None:
+        bridge = Bridge(config, client, audit)
 
     @asynccontextmanager
     async def lifespan(_server: MCPServer) -> AsyncIterator[None]:
@@ -154,7 +168,8 @@ def build_server(
         annotations=READ_ONLY,
     )
     async def sys_health() -> dict[str, Any]:
-        report = await health.check(bridge.client)
+        with bridge.running("sys_health", {}):
+            report = await health.check(bridge.client)
         bridge.audit.record("sys_health", {}, STATUS_OK, detail=report.state)
         result = report.as_dict()
         result["bridge"] = bridge.status()
@@ -201,6 +216,57 @@ def build_server(
     return server
 
 
+# The signals that end the bridge. An MCP client can end the server that
+# it started by sending it a signal, without closing the input of the
+# server first: Claude Code 2.1.357 sent SIGINT and, 100 ms later, SIGTERM,
+# and a server that ignored both had stopped running 400 ms after SIGTERM
+# (docs/TESTING.md, "The end of the bridge by a signal"). SIGHUP comes from
+# a terminal that closes. The names that a host system lacks are left out.
+END_SIGNALS = tuple(
+    getattr(signal, name)
+    for name in ("SIGINT", "SIGTERM", "SIGHUP")
+    if hasattr(signal, name)
+)
+
+
+async def serve_stdio(server: MCPServer, bridge: Bridge) -> None:
+    """Runs the server on the standard streams until its input ends.
+
+    A signal of END_SIGNALS ends the process before that. Each call that
+    still runs is recorded with the status "cancelled", as when the input
+    ends: the summary line counts it, and a call that changes the guest
+    also gets a line of its own. Then the audit log gets its summary
+    line and the signal has its default action, so the exit status of
+    the process shows which signal ended it. The process does not wait
+    for the cancelled calls: Claude Code 2.1.357 gave a server that it
+    had started itself about half a second (docs/TESTING.md).
+
+    The session with the daemon ends with the process. For the daemon
+    this is the same as when the bridge closes the session, because the
+    bridge sends nothing before it closes the connection.
+
+    The event loop calls `end` between two steps of its tasks, never
+    inside one, so `end` does not interrupt the write of an audit line.
+    On a Windows host the signals are not handled.
+    """
+    loop = asyncio.get_running_loop()
+
+    def end(number: int) -> None:
+        try:
+            bridge.give_up()
+        finally:
+            signal.signal(number, signal.SIG_DFL)
+            os.kill(os.getpid(), number)
+
+    for number in END_SIGNALS:
+        try:
+            loop.add_signal_handler(number, end, number)
+        except NotImplementedError:
+            # The event loop of a Windows host takes no signal handler.
+            break
+    await server.run_stdio_async()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point of the `mcp9x-bridge` command."""
     try:
@@ -209,7 +275,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         build_parser().print_usage(sys.stderr)
         sys.stderr.write(f"mcp9x-bridge: error: {exc}\n")
         return 2
-    build_server(config).run("stdio")
+    bridge = Bridge(config)
+    asyncio.run(serve_stdio(build_server(config, bridge=bridge), bridge))
     return 0
 
 

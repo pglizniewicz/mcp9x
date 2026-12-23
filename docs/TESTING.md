@@ -6197,7 +6197,9 @@ The log has:
   reads.
 * One summary line that `close` writes, with the counters of the
   bridge process and the number of all calls. A bridge process that is
-  ended by force writes none.
+  ended by force writes none. (With the signal handling of 2026-12-23
+  the bridge writes the line when SIGINT, SIGTERM or SIGHUP ends it:
+  "The end of the bridge by a signal", below.)
 
 On 2026-12-22 no tool of the bridge needed one of those five
 capabilities, so the counter `profile` was 0 in every run of this
@@ -6623,3 +6625,78 @@ have.
 | `make gate-selftest check-proto hosttest analyze cppcheck lint` | exit status 0; `hosttest`: 1464 checks, 0 failed |
 | `ruff check bridge/`, `ruff format --check bridge/` | nothing reported |
 | `tools/wine-smoke.sh build/debug/MCP9X.EXE` | 290 passed, 31 skipped |
+
+### The end of the bridge by a signal
+
+**What was seen.** A session of Claude Code 2.1.357 (`claude -p`) that
+had the bridge as its MCP server made one tool call and ended. The audit
+log of the bridge did not exist afterwards: the bridge had written no
+summary line. `docs/AUDIT.md` takes its counters from that line.
+
+**What the client sends.** A probe was the only server of four such
+sessions, one session per case. The probe is an MCP server on the
+standard streams that records each signal, the end of its input and a
+heartbeat every 50 ms. Times are from the start of the probe.
+
+| Case | Record of the probe |
+| :--- | :--- |
+| started by the client itself; the probe ignores the signals | SIGINT at 1.879 s, SIGTERM at 1.980 s, last heartbeat at 2.374 s; no end of input |
+| started through `uv run`, as the bridge of the bench is; the probe ignores the signals | SIGINT and SIGTERM at 1.209 s, the end of input at 1.510 s; at 1.519 s the parent process had ended; the probe still ran 12 s after the client had ended |
+| started through `uv run`; the signals have their default action after the record | SIGINT at 1.266 s, which ended the probe |
+| started through `uv run`; the probe ignores the signals; `timeout` ended the client with SIGTERM during a tool call | SIGTERM and SIGCONT at 14.181 s, SIGINT and SIGTERM at 14.384 s, the end of input at 14.685 s |
+
+In the first case the probe recorded nothing further and stopped about
+0.4 s after SIGTERM, which suggests SIGKILL, because the probe records
+every other signal that a client would send. Through `uv run` the two
+signals arrived in the same millisecond, and the probe was not killed,
+most likely because the client had started `uv` and not the probe.
+`timeout` signals the process group of the client, and the probe was in
+that group.
+
+**The bridge before the change.** It was started directly and through
+`uv run` and was run with one tool call that had returned (ten runs,
+one per row and way of starting):
+
+| End | Summary line | The process |
+| :--- | :--- | :--- |
+| the end of its input | written | exit status 0 after about 0.2 s |
+| SIGTERM | none, no file | ended by the signal |
+| SIGHUP | none, no file | ended by the signal |
+| SIGINT | written | still ran 10 s later |
+| the end of its input, SIGTERM 50 ms later | written | ended by the signal |
+
+The bridge before the change was then run five times with one call
+and with SIGINT and SIGTERM sent one after the other, as they arrive
+through `uv run`: each time SIGTERM ended the process, and it wrote no
+file. So a bridge that was started through `uv run` wrote no summary
+line with this client.
+
+**The change.** `serve_stdio` in `server.py` handles SIGINT, SIGTERM and
+SIGHUP. The bridge records each call that still runs with the status
+`cancelled`, which is the status that such a call gets when the input
+ends, writes the summary line, and then the signal has its default
+action. For this the bridge keeps the calls that run (`Bridge.running`,
+`Bridge.give_up` in `runtime.py`). `sys_health` is among them, so a
+health call that the client gives up is counted too; before the change
+it had no record.
+
+| Check | Result |
+| :--- | :--- |
+| the ten runs of the table above with the changed bridge | each has one summary line; SIGINT ends the process within 0.01 s (0.22 s through `uv run`) |
+| `test_the_server_process_ends_with_its_calls_in_the_audit_log`: the bridge as a subprocess, after a call of `sys_ping` and during a call of `fs_delete`; ended by the end of its input, by each of the three signals, and by SIGINT with SIGTERM | 5 passed: the log has the line of `fs_delete` with the status `cancelled` and one summary line with 2 calls; the exit status is 0, or it shows which signal ended the process |
+| `test_give_up_records_the_running_calls_and_writes_the_summary`, `test_a_health_call_that_the_client_gives_up_is_counted` | passed |
+| the five runs with SIGINT and SIGTERM, with the changed bridge | each has one summary line |
+| the three tests with no signal handled | the four cases with a signal fail: after SIGINT the process does not end within 5 s, and after each of the three others the log has no line of `fs_delete` |
+| with SIGINT not handled | the case SIGINT fails |
+| with SIGTERM not handled | the cases SIGTERM and SIGINT with SIGTERM fail |
+| with SIGHUP not handled | the case SIGHUP fails |
+| with a handler that does not call `give_up` | the four cases with a signal fail |
+| with a `give_up` that does not record the running calls | the four cases with a signal and the test of `give_up` fail |
+| with `sys_health` outside the running calls | the test of the health call fails |
+| with a cancelled call that is recorded although `give_up` recorded it | the test of `give_up` fails: 4 calls counted, not 2 |
+| `uv run --project bridge pytest bridge/tests` | 992 passed |
+| one session of Claude Code 2.1.357 with the changed bridge, started as the bench starts it (`vmnet.sh exec uv run ... mcp9x-bridge`), one call of `sys_ping` without a guest | the log has one summary line with 1 call (status `unavailable`); `pgrep` found no bridge process afterwards |
+
+These checks do not cover a client that sends SIGKILL without another
+signal before it, nor a signal other than the three. After such an end
+the log has no summary line and no record of the calls that still ran.
