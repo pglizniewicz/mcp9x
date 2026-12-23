@@ -8,10 +8,14 @@ the checks of the arguments.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import json
+import re
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from mcp9x_bridge import proto
+from mcp import Client
+from mcp.server.mcpserver import MCPServer
+from mcp9x_bridge import proto, tools_drv
 from mcp9x_bridge.audit import AuditLog
 from mcp9x_bridge.runtime import FULL_PROFILE_CAPS, NO_COMMAND_YET
 from support import Tools, audit_lines, audit_summaries, tool_commands, tools_for
@@ -20,6 +24,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from fakeguest import FakeGuest
+    from mcp9x_bridge.runtime import Bridge
 
 DRIVER = (
     proto.CAP_VXD_DYNAMIC
@@ -74,6 +79,38 @@ async def error_of(tools: Tools, tool: str, arguments: dict[str, Any]) -> str:
     prefix = f"Error executing tool {tool}: "
     assert text.startswith(prefix), text
     return text[len(prefix) :]
+
+
+async def tools_of_tools_drv() -> set[str]:
+    """The names of the tools that tools_drv.py adds to a server: every
+    call of them needs the driver."""
+    bare = MCPServer("driver tools")
+    tools_drv.register(bare, cast("Bridge", None))
+    async with Client(bare) as mcp_client:
+        return {tool.name for tool in (await mcp_client.list_tools()).tools}
+
+
+async def test_the_description_of_a_driver_tool_names_no_tool_of_the_minimal_profile(
+    guest: FakeGuest,
+) -> None:
+    """docs/AUDIT.md counts the calls that need the driver on a guest
+    without it, so the description of such a tool names no tool of the
+    Minimal profile, which an agent could call in place of the refused
+    one. The descriptions of its arguments are part of the check."""
+    driver_tools = await tools_of_tools_drv()
+    assert "hw_disk_read" in driver_tools
+    async with tools_for(guest) as tools:
+        listed = (await tools.mcp_client.list_tools()).tools
+    others = {tool.name for tool in listed} - driver_tools
+    assert "hw_sector_read" in others
+    found: dict[str, list[str]] = {}
+    for tool in listed:
+        if tool.name in driver_tools:
+            text = f"{tool.description} {json.dumps(tool.input_schema)}"
+            named = sorted(n for n in others if re.search(rf"\b{n}\b", text))
+            if named:
+                found[tool.name] = named
+    assert found == {}
 
 
 def test_the_calls_cover_every_capability_that_a_tool_needs() -> None:

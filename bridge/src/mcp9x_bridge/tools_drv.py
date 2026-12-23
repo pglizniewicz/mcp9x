@@ -225,8 +225,9 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "or text such as '0xC0001000') and `length` is the number of "
             "bytes, at most 65536. With `encoding` 'hex' the result is "
             "hexadecimal text, and with 'base64' it is base64 text. A range "
-            "that is not valid is refused. The memory of a process is read "
-            "with proc_read_memory. " + _FULL
+            "that is not valid is refused. The tool reads the address space "
+            "of the system in Ring 0. It does not read the private address "
+            "space of a Win32 process. " + _FULL
         ),
         annotations=READ_ONLY,
     )
@@ -287,10 +288,11 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "interface (Int 13h) reports them: the geometry, the number of "
             "sectors and whether the BIOS supports the calls that address a "
             "sector by its number (LBA). "
-            "`disk` is the number of one hard disk, 0 for the first; without "
-            "it the result has every hard disk. These are whole disks, with "
-            "their partition tables. The volumes on them (C:, D:) are listed "
-            "by fs_drives and read with hw_sector_read. " + _FULL
+            "`disk` is the number of one hard disk, 0 for the first (the "
+            "BIOS drive 80h); without it the result has every hard disk. "
+            "A disk here is a whole physical disk, which includes its "
+            "partition table, and not a volume on it: the tool takes no "
+            "drive letter such as C:. " + _FULL
         ),
         annotations=READ_ONLY,
     )
@@ -316,8 +318,9 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "base64 text. Windows holds data that was written to a mounted "
             "volume in memory for a while, so a sector on the disk can still "
             "have its previous content. With `flush` true the tool first asks "
-            "Windows to write that data to the volumes. The sectors of one "
-            "volume are read with hw_sector_read. " + _FULL
+            "Windows to write that data to the volumes. The sectors are "
+            "those of a physical disk (0 is the BIOS drive 80h) and not of a "
+            "volume, and the tool takes no drive letter such as C:. " + _FULL
         ),
         annotations=READ_ONLY,
     )
@@ -355,9 +358,9 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "spaces and line breaks between the bytes are skipped. The "
             "content must be whole sectors of 512 bytes, at most 2048 "
             "sectors. The session must hold the lock of the disk: call "
-            "hw_disk_lock first and hw_disk_unlock afterwards. A sector of a "
-            "mounted volume needs the lock of that volume too "
-            "(hw_volume_lock). Read the sectors back with hw_disk_read to "
+            "hw_disk_lock first and hw_disk_unlock afterwards. To write a "
+            "sector of a mounted volume, the session must also hold the lock "
+            "of that volume. Read the sectors back with hw_disk_read to "
             "verify. " + _FULL + " Needs the write class sector, which is off "
             "by default on the bridge and on the daemon."
         ),

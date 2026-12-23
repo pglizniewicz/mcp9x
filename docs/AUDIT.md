@@ -266,13 +266,14 @@ description of an argument that needs the driver (`ring0` of the port
 tools, the mode `hard` of `sys_reset`) has such a sentence too, and the
 instructions of the server have one for all of them. No text that the
 agent gets from the bridge tells it to find out the profile of the
-guest before a call. A description of such a tool names a tool of the
-Minimal profile only for another target (the memory of a process, the
-volumes of a disk) or for a step that the call also needs (the lock of
-a mounted volume). It does not offer that tool as a substitute. The
-refusal with the status `profile` says that the call needs the Full
-profile, which capability the hello of the daemon lacks, and that
-nothing was sent to the guest.
+guest before a call. No description of the nine tools that need the
+driver for every call names a tool of the Minimal profile. Where such a
+tool works on a different target from a similar tool of the Minimal
+profile (a physical disk and not a volume, the address space of the
+system and not that of a process), its description states which target
+it works on. The refusal with the status `profile` says that the call
+needs the Full profile, which capability the hello of the daemon lacks,
+and that nothing was sent to the guest.
 
 The message is this text, with the text of the task from "The workload"
 in place of TASK:
@@ -468,6 +469,12 @@ the run prints (`tests/live/conftest.py`).
   of the server.
 * The user decided on the same day that the sessions run from a frozen
   copy of one commit ("The measured code").
+* The user decided on the same day, before the first session, that the
+  description of a tool that needs the driver for every call names no
+  tool of the Minimal profile. Four descriptions had such a name
+  (`hw_kernmem_read`, `hw_disk_info`, `hw_disk_read`, `hw_disk_write`)
+  and were changed (`docs/TESTING.md`, "The texts about the Full
+  profile").
 * "What is counted" names the calls that the schema of a tool refuses.
 * The rule for the seven tasks whose way to the answer is part of the
   check was written after the trial of task 23, in which one session

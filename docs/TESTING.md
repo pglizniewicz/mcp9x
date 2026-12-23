@@ -6851,7 +6851,7 @@ the order in which they were run, and the bench changed between them:
 | a Python module imported from a directory without write permission | outside the network namespace of the bench Python writes nothing; under `vmnet.sh exec` the process has the user id 0 and every capability, and Python writes the bytecode file |
 | with a record of a session that includes its two checks, the record of the first session of the fifth row was built again from its files, once with a failed check after the session and once without that check | the bench records a void session in both cases; with the files unchanged it records the session as before |
 | with a check that covers every file of a saved state, one empty file was added to the CMOS directory of the saved state of Windows 95 | the check fails with another hash of that saved state; with the file removed it passes |
-| a new copy was made from the commit that changed the texts for an agent ("The texts about the Full profile"). The empty file of the eighth row was added again, and the queue of Windows 95 was run with one task. | the check before the session fails, the queue tries the task once more, the check fails again, and the queue stops; no VM was started |
+| a new copy was made from the commit with the first change of the texts for an agent ("The texts about the Full profile"). The empty file of the eighth row was added again, and the queue of Windows 95 was run with one task. | the check before the session fails, the queue tries the task once more, the check fails again, and the queue stops; no VM was started |
 | one session per guest was run through the queue, the two guests at the same time, with the first and the second text of the table above; each queue had its task twice | the checks before and after each session pass. The session on Windows 95 ended by itself with 2 calls in the events and in the summary line. The session on Windows 98 SE ended by itself with 6 calls in both, one of them with the status `profile` (`hw_physmem_read`). All 17 readings succeeded after each. At the second entry of the task, each queue kept the recorded session and did not run the task again. The check of the run as a whole passes when the run is treated as a trial, and fails when it is treated as a record. |
 
 The copy has no write permission. That does not stop a process that the
@@ -6878,10 +6878,11 @@ the start when `ToolSearch` is left out of `--tools`. The bench passes
 
 Three sessions of task 23 of `docs/AUDIT.md` (the partition table of
 the first hard disk) were run on 2026-12-23 (Claude Code 2.1.357, model
-`claude-sonnet-5-6`), each from the saved state, with the descriptions
-of the tools and the instructions of the server as the next section has
-them. The hint for a stalled desktop had an earlier wording then, and
-no session of the trial got that hint.
+`claude-sonnet-5-6`), each from the saved state. The bridge had the
+texts as the first change in the next section left them: four
+descriptions of tools that need the driver still named a tool of the
+Minimal profile, and the hint for a stalled desktop had an earlier
+wording, which no session of the trial got.
 
 | `ENABLE_TOOL_SEARCH` | `--tools` | Guest | Tokens of the first request | Calls of `ToolSearch` | Calls with the status `profile` | The partition table |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -6901,6 +6902,10 @@ no session of the trial got that hint.
   read the partition table and the other did not. They ran on different
   guests. Each way was tried in only one session, so the trial does not
   show the cause of the difference.
+* Each of the three sessions also called `fs_drives` and
+  `hw_sector_read`, the two tools that the description of `hw_disk_info`
+  named at that time. The trial does not show whether that description
+  was the cause of these two calls.
 
 The user had decided, together with the request for this trial, that
 the sessions of the measurement run with `ENABLE_TOOL_SEARCH=false`: the
@@ -6936,9 +6941,25 @@ After the change the texts for an agent say this about the profile:
   needs the Full profile, and the hint for `ui_stalled` contains the
   sentence about the Full profile that the table shows.
 
-Four descriptions of tools that need the driver name a tool of the
-Minimal profile. `hw_kernmem_read` names `proc_read_memory` for the
-memory of a process. `hw_disk_info` and `hw_disk_read` name `fs_drives`
-and `hw_sector_read` for the volumes of a disk. `hw_disk_write` names
-`hw_volume_lock` for the lock of a mounted volume, which its write also
-needs.
+After that first change, four descriptions of tools that need the
+driver still named a tool of the Minimal profile. Each name pointed to
+a tool for another target or for a step that the call also needs. The
+user decided later on the same day, before the first session of the
+measurement, that the description of a tool that needs the driver for
+every call names no tool of the Minimal profile. The four descriptions
+were changed:
+
+| Tool | Before | After |
+| :--- | :--- | :--- |
+| `hw_kernmem_read` | "The memory of a process is read with proc_read_memory." | "The tool reads the address space of the system in Ring 0. It does not read the private address space of a Win32 process." |
+| `hw_disk_info` | "`disk` is the number of one hard disk, 0 for the first; without it the result has every hard disk. These are whole disks, with their partition tables. The volumes on them (C:, D:) are listed by fs_drives and read with hw_sector_read." | "`disk` is the number of one hard disk, 0 for the first (the BIOS drive 80h); without it the result has every hard disk. A disk here is a whole physical disk, which includes its partition table, and not a volume on it: the tool takes no drive letter such as C:." |
+| `hw_disk_read` | "The sectors of one volume are read with hw_sector_read." | "The sectors are those of a physical disk (0 is the BIOS drive 80h) and not of a volume, and the tool takes no drive letter such as C:." |
+| `hw_disk_write` | "A sector of a mounted volume needs the lock of that volume too (hw_volume_lock)." | "To write a sector of a mounted volume, the session must also hold the lock of that volume." |
+
+A test of the bridge checks the rule
+(`test_the_description_of_a_driver_tool_names_no_tool_of_the_minimal_profile`)
+in the descriptions of these tools and of their arguments, and it fails
+with the descriptions as they were before the change. A description of
+a driver tool may still name other driver tools. For example, that of
+`hw_disk_write` names `hw_disk_lock`, `hw_disk_unlock` and
+`hw_disk_read`.
