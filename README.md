@@ -61,7 +61,8 @@ cable to the bridge host (`PLAN.md` sections 2 and 6):
 | `tests/host/` | host tests of the plain C modules |
 | `tests/live/` | tests against a running daemon: under Wine, or on a test VM |
 | `tests/guest/` | files for the test VMs: daemon settings, bridge settings, batch files |
-| `tools/` | build gates, the deploy tool, the VM control script |
+| `pkg/` | what goes onto a Windows 9x machine beside `MCP9X.EXE`: the sample `MCP9X.INI` and `README.TXT` with the installation steps; `make dist` puts them into `build/dist` with the release build and `LICENSE.TXT` |
+| `tools/` | build gates, the deploy tool, the VM control script, the checks of `/install`, `/stop` and `/uninstall` under Wine (`wine-install.sh`) and on a test VM (`install_check.py`) |
 
 ## Build and checks
 
@@ -81,19 +82,27 @@ make toolchain                              # once
 make                                        # daemon, gates, fixtures
 make gate-selftest check-proto hosttest analyze cppcheck lint
 make smoke                                  # daemon under Wine + tests/live
+make instsmoke                              # /install, /stop, /uninstall under Wine
 uv run --project bridge pytest bridge/tests
+make dist                                   # build/dist: the release build, pkg/, LICENSE.TXT
 ```
 
 `tools/headless.sh make smoke` runs the smoke test on a display of its
 own, from the `headless.sh` of 86box-vm-tools (see below); the tests
 that open windows need a display (`docs/TESTING.md`, "Under Wine").
+`make instsmoke` needs a display too, for the windows of `/install`.
 
 ## On a guest
 
-The daemon reads `MCP9X.INI` beside its executable; the keys are listed
-at the top of `src/daemon/config.c`. `MCP9X.EXE /install` adds it to
-`RunServices` and starts it, `/uninstall` reverses that, `/stop` ends a
-running daemon.
+The daemon reads `MCP9X.INI` beside its executable; `pkg/MCP9X.INI` is
+a sample with the keys of the Minimal profile, and all keys are listed
+at the top of `src/daemon/config.c`. `MCP9X.EXE /install` adds the
+daemon to `RunServices`, stops a running daemon and starts the daemon
+from this executable. It reports in a box and in its exit status
+whether that daemon listens (`PLAN.md` 3.2). `/uninstall` removes the
+`RunServices` value and stops the daemon, and `/stop` ends a running
+daemon.
+`pkg/README.TXT` has the steps for the person at the Windows machine.
 
 `docs/TESTING.md` describes the test VMs under 86Box, how a build
 reaches them (`tools/deploy.py`) and how the live tests run against them.
@@ -124,6 +133,14 @@ claude mcp add mcp9x -- uv run --project /path/to/mcp9x/bridge mcp9x-bridge --co
 `tools/guest-net.sh bridge win98` starts the bridge for a test VM inside
 the network namespace of the VMs.
 
+With `audit_log` in the `[bridge]` table, the bridge writes a line for
+each call of a tool that changes the guest, for each call that it
+refused for a capability of the Full profile and for each call that the
+daemon answered with `E_UNSUPPORTED`, and a summary line with its
+counters when it ends (`bridge/src/mcp9x_bridge/audit.py`).
+`docs/AUDIT.md` says how those counters measure how large a share of the
+calls the Minimal profile covers.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
@@ -131,5 +148,7 @@ MIT, see [LICENSE](LICENSE).
 `MCP9X.EXE` and the test fixtures, built with Open Watcom, contain its C
 runtime, linked statically. That runtime is under the Sybase Open Watcom
 Public License 1.0, not under MIT; its source code is available under
-that license at https://github.com/open-watcom/open-watcom-v2. This
-repository publishes no built programs.
+that license at https://github.com/open-watcom/open-watcom-v2. The
+version resource of `MCP9X.EXE` (`src/daemon/mcp9x.rc`) and
+`pkg/README.TXT` contain this notice. This repository publishes no built
+programs.

@@ -73,7 +73,10 @@ needed beyond those of Windows 95 retail and Windows 98 SE:
   reports "no 'safe to turn off' screen"; that is a clean end. ScanDisk
   of its `C:` after such an end found no error.
 * **Windows 95 OSR2 Polish:** shows the same network password box as the
-  retail system and a welcome window at its first starts.
+  retail system. It showed the Welcome window of Windows 95 after a
+  start until 2026-12-22, when the check box of that window was cleared
+  (the value `Show` under `Explorer\Tips` of the user is 0 since then;
+  a VM state saved before that day has the window again).
 * **Windows 98 SE Polish:** installed on 2026-12-16 from `POLISH/WIN98SE`
   of `CD0099.0.iso` (collection "Windows 98 Versions", Polish) onto an
   empty 1 GB disk. Setup filled in the key from `MSBATCH.INF` of the disc.
@@ -4543,3 +4546,1594 @@ replacement of the daemon and no control build, and each lasted 12 to
 * A session on Windows 98 SE with replacements of the daemon, control
   builds and the tests together, as the two sessions that ended with
   the `FatalExit` had.
+
+## Milestone A: the installation and the release build (2026-12-22)
+
+This chapter is the record of the work on Milestone A (`PLAN.md`,
+section 9) on 2026-12-22 and in the first hours of 2026-12-23. The
+chapter describes the three switches of `MCP9X.EXE` that install, stop
+and remove the daemon, and the package that a person copies to a Windows
+machine. It then records the checks of the switches under Wine and on
+the seven systems of the bench, `tests/live` with the release build and
+with the debug build on those systems, the restarts of Windows 98 SE
+after which no daemon answered and what was found about them, and a run
+against a daemon that was installed from the package alone. It ends with
+the counters that the bridge keeps for calls that a guest of the Minimal
+profile cannot run. The run on physical hardware is still open; "A real
+machine" has its procedure.
+
+### The switches `/install`, `/stop` and `/uninstall`
+
+**Before the change.** Up to commit `4adc3c8`, `/install` wrote the
+`RunServices` value and started the daemon only when no supervisor ran;
+it tested the mutex `MCP9X.Running`. Measured on Windows 98 SE with the
+release build in `C:\Program Files\MCP9X` and its own `MCP9X.INI`, while
+the test daemon of the guest (`C:\MCP9X\MCP9XD.EXE`, another secret)
+ran: `/install /quiet` wrote the value with the path of the release
+build, started no process and returned the exit status 0. The test
+daemon kept answering, and the program that the value named would have
+started only with the next start of Windows. By the code, `/install`
+without `/quiet` shows the box "MCP9X is installed and running." in that
+case too; nobody observed that box.
+
+**The first form of the change.** `/install` wrote the value, stopped a
+daemon that ran, started the daemon from its own file and waited until
+the counter of the `net` thread of the worker (`net_counter` in the
+mapping `MCP9X.Shared`) advanced. When it did not advance within 35 s,
+it showed one box for every cause ("... it does not listen on its port.
+With Log=1 in MCP9X.INI, the file MCP9X.LOG names the cause.") and
+returned 1. A trial of the recorded runs, made with that build on six
+guests, had no failed check. With a `Bind` address that the machine does
+not have, the box appeared 35.4 s to 52.6 s after the command by the
+clock of the host, and until then the program showed nothing on the
+screen.
+
+**The decision of 2026-12-22.** The owner of the project (below "the
+user") kept the rule that `/install` stops a daemon that runs and starts
+its own file, and asked for three changes, which `PLAN.md` 3.2
+describes: a status window while `/install` works; the result of the
+worker's bind in the memory that the worker shares with the supervisor,
+as a contract inside the program and no part of the protocol; and a
+result box that names the Winsock error, what it means and what to
+change. Three more rules came from the implementation, and the user
+confirmed them the same day: a failed `/install` stops the daemon that
+it started, `/install` has the exit statuses 0 to 6, and `/uninstall`
+shows the status window too. With the first of them the user asked for
+three things. The box says that the registry entry is written. The
+record includes a check that no process of the daemon remains after a
+failed `/install`. The box names the next step, with `/uninstall` as the
+way to remove the entry.
+
+**What `/install` does.** `/install` works in this order
+(`cmd_install()` in `src/daemon/super.c`):
+
+1. It reads `MCP9X.INI` and writes the `RunServices` value. A failure
+   of either gives a box and the exit status 1.
+2. Without `/quiet` it opens the status window, with the text
+   "Stopping the MCP9X daemon that is running..." when a daemon runs
+   and "Starting MCP9X..." otherwise.
+3. It stops a daemon that runs, as `/stop` does. When the daemon has not
+   stopped after 15 s, `/install` shows a box and returns 2.
+4. It clears the result in a memory block that is left from the daemon
+   that it stopped ("The memory of a stopped daemon" below).
+5. It starts the daemon from its own file; the status window says
+   "Starting MCP9X and waiting until it listens on port N...".
+6. It waits for the result of the worker, 35 s at most.
+7. When the result is not "the worker listens", it stops the daemon
+   that it started.
+8. It closes the status window and shows the result box.
+
+`/stop` sets the stop event and returns when the mutex `MCP9X.Running`
+and the event `MCP9X.Stop` have disappeared, or after 15 s with the exit
+status 1. The supervisor releases the mutex before its process ends, the
+process ends after its worker, and its handle of the event closes with
+the process. `/uninstall` deletes the value and stops the daemon in the
+same way; while it stops a daemon that runs, it shows the status window
+with the text "Stopping MCP9X...". `/stop` shows no window.
+
+`/uninstall` does not look at the results of the two registry calls that
+delete the value (`RegOpenKeyExA`, `RegDeleteValueA`): its box and its
+exit status are the same when the value is still there. The code before
+the change did the same, and no case of a value that could not be
+deleted was produced; every run of `tools/install_check.py` that reached
+the end of step 12 read the key after each `/uninstall` that ran (steps
+2 and 12, "The check on a guest") and found no value.
+
+**The result of the worker.** `struct Shared` has two fields for it,
+`listen_state` and `listen_error`. The `net` thread of the worker
+writes them at its start (`net_run()` in `src/daemon/net.c`): it tries
+its port once without a wait; when the port is in use (Winsock error
+10048) it writes the state "busy" and tries for 30 s more, as a worker
+did before; then it writes "open", or "failed" with the Winsock error.
+It writes the error before the state. The supervisor sets the state
+to "none" before it starts a worker.
+
+`inst_verdict()` (`src/daemon/instwait.c`, with host tests in
+`tests/host/test_core.c`) decides the result of `/install` from the two
+fields, from whether the supervisor that it started has ended, and from
+the time:
+
+| What `/install` reads | Exit status | The box: the cause | The box: the next step |
+| :--- | :--- | :--- | :--- |
+| "open" | 0 | "MCP9X is installed and running." | none |
+| "failed", error 10049 | 4 | "MCP9X is installed, but it is not running: A.B.C.D, the Bind address of MCP9X.INI, is not an address of this machine (Winsock error 10049)." | "In MCP9X.INI, set Bind to an address of this machine, or put a ; in front of the Bind line. Then run /install again." |
+| "failed", error 10048; or "busy" when the 35 s are over | 5 | "MCP9X is installed, but it is not running: another program uses port N (Winsock error 10048)." | "Close that program, or change the Port line under [mcp9x] in MCP9X.INI and the port in the configuration of the bridge. Then run /install again." |
+| "failed", another error | 6 | "MCP9X is installed, but it is not running: it cannot listen on port N (Winsock error E)." | "Remove the cause and run /install again." |
+| no result when the supervisor has ended, or when the 35 s are over | 3 | "MCP9X is installed, but it is not running: it did not report that it was ready." | "Set Log=1 in MCP9X.INI, run /install again and read MCP9X.LOG in the directory of MCP9X.EXE." |
+
+The cause and the next step are two paragraphs of the box. The next step
+for a port in use names the line under `[mcp9x]` because `MCP9X.INI` has
+a second `Port` key under `[write]`, which enables the write class for
+I/O ports. A third paragraph is the same in every box of an `/install`
+that has written the value and after which the daemon that it started
+does not run: "/install has set MCP9X to start with Windows, so it will
+be started the next time Windows starts. To undo that, run MCP9X.EXE
+/uninstall." The user asked for that paragraph on 2026-12-22, with the
+decision that a failed `/install` stops its daemon: the value stays
+after a failure, and the person at the machine must know that the next
+start of Windows starts the daemon. Two more boxes have that third
+paragraph: "MCP9X is installed, but it could not be started." with the
+second paragraph "Restart Windows, or run /install again." (exit status
+3, the process of the daemon could not be created), and "MCP9X is
+installed, but it was not started: an MCP9X that was already running did
+not stop." with the second paragraph "Restart Windows to start the MCP9X
+that you just installed." (exit status 2).
+
+`/install` asks the daemon that it started to stop and waits up to 15 s
+for the two names of that daemon to disappear, the mutex of the
+supervisor and the stop event. When one still exists after that time,
+the first paragraph of the box begins "MCP9X is installed, but it does
+not work:" in place of "MCP9X is installed, but it is not running:", and
+ends with the sentence "The MCP9X that /install started has not stopped
+yet." The stop event stays set, so that daemon ends as soon as its
+supervisor runs again. A fact review of the change found the case: the
+first form of the code did not use the result of the stop, and its box
+said "not running" in both cases. In no run did a daemon take more than
+15 s to end. `tools/wine-install.sh` ("The check under Wine") produces
+the case with the test program `PORTHOLD.EXE`: `PORTHOLD.EXE /event`
+opens the stop event as soon as the daemon that `/install` starts has
+made it and keeps the handle, so the name of the event exists after both
+processes of the daemon have ended; `PORTHOLD.EXE /box` then writes the
+text of the box to a file. The case was not produced on a Windows 9x
+system.
+
+Two rules of `inst_verdict()` handle a `/install` that reads the fields
+late. The supervisor starts the next worker 1 s after one that could not
+listen, and clears the state for it. "failed" with the error 0 is a read
+between the two steps of that clearing and counts as no result. A worker
+that still tries its port when the 35 s are over is that next worker, or
+a worker that started late; the port is in use in both cases, and the
+exit status is 5. Neither case was produced on a machine; the host tests
+cover both.
+
+While the state is "busy", the status window says "Port N is in use by
+another program. MCP9X keeps trying it. Seconds left: S". The window
+shows this text from the third second of that state. It waits because
+the port of a worker that has just ended is in use for a moment too, and
+without the wait a `/install` that replaces a running daemon would
+report a port in use that is free shortly afterwards.
+
+**`/install` stops a daemon that does not listen.** The supervisor starts a
+worker again after one that ended with an error, `MaxRestarts` times
+in a row (20 by default). With a port that another program has, each
+of these workers tries for 30 s. A daemon that `/install` reported as
+not running would go on trying in the background for ten minutes, and
+would start to listen when the port became free. `/install` therefore
+stops the daemon that it started when its result is not "the worker
+listens". The `RunServices` value stays, so the next start of Windows
+starts the daemon; the daemon that ran before `/install` is not
+started again.
+
+**The memory of a stopped daemon.** The first form of the change tested
+three names for "a daemon exists": the mutex, the stop event and the
+mapping `MCP9X.Shared`. `/install` kept its view of the mapping while
+its box was open. Measured on Windows 98 SE with that build: with the
+box of `/install` open, a batch file ran `/stop` and started the program
+again; the port refused connections for 17.2 s, and the daemon that
+answered afterwards reported an uptime of 157 ms (these two numbers were
+not saved in a file; a saved output of the tool from that afternoon, on
+the same guest with a build that failed the check for this, has 19.5 s).
+`/stop` had waited its 15 s, because the name of the mapping could still
+be opened while the process with the box had a view of it, after both
+processes of the daemon had ended. Under Wine the same `/stop` returned
+after 1 s with the same build.
+
+Three rules follow from it. The name of the mapping is no part of the
+test for a daemon. `/install` unmaps its view before it shows a box
+(`UnmapViewOfFile`). And a block that is left from the stopped daemon
+still has the result of that daemon's worker: `/install` sets its state
+to "none" before it starts the daemon (`clear_left_result()`), so that
+its wait reads only what the new worker writes. The fixture
+`PORTHOLD.EXE` with `/view` is a process with such a view
+(`src/fixtures/porthold.c`). It keeps its handle of the mapping too:
+under Wine the name of a mapping is removed when the last handle of it
+is closed, also while a view exists, and with a fixture that had closed
+its handle a control build without `clear_left_result()` passed the Wine
+script. With the handle kept, that build fails there: `/install /quiet`
+of a daemon with a `Bind` address that the machine does not have
+returned 0 after 0 s while nothing listened.
+
+**The button of the box.** The OK button of a box that
+`MessageBoxA` shows with `MB_OK` has the control id 2 on Windows 95
+(4.00.950) and on Windows 98 SE, not 1. `tools/install_check.py`
+closes such a box through the daemon with a `WM_COMMAND` that carries
+the id and the window of the button it found.
+
+**The exit status in a batch file.** The following was measured on
+Windows 95 (4.00.950) in a batch file that the daemon started.
+`PORTHOLD.EXE 9801 1` ends with 2 while another process has port 9801;
+the daemon, which started the same command and waited for it, reported
+the exit status 2.
+
+| The line of the batch file | `if errorlevel` afterwards |
+| :--- | :--- |
+| `start /w C:\MCP9X\PORTHOLD.EXE 9801 1` | true for 0, 1 and 2 |
+| `C:\MCP9X\PORTHOLD.EXE 9801 1` | true for 0 only |
+
+`COMMAND.COM` does not wait for a Windows program that a batch file
+calls by its name alone. After the line `C:\MCP9X\PORTHOLD.EXE 0 30`, a
+program that ends after 30 s, the next line of the batch file ran 4.0 s
+later, while the process list of the daemon had the program; the program
+ended 28 s after that. After `start /w C:\MCP9X\PORTHOLD.EXE 0 10` the
+next line ran 14.1 s later. A batch file therefore reads the exit status
+of `/install` with `start /w`, and `pkg/README.TXT` says so.
+
+The same two batch files on Windows Me had the same results:
+`if errorlevel` true for 0 only after the line without `start /w` and
+for 0, 1 and 2 after the line with it; the line after
+`C:\MCP9X\PORTHOLD.EXE 0 30` ran 1.6 s later, while the program ran, and
+the line after `start /w` of the program of 10 s ran 12.1 s later. The
+three programs (`MCP9X.EXE` in both builds and `PORTHOLD.EXE`) have the
+subsystem "Windows GUI" in their headers.
+
+On Windows 98 SE the batch files had the same results: `if errorlevel`
+true for 0 only after the line without `start /w` and for 0, 1 and 2
+after the line with it; the line after `C:\MCP9X\PORTHOLD.EXE 0 30` ran
+1.9 s later, while the program ran, and the line after `start /w` of the
+program of 10 s ran 14.8 s later.
+
+A first form of the measurement wrote the status with one line,
+`for %%n in (0 1 2 3 4) do if errorlevel %%n echo %%n >> FILE`. The file
+had only "0", and "1" and "2" were on the screen of the DOS window: the
+redirection of a `for` line applied only to the first of its commands.
+The batch files of `tools/install_check.py` have one `if errorlevel`
+line for each number.
+
+### The windows of `/install`
+
+**The status window.** `/install` waits up to 35 s for the result of the
+worker, which tries a port that another program has for 30 s. Before
+that wait it can take up to 15 s to stop a daemon that runs, and after
+it up to 15 s to stop a daemon that does not listen. With the first form
+of the change the screen showed nothing of the program in that time
+("The first form of the change" above). `/install` now opens a window as
+soon as it has read `MCP9X.INI` and written the value, and `/uninstall`
+opens it while it stops a daemon that runs. The window has the caption
+`MCP9X`, one line or two of text, no button and no close button, and it
+is closed before the result box opens. With `/quiet` neither the window
+nor the box is shown.
+
+The window is the dialog `IDD_STATUS` of `src/daemon/mcp9x.rc`,
+created with `CreateDialogParamA` (`status_open()` in
+`src/daemon/super.c`). `/install` has one thread. Every wait of
+`/install` and `/uninstall` is a loop of steps of 100 ms
+(`wait_step()`), and each step first takes the messages of the thread
+with `PeekMessageA` and passes them on with `DispatchMessageA`
+(`status_pump()`), so the window is drawn and redrawn while the
+program waits. The three functions that the window needs
+(`CreateDialogParamA`, `SetDlgItemTextA`, `DestroyWindow`) are in
+`tools/allowed-imports.txt`, and `apichk` found all 204 imports of the
+build on Windows 95 (4.00.950).
+
+The times were measured with step 0 of `tools/install_check.py` in "The
+record on the seven systems". The command was typed at Start > Run while
+`PORTHOLD.EXE` held the port:
+
+| Guest | Status window after the command | Its rectangle | Time to the box by the clock of the host | Time to the box by the clock of the emulated machine | Rectangle of the box |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Windows 95 retail, the Welcome window open | 0.5 s | (144, 187) to (495, 264) | 30.4 s | 30.4 s | (123, 147) to (522, 309) |
+| Windows 98 SE | 0.5 s | (144, 187) to (495, 264) | 47.5 s | 30.6 s | (123, 146) to (522, 350) |
+| Windows Me, 800 by 600 | 0.5 s | (224, 247) to (575, 324) | 30.5 s | 30.5 s | (158, 211) to (649, 402) |
+
+The tool reports the status window when two looks at the screen, 0.3 s
+apart, give the same rectangle. The emulated machine of the Windows 98
+SE guest ran slower than real time in that run, in which four VMs ran at
+the same time; the tool takes the time of the box from the clock of the
+emulated machine for that reason ("The check on a guest"). In the
+picture that the tool took 9 s after the command, the window had the
+text "Port 9801 is in use by another program. MCP9X keeps trying it."
+and a second line "Seconds left: 22" on Windows 95 and on Windows Me and
+"Seconds left: 25" on Windows 98 SE; the picture 2.5 s later differed
+from it. Both lines were inside the window on the three guests. The
+mouse pointer of the guest, which is in the middle of the screen and
+therefore on the window, was an arrow with an hourglass in the pictures
+of Windows 95 and Windows 98 SE, most likely because Windows shows that
+pointer for a program that it has just started.
+
+**A topmost window.** A first run of `tools/install_check.py` on the
+Polish Windows 95 OSR2, with a build whose box was no topmost window,
+had 37 checks and 4 failed: no box on the screen in steps 2 and 4, and
+in step 5 a process of `C:\MCP9XN\MCP9X.EXE` beside those of the
+daemon. The guest showed its Welcome window ("Zapraszamy"); the value
+`Show` under `Software\Microsoft\Windows\CurrentVersion\Explorer\Tips`
+of the user was 1. The screenshot of step 2 had that window with an
+inactive title bar and a button `MCP9X` on the taskbar, and no box.
+Step 12 found two boxes of `MCP9X.EXE` open and closed them.
+
+Measured on Windows 95 (4.00.950), with `WELCOME.EXE` started through
+the daemon and the command of step 4 (`MCP9X.EXE /install` in a
+directory without `MCP9X.INI`) typed at Start > Run. The list of windows
+that the daemon returns has the visible top-level windows from front to
+back:
+
+| Build | Windows, front first, with their extended style | The box on the screen | Enter |
+| :--- | :--- | :--- | :--- |
+| `MessageBoxA` with `MB_OK` and the icon | `Welcome` `0x00010109`, `Shell_TrayWnd` `0x00000188`, `MCP9X` `0x00010101`, `Progman` | not visible; the taskbar has its button | closed it |
+| the same with `MB_TOPMOST` | `MCP9X` `0x00010109`, `Welcome` `0x00010109`, `Shell_TrayWnd`, `Progman` | in front of the Welcome window | closed it |
+
+`WS_EX_TOPMOST` is the bit `0x00000008`. The rectangle of the box, (173,
+189) to (472, 308), is inside that of the Welcome window, (74, 86) to
+(566, 365). Because of that measurement `MCP9X.EXE` passes `MB_TOPMOST`
+(`tell()` in `src/daemon/super.c`); it does not pass `MB_SETFOREGROUND`.
+The status window has `WS_EX_TOPMOST` in its resource for the same
+reason, and in the run of the table above it was in front of the Welcome
+window of Windows 95.
+
+`tools/install_check.py` checks both windows before step 1 on a
+Windows 95 guest ("The check on a guest"). The "Welcome to Windows
+98" window of the Windows 98 guest is no topmost window by what the
+screenshots show: in the four screenshots of a run with the build
+without `MB_TOPMOST`, each box is in front of it. Its extended style
+was not read.
+
+**Not measured:** a topmost window of another program than
+`WELCOME.EXE`; the windows of `/install` while a program runs in full
+screen; what the status window shows when its thread processes no
+messages (no build without `status_pump()` was run); a box of the build
+with `MB_TOPMOST` in the case of "A key after the Enter of Start > Run"
+below: in three tries with each build, with the command of step 4 and
+Shift pressed at once, all six boxes had an active title bar, so the
+case did not occur.
+
+### The package and the version resource
+
+`pkg/` has what goes onto a Windows machine beside the program: the
+sample `MCP9X.INI`, with the keys of the Minimal profile and with
+`Secret` and `Bridge` empty, and `README.TXT` with the steps for the
+person at that machine, the causes that the box of `/install` names,
+the exit statuses and a batch file that reads them. `make dist`
+copies the release build, the two files and the license text to
+`build/dist`, with CR LF line ends; it fails when one of the two text
+files has a byte outside ASCII or a line of more than 72 columns.
+
+`MCP9X.EXE` has two resources (`src/daemon/mcp9x.rc`): the dialog of
+the status window, and a version resource with the file and product
+version 0.1.0.0 from `DAEMON_VERSION`, the MIT copyright line, and in
+`Comments` the notice that the program contains the C runtime of Open
+Watcom under the Sybase Open Watcom Public License 1.0. The debug
+build has `VS_FF_DEBUG` set.
+
+### The check under Wine
+
+`tools/wine-install.sh` runs the switches of a build under Wine and
+checks the exit status of each, when it returns, which windows it shows,
+what it writes into the `RunServices` key and whether a daemon listens
+afterwards; `make instsmoke` runs it with the release build and the
+fixture `PORTHOLD.EXE`. A run has 73 checks and takes about 2 min 35 s.
+Its four parts:
+
+1. `/install` in a directory without `MCP9X.INI`: exit status 1, no
+   value, nothing listens.
+2. `/install` of a daemon that cannot listen:
+   * With a `Bind` address of TEST-NET-3, which the machine does not
+     have, `/install` returns 4 in less than 10 s. The value is written
+     and nothing listens. No process with the image name `MCP9X.EXE` is
+     in the list of `wine tasklist` when `/install` has returned,
+     `MCP9X.LOG` has the error 10049, and 5 s later that log still has
+     one line `worker: start`.
+   * With the port held by `PORTHOLD.EXE`, without `/quiet`: 2 s after
+     the start one window with the name `MCP9X` is open, a topmost
+     window; a capture of it 8 s later differs from the first, and a
+     capture 2.5 s after that differs again; the window is replaced by
+     another one 28 s or more after the start, also a topmost window,
+     and the error 10048 is in the log by then. The script reads the
+     list of windows again 1 s after it has seen the list change and
+     checks that second list: a first form read the list once, and in
+     one run of a control build that read happened between the close of
+     the status window and the box. `PORTHOLD.EXE /box` then writes the
+     text of the box to a file: it has the first paragraph with the port
+     and the error 10048, and the sentence that names `/uninstall`.
+   * With `/quiet` in the same case, `/install` returns 5 after 28 s or
+     more. No window with the name `MCP9X` is open 6 s after the start,
+     no process `MCP9X.EXE` exists when `/install` has returned, and the
+     log has one line `worker: start` 5 s after the return.
+   * With a daemon that listens and a `PORTHOLD.EXE` that has a view of
+     the memory of that daemon: `/install` with a `Bind` address that
+     the machine does not have ends with 4, not with 0.
+   * With a `PORTHOLD.EXE /event`, which opens the stop event of the
+     daemon that `/install` starts and keeps the handle, and a `Bind`
+     address that the machine does not have, without `/quiet`: the box
+     opens 13 s or more after the start (16 s in the runs: the 15 s for
+     which `/install` waits for the daemon to end), and its text, read
+     with `PORTHOLD.EXE /box`, begins "MCP9X is installed, but it does
+     not work:", has the sentence "The MCP9X that /install started has
+     not stopped yet." and does not contain the words "is not running".
+3. `/install`, `/install` again while that daemon runs, `/stop`, a
+   start of the program, `/uninstall`. The daemon listens when each
+   `/install` returns, two processes `MCP9X.EXE` run after the first
+   (the supervisor and the worker), and `MCP9X.LOG` has one line
+   `worker: start`
+   after the first and two after the second: the second `/install`
+   started a daemon. The script waits up to 10 s for each of the two
+   counts, because the worker writes its log lines to the file from
+   its `io` thread, which does so once a second. Nothing listens when
+   `/stop` and `/uninstall` return.
+4. `/stop` and a start of the program while the box of `/install` is
+   open: one window with the name `MCP9X` is open (the status window
+   is closed), and `/stop` returns in less than 10 s.
+
+The script finds the windows with `xprop` on the display of
+`tools/headless.sh` (the windows of the root property `_NET_CLIENT_LIST`
+whose `WM_NAME` is `MCP9X`), takes "topmost" from the state
+`_NET_WM_STATE_ABOVE`, which Wine gives a window with `WS_EX_TOPMOST`,
+and captures a window with `import` of ImageMagick as a PPM file, so
+that two captures of the same pixels give files with identical bytes. It
+reads the text of a box with the fixture: `PORTHOLD.EXE 0 0 /box` finds
+the dialog with the title `MCP9X` (`FindWindowA`), takes the longest
+text of its static controls and writes it to `BOX.TXT` in its own
+directory. The exit status of a `/install` without `/quiet` is not read:
+nothing in the script closes its box.
+
+**Wine starts the program of the `RunServices` value.** When a new
+wineserver starts, Wine runs the programs that the key names. In a first
+form of the script the part with the held port ended the wineserver
+while the value of the failed `/install` was still there; the daemon
+then started when the script ran its next program, took the port before
+`PORTHOLD.EXE`, and `/install /quiet` returned 0 after 1 s. Measured
+apart from the script: after `/install`, `/stop` and the end of the
+wineserver, the log of the daemon had `worker: start` and
+`net: listening` 5 s after the start of an unrelated program. The script
+removes the value with `/uninstall` before it ends the wineserver, and
+waits for the wineserver to end (`wineserver -w`).
+
+**A capture without a window.** `import -window` with an empty window id
+waits for a click. With a control build that opens no status window, the
+script hung at its first capture. The script therefore captures only
+when it has exactly one window id.
+
+Under Wine, `/stop` does not show the delay that "The memory of a
+stopped daemon" describes.
+
+### The check on a guest
+
+`tools/install_check.py` runs thirteen steps, 0 to 12, on one guest of
+the bench and writes its record to `records/install/LABEL`: the list of
+checks and the screenshots. The program under test is the release build
+with the sample settings of `pkg/MCP9X.INI`, in which only `Secret` and
+`Bridge` are filled in, in `C:\Program Files\MCP9X`, a path with a
+space. The guest has its test daemon installed before the run and after
+it. While a daemon runs, the tool sends it commands. It also types into
+Start > Run through the automation socket of the emulator, with a daemon
+running or without one, and looks at the screen. The fixture
+`PORTHOLD.EXE` holds a TCP port or a view of the memory of the daemon
+where a step says so, and with `/names` it tells a batch file whether a
+daemon exists.
+
+| Step | What is done | What is checked |
+| :--- | :--- | :--- |
+| before 1, on Windows 95 | the Welcome window of Windows is on the screen (`WELCOME.EXE`, started through the test daemon when it is not there); `/install` in a directory without `MCP9X.INI`. Step 0 runs while the Welcome window is on the screen. Afterwards the tool closes the Welcome window that it started | the Welcome window is a topmost window; a box is on the screen and Enter closes it; afterwards only the processes of the test daemon run |
+| 0 | `PORTHOLD.EXE` has port 9801, the `Port` of the `MCP9X.INI` in `C:\MCP9XP`. A batch file that the test daemon starts runs `/install /quiet` there, runs `PORTHOLD.EXE /names` at once and 5 s later, installs the test daemon again and runs `PORTHOLD.EXE /names` once more. Then `/install` there, typed, and the test daemon installed again with a typed command | with `/quiet`: no window in the middle of the screen in 30 s; the exit statuses 5 and 0; no daemon after the failed `/install` and 5 s later, and a daemon after the second (exit statuses of `/names`: 4, 4 and 7, see "No daemon after a failed `/install`"); one line `worker: start` and the error 10048 in the log of that daemon; the port of the test daemon refuses connections for 33 s or more. Typed: the status window within 6 s of the command; another text in it 9 s after the command and again 2.5 s later; the box 28 to 40 s after the command by the clock of the emulated machine; its text, read by the test daemon; one line `worker: start` in the log |
+| 1 | `/install /quiet` while the test daemon runs | the test daemon ends; the release build answers with the secret of its own `MCP9X.INI` |
+| 2 | `/uninstall` | the port refuses connections; a box; the export of the `RunServices` key has no value `MCP9X` |
+| 3 | Windows is shut down and the machine is started again | the port refuses connections for 15 s |
+| 4 | `/install` in a directory without `MCP9X.INI` | a box; the port refuses connections; no value |
+| 5 | `/install` | the daemon answers without a restart of Windows; the text of the box, read by the daemon; the hello has no debug, driver or serial capability and only the write class `W_GENERAL`; the value names the program in quotes; three processes (two of the daemon, one with the box); two files in the directory |
+| 6 | a batch file runs `/stop` and starts the program while that box is open | the port refuses connections for less than 10 s |
+| 7 | `/stop`, then the program without a switch | the port refuses connections after `/stop`; the daemon answers after the start; the value is still there |
+| 8 | a batch file runs `/stop`, copies a second build over the program and starts it | the daemon that answers is the second build (the same file with another link time) |
+| 9 | `SYS_RESET` with a restart of Windows | the daemon answers again, started from `RunServices` |
+| 10 | `/install`; while its box is open and `PORTHOLD.EXE` has a view of the memory of the daemon, a batch file runs `/install /quiet` of a copy whose `MCP9X.INI` has a `Bind` address that the machine does not have, runs `PORTHOLD.EXE /names` at once and 5 s later, runs `/install /quiet` of the installed program and `PORTHOLD.EXE /names` once more | the exit statuses 4 and 0; no daemon after the first `/install` and a daemon after the second (exit statuses of `/names`: 4, 4 and 7, see "No daemon after a failed `/install`"); one line `worker: start` and the error 10049 in the log of the copy; the port refuses connections for less than 30 s; the first box is still open; the installed program answers |
+| 11 | `/install` of that copy, typed | a box, less than 10 s after the command; the port refuses connections; the value names the copy |
+| 12 | `/uninstall /quiet`, the test daemon installed again | the text of the box of step 11, read by the test daemon; the exports of the `RunServices` key after steps 2, 4 and 12 have no value `MCP9X`, and the export after step 11 has the value of the directory of that step; the files and directories of the run are deleted; the `RunServices` value of the test daemon and its two processes are there again |
+
+On Windows 98, 98 SE and Me the tool prints that the check before step 1
+is left out: it has no topmost window to test with there. A run has 124
+checks on a Windows 95 guest and 120 on the others.
+
+The batch files read the exit status of `/install` with `start /w`
+and one `if errorlevel` line for each number ("The exit status in a
+batch file"), write it to a file, and the tool reads that file when a
+daemon answers again.
+
+Step 10 has the three cases of "`/install` stops a daemon that does not
+listen" and "The memory of a stopped daemon" in one batch file. The
+copy's `/install` stops the installed daemon while `PORTHOLD.EXE` has
+a view of its memory, so the block with the state "open" stays; a
+`/install` that read that state would end with 0. Its own daemon
+cannot listen, and in the 5 s after it a supervisor that was left
+running would start workers, each with a line in the log.
+
+**No daemon after a failed `/install`.** `/install /quiet` stops the
+daemon that answers the tool, and the `/install` that installs the test
+daemon again stops every daemon that it finds. A count of processes
+through that daemon therefore cannot find a daemon that the failed
+`/install` left: a first form of steps 0 and 10 had such a count, it
+gave 0, and it would have given 0 for a program that does not stop its
+daemon. Such a count is no evidence, and the tool does not make it. The
+batch file therefore checks before the next `/install`:
+`PORTHOLD.EXE 0 0 /names` and `PORTHOLD.EXE 0 5 /names` open the mutex
+of the supervisor and the stop event, the two names by which `MCP9X.EXE`
+itself finds a daemon, and end with 4 when neither exists and with 7
+when both do. A third call after the `/install` of a daemon that listens
+must end with 7, which shows on each system that the fixture finds a
+daemon that is there. The values 4 and 7 were chosen because a
+`PORTHOLD.EXE` that lacks the switch ends with 0.
+
+**How the tool finds a window.** The tool takes a picture of the screen
+before it types a command and another one later, and finds the rectangle
+around the middle of the screen, above the taskbar, in which the two
+differ. It reports a box when that rectangle is 120 to 520 pixels wide
+and 110 to 300 high, its middle is within 16 pixels of the middle
+column, and two looks half a second apart give the same rectangle. For
+the status window the height is 60 to 104 pixels and the two looks are
+0.3 s apart. Measured on
+Windows 95, 98 SE and Me: the status window is 351 by 77 pixels. A box
+with one or two lines of text is 299 or 314 pixels wide and 119 high.
+The box of a failed `/install`, with its three paragraphs, is 399 by 204
+pixels on Windows 95, 98 and 98 SE and 491 by 191 on Windows Me, at 800
+by 600; in step 0 on Windows 95, where that box is in front of the
+Welcome window, the rectangle that differs from the picture before is
+162 pixels high. The tool prints whether the title bar of a box is that
+of an active window, and presses Enter only then. The next section has
+the measurements behind these rules.
+
+### Effects of the tool and of the bench
+
+The results in this section were caused by the tool or by the guest, not
+by the program under test. Where a cause was not found, the paragraph
+says so.
+
+**A key after the Enter of Start > Run, on Windows 95.** The first form
+of the tool pressed Shift before every step in which it sends the daemon
+a command, to end a suspend of a Windows 95 guest, and found a box by
+the dark blue of an active title bar. In its run on Windows 95
+(4.00.950) the tool reported no box in step 2. The screenshot shows the
+box of `/uninstall` with the grey title bar of an inactive window; the
+box of step 5 was grey too, and the boxes of steps 4 and 11, after which
+the tool had pressed no key, were active.
+
+Each command was typed into Start > Run on that guest, with the test
+daemon:
+
+| Command | Key after the Enter | Box |
+| :--- | :--- | :--- |
+| `/uninstall` | none | active; Enter closed it |
+| `/uninstall` | Shift at once | inactive; Enter did not close it |
+| `/install` | none | active |
+| `/install` | Shift after 0.5 s | active |
+| `/install` | Shift at once | active |
+| `/install`, the path in quotes | none | active |
+| `/uninstall`, a maximized Notepad open | Shift at once | active, in front of Notepad |
+| `/uninstall`, a maximized Notepad open | the letters `abc` at once | active, in front of Notepad |
+
+"At once" is the next call of `tools/vmctl.py`, about 0.2 s after the
+Enter. In every row the box was on the screen and in front of the other
+windows. The daemon was not changed for this: it does not pass
+`MB_SETFOREGROUND`, and a box that Windows shows without the focus stays
+without it. The tool presses its wake key only when it has sent no key
+for 60 s, so the tool sends no key between a command that it typed and
+the box of that command, and it presses Enter only on a box whose title
+bar is that of an active window. In the runs on Windows 98 SE the tool
+never sent the wake key (the Shift that ends a suspend).
+
+**The desktop of Windows 98 SE after one start.** In one run on the
+Windows 98 SE guest the desktop was dark blue, with the Windows 98
+logo, from the start of Windows in step 3; before that start and
+after the next one it was the plain teal. The window tree had an
+`Internet Explorer_Server` window below `SHELLDLL_DefView`: Windows
+had drawn the page of the Active Desktop,
+`C:\WINDOWS\Web\Wallpaper\Windows98.htm`, whose background is
+`#000080`. `tools/vmctl.py screen` reports `titlebar` for 60 or more
+samples of that blue in one row, so it reported a title bar all the
+time, and the check of step 4 that a box appeared and that Enter
+closed it failed, with the box on the screenshot.
+
+The values of the desktop in `USER.DAT` (`GeneralFlags`, `Settings`,
+`Wallpaper`, `FaultKey` and the others that were compared) were the same
+in the disk image that was saved before the runs of this chapter and in
+the image after that start. The file `Desktop.htt`, which Windows writes
+for the page, had the date 2026-12-19 in the saved image and 2026-12-22
+16:50, the minute of that start, afterwards: the page had been drawn at
+least once before this chapter. Why Windows draws it after some starts
+was not found out. The tool sends no key between the shutdown and the
+desktop.
+
+The tool does not read colours to find a box ("The check on a
+guest"). The test by the difference was tried on saved pictures of
+the two guests, among them the dark blue desktop with the box of
+step 4, a box with an inactive title bar, a box in front of a
+maximized Notepad, a desktop without a box and the Shut Down dialog:
+it gave the rectangle of the box where there was one, and none
+elsewhere.
+
+**The screens of a shutdown.** Step 3 resets the machine when
+`tools/vmctl.py` reports the screen "It's now safe to turn off your
+computer". Measured on Windows 98 SE, five looks a second: the picture
+"Windows is shutting down" is reported as `text`, and `safe` is reported
+only for the last screen, 2.4 s after the Enter of the Shut Down dialog.
+The reset of step 3 therefore comes only when Windows has shut down.
+
+**A picture of another size.** In one run on Windows 98 SE the tool
+reported no box in step 2 and printed that the screen differed from the
+one before the command in (0, 0, 640, 480): it prints that rectangle
+when the picture before the command has another size than the picture
+after it. The screenshot of the step, taken a moment later, has 640 by
+480 pixels and shows the box with an active title bar. The picture
+before the command was not kept, so its size is not known. The run
+before it and the run after it on the same guest had no such result. Two
+measurements on that guest did not show a picture of another size: 955
+screenshots in 45 s, during which one daemon was replaced by another
+twice, and a screenshot every 2 s for 10 minutes without input. The
+cause was not found. The tool takes the picture before a command until
+two in a row have one size, and when a later picture has another size it
+prints both sizes and keeps the first picture as `before.png`; none of
+the later runs printed either line.
+
+**Win+R without a Run dialog.** Once, on Windows Me, Win+R opened no Run
+dialog, and the command that the tool typed went to the desktop, where
+the letters selected icons. In ten tries afterwards the dialog opened
+each time. The tool looks for the dialog before it types (`type_run()`):
+the lower left quarter of the screen has to differ from the picture
+before the keys in a rectangle 250 pixels wide or more. When the dialog
+does not appear, the tool presses Esc and Win+R once more, and stops the
+steps when the dialog is missing a second time.
+
+**A black picture of 80 by 400 pixels.** A screenshot of the Windows
+Me guest after about 20 minutes without input had 80 by 400 pixels,
+all black: Windows had switched the monitor off. Shift brought the
+desktop back.
+
+**A shutdown soon after the wake key.** On 2026-12-17 a shutdown of the
+Windows 95 (4.00.950) guest that `tools/vmctl.py` started 3 s after the
+Shift key that ends a suspend left the desktop unchanged. The tool waits
+15 s between its wake key and the shutdown of step 3: 3 s after the key
+and 12 s more before a shutdown. No shorter wait was tried.
+
+**The mouse pointer.** The pointer of a guest is in the middle of the
+screen, on the windows of `/install`, and it is an arrow with an
+hourglass while Windows starts a program. The comparison of two
+pictures of the status window leaves out a square around the middle
+of the screen, 48 pixels wide, so that a pointer that changes does
+not count as a text that changes.
+
+**A batch file that the daemon started.** The DOS window of a batch
+file stays after its last line, with the title "Finished" and the
+name of the file, until someone closes it; `tools/install_check.py`
+starts its batch files hidden. A key that is typed while such a
+window is visible and has the focus opens a box of Windows ("This
+MS-DOS program has terminated..."). Both were seen on Windows 95
+(4.00.950) with a batch file that a trial script had started without
+the flag `EXEC_HIDE`.
+
+**Two boxes at once.** Windows 95 puts a message box about 22 pixels off
+the middle of the screen when another message box is in the middle. The
+tool accepts a rectangle whose middle is within 16 pixels of the middle
+column only; the tool therefore does not recognise a box that Windows
+has moved aside because of another box.
+
+### The builds and the gates
+
+**The builds.** `make` built the daemon and the fixture once, and every
+run of the record used the three files of that build. The record
+consists of the gates of this section, "The control builds" and "The
+record on the seven systems".
+
+| File | Bytes | SHA-256 |
+| :--- | :--- | :--- |
+| `build/MCP9X.EXE` (release) | 81408 | `fedc471f2f3594ecdcfd82cb670fa7207012cd51c8dd99ff659edb6a4752c943` |
+| `build/debug/MCP9X.EXE` (debug) | 81920 | `8c01632ab11963724d5e81296f1c0db0d68f16310b990d6f350e33f18bbd2f40` |
+| `build/fixtures/PORTHOLD.EXE` | 22528 | `2d3c74d567ecdae18b0750d213870382918ed25d1dbb3055d75525dc93e42e53` |
+
+After the build the three files were copied, and the runs used the
+copies. A list has the checksums of the copies and of
+`tools/wine-install.sh`, `tools/install_check.py` and
+`tools/headless.sh`; every part of the record checked that list before
+its first run and after its last. `make` ran again as the first gate and
+linked nothing: the files of `build/` were the copies, byte for byte,
+afterwards.
+
+**The gates.** All ran on the host with exit status 0:
+
+| Gate | Result |
+| :--- | :--- |
+| `make check` | both builds: 204 imports, 0 unverified; `check_netthread`: 14 object files, 39 of 39 listed names in use |
+| `make gate-selftest`, `make check-proto` | OK |
+| `make hosttest` | 1464 checks, 0 failed |
+| `make analyze`, `make cppcheck` | no message, no finding |
+| `make lint` | no finding |
+| `make dist` | `LICENSE.TXT` 1095, `MCP9X.EXE` 81408, `MCP9X.INI` 1941 and `README.TXT` 6415 bytes; the program has the checksum of the release build |
+| `bridge/tests` | 977 passed |
+| `tests/live` under Wine, debug build | 290 passed, 31 skipped; `bridge clients: 70, questions for the guest clock: 1, requests without a response: 1`; no heap message of Wine |
+| `tests/live` under Wine, release build | 263 passed, 58 skipped; `bridge clients: 70, questions for the guest clock: 0, requests without a response: 0`; no heap message of Wine |
+| `tools/wine-install.sh`, release build | 73 checks ok, at the start and at the end of the series of control builds |
+
+The release build skips the 29 tests that need the debug build. Two
+of the 29 are among the 31 that the debug build skips under Wine, for
+another reason, so the release build skips 58.
+
+**The build of the commit that adds this chapter.** After the recorded
+runs, comments were reworded in four files of the sources
+(`src/daemon/super.c`, `instwait.c`, `instwait.h` and
+`src/fixtures/porthold.c`), and docstrings, comments and the texts of
+checks in `tools/install_check.py` and `tools/wine-install.sh`; no check
+was changed in what it tests. Sentences of `pkg/README.TXT`, of the
+comments of `pkg/MCP9X.INI` and of a note in `tools/allowed-imports.txt`
+were reworded too. `make` then built the three files again:
+
+| File | Bytes | SHA-256 |
+| :--- | :--- | :--- |
+| `build/MCP9X.EXE` (release) | 81408 | `b1747327dfccc45eec2159f659a4cdabe5cf3b1e5f5ce08ad04fb62c79d3da9b` |
+| `build/debug/MCP9X.EXE` (debug) | 81920 | `5b1970f8cea51880d27e959cf94deff95d9ab52dc90e1ab11d5641b7930f1ec3` |
+| `build/fixtures/PORTHOLD.EXE` | 22528 | `6d1758bea06eb10b5a90b8cd5ef0c8aad90235d635130c34ccae6225cb0eb90e` |
+
+A byte-by-byte comparison with the files of the record shows that each
+build of the daemon differs in 12 bytes, which are 2 bytes of the time
+stamp in the PE header (offset 88h) and 2 bytes of the time stamp of
+each of the five directories of the resource section; the fixture
+differs in the 2 bytes of the header. Every other byte is the same. The
+differences are the times of the two links.
+
+With the three files of this build and the tools of the commit, in the
+night of 2026-12-22 to 2026-12-23:
+
+| Check | Result |
+| :--- | :--- |
+| the gates of the table above | exit status 0 each. `make` linked nothing; both builds: 204 imports, 0 unverified; `make hosttest`: 1464 checks, 0 failed; `bridge/tests`: 977 passed; `tests/live` under Wine: 290 passed, 31 skipped with the debug build and 263 passed, 58 skipped with the release build, no heap message of Wine; `make dist`: `LICENSE.TXT` 1095, `MCP9X.EXE` 81408, `MCP9X.INI` 1983 and `README.TXT` 6484 bytes |
+| `tools/wine-install.sh` | 73 checks ok |
+| `tools/install_check.py` on Windows 95 retail, the debug build of the commit as the test daemon | 124 checks, 0 failed; the shutdown reached the "safe" screen |
+
+The control builds, the runs on the other six systems and
+`tests/live` on a guest were not repeated with this build. After these
+checks sentences of the installation part of `pkg/README.TXT` were
+reworded; `make dist` then gave a `README.TXT` of 6653 bytes
+with the same `MCP9X.EXE`.
+
+### The control builds
+
+A control build is the release build of "The builds and the gates"
+with one rule taken out; it is built from a copy of the sources. A
+rule counts as tested when a check fails with its control build.
+
+**Under Wine**, `tools/wine-install.sh`; the unchanged release build
+passed all 73 checks at the start and at the end of the series:
+
+| Control build | The rule that it lacks | ok | failed | Failed checks |
+| :--- | :--- | ---: | ---: | :--- |
+| `nostop` | `/install` stops a daemon that runs | 68 | 5 | `exit status 4` with the view of `PORTHOLD.EXE` (the result was 3), and the four checks of the second `/install`: its exit status 0 (the result was 3), `the daemon listens when the second /install returns`, the two starts of a worker in the log, `the daemon still listens 3 s later` |
+| `nowait` | `/install` waits for the result of the worker | 57 | 16 | `exit status 4` twice and `exit status 5` (each result was 0), `no process of MCP9X.EXE runs when /install has returned` twice, `no daemon is left running: one start of a worker in MCP9X.LOG 5 s later`, the two checks that the text of the status window changes, `it is another window than the status window`, the three checks of the texts of the two failure boxes, `/install returned after 28 s or more`, `MCP9X.LOG names the error when /install returns`, `the daemon listens when /install returns` and `the daemon listens when the second /install returns` |
+| `limit20` | the limit of the wait (35 s) is longer than the 30 s for which a worker tries its port | 71 | 2 | `MCP9X.LOG names the error when the box is open`, `MCP9X.LOG names the error when /install returns` |
+| `notop` | the box is a topmost window | 72 | 1 | `the box is a topmost window` |
+| `nostatus` | `/install` opens a status window | 68 | 5 | the two checks that one window, the status window, is open (2 s and 3 s after the start), `the status window is a topmost window`, and the two checks that its text changes |
+| `quietwin` | `/install /quiet` opens no status window | 72 | 1 | `no window with the name MCP9X 6 s after the start of /install /quiet` |
+| `statnotop` | the status window is a topmost window | 72 | 1 | `the status window is a topmost window` |
+| `nofail` | `/install` ends its wait when the worker has given up | 63 | 10 | `exit status 4` twice (the result was 3, after 25 s), `/install returned in less than 10 s`, `it is another window than the status window`, the four checks of the texts of the two failure boxes, `no daemon is left running: one start of a worker in MCP9X.LOG 5 s later` twice |
+| `keep` | a failed `/install` stops the daemon that it started | 66 | 7 | `no process of MCP9X.EXE runs when /install has returned` twice, `no daemon is left running: one start of a worker in MCP9X.LOG 5 s later` twice, `PORTHOLD.EXE has the port`, and the two checks of the box of a daemon that has not stopped |
+| `nostopped` | the box of a failed `/install` says "not running" only when the daemon has stopped | 71 | 2 | `the box says that MCP9X does not work, with the Bind address and the Winsock error`, `the box does not say that MCP9X is not running` |
+| `noclear` | `/install` clears the result in a block that the stopped daemon left | 72 | 1 | `exit status 4` with the view of `PORTHOLD.EXE` (the result was 0) |
+| `nobusy` | the worker reports that it tries a port in use | 71 | 2 | the two checks that the text of the status window changes |
+| `nofailed` | the worker reports that it has given up | 63 | 10 | the ten checks that fail with `nofail` (the exit status was 3 after 24 and 25 s) |
+| `noopen` | the worker reports that it listens | 65 | 8 | `exit status 0: a daemon listens` and the other exit statuses 0 (each was 3, after 36 to 37 s), `PORTHOLD.EXE had its view: exit status 0`, `two processes of MCP9X.EXE run: the supervisor and the worker`, the three checks that the daemon listens (when each of the two `/install` returns, and 3 s later) |
+| `nounmap` | `/install` unmaps its view of the memory before its box opens | 73 | 0 | none |
+| `supkeep` | the supervisor clears the result before it starts a worker | 73 | 0 | none |
+| `busy0` | the status window names a port in use only after 3 s | 73 | 0 | none |
+
+Each run of a control build with a failed check ended with the exit
+status 1 and the line `wine-install: FAILED`, and none stopped with a
+shell error. In the run of `nowait` the script printed one message of
+`grep` about a missing `MCP9X.LOG`; the check that reads the file is
+among the 16.
+
+**On a guest**, `tools/install_check.py`:
+
+| Control build | Guest | Result |
+| :--- | :--- | :--- |
+| `notop` | Windows 95 (4.00.950) | 122 checks, 2 failed: `above the Welcome window: no box on the screen after 15 s` and `step 0: no box on the screen after 90 s`. Step 0 runs while the Welcome window is on the screen |
+| `statnotop` | Windows 95 (4.00.950) | 122 checks, 1 failed: `step 0: no status window on the screen 6 s after the command` |
+| `noclear` | Windows 98 SE | 116 checks, 4 failed, all in step 10: the exit statuses of the two `/install /quiet` were 0 and 4 in place of 4 and 0; `PORTHOLD.EXE /names` ended with 7 after the first and 5 s later; the log of the copy had 10 lines `worker: start`; step 11 did not run |
+| `keep` | Windows 98 SE | 23 checks, 3 failed, in step 0: `PORTHOLD.EXE /names` ended with 7 after the failed `/install /quiet` and 5 s later; the log had 2 lines `worker: start`; the steps after step 0 did not run |
+
+After each of the four runs the guest was at its desktop and had its
+test daemon again, by the checksum that the tool prints at its end.
+
+With `noclear` the first `/install /quiet` of step 10 read the state
+"open" that the stopped daemon had left in the block that `PORTHOLD.EXE`
+kept, and returned 0 at once; the daemon that it had started, whose
+`Bind` address the machine does not have, kept running, and its
+supervisor started a worker every second. The second `/install /quiet`
+read the state "failed" that those workers wrote and returned 4, while
+the daemon that it had started listened.
+
+`keep` shows that the checks notice a failed `/install` that does not
+stop its daemon ("No daemon after a failed `/install`"): on Windows 98
+SE the check with `PORTHOLD.EXE /names` and the count of `worker: start`
+lines both fail with it, and under Wine the count of processes fails
+with it too.
+
+No check of the two tools fails for the following, so they do not
+count as tested:
+
+* `/install` unmaps its view of the memory before its box opens
+  (`nounmap`). The control build ran only under Wine, where the name of
+  a block exists for as long as a process has a handle of it, and not
+  for as long as a process has a view; the difference cannot be observed
+  there. It did not run on a guest.
+* The supervisor clears the result before it starts a worker
+  (`supkeep`). The control build ran only under Wine.
+* The status window names a port in use only after 3 s (`busy0`): no
+  check reads the text of the window in its first 3 s.
+* The worker writes the Winsock error before the state. No control
+  build was made for the order.
+* The status window of `/uninstall`: `/uninstall` shows it while it
+  stops a daemon, and no check looks for it.
+
+Tested under Wine only: the box of a daemon that has not stopped 15 s
+after `/install` has asked it to stop (`nostopped`, and the two checks
+of that box that fail with `keep`). The Wine script produces the
+state with `PORTHOLD.EXE /event`, which keeps the stop event; on a
+guest no step produces it.
+
+### The record on the seven systems
+
+Each guest had the debug build of this chapter as its test daemon. A
+guest went through these phases in this order:
+
+1. the debug build written to the guest with `tools/deploy.py`, and
+   the checksum of the file on the guest read back;
+2. `tools/install_check.py` with the release build;
+3. `tests/live` against the debug build, then `SYS_HEALTH`;
+4. the release build in the place of the test daemon, and `tests/live`
+   against it;
+5. the debug build back, `SYS_HEALTH`, the shutdown of Windows and
+   the screen after it.
+
+The guests ran in two groups, one of four guests and one of three: three
+pairs of the VMs share a network device, and the two of a pair do not
+run together.
+
+| System | Build | `install_check.py` | `tests/live`, debug build | `tests/live`, release build | Shutdown |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Windows 95 retail | 4.00.950 | 124 checks, 0 failed | 306 passed, 15 skipped | 277 passed, 44 skipped | safe |
+| Windows 95 OSR2 | 4.00.1111 | 124 checks, 0 failed | 306 passed, 15 skipped | 277 passed, 44 skipped | safe |
+| Windows 95 OSR2, Polish | 4.00.1111 | 124 checks, 0 failed | 306 passed, 15 skipped | 277 passed, 44 skipped | safe |
+| Windows 98 | 4.10.1998 | 120 checks, 0 failed | 314 passed, 7 skipped | 287 passed, 34 skipped | safe |
+| Windows 98 SE | 4.10.2222 | 120 checks, 0 failed | 319 passed, 2 skipped | 290 passed, 31 skipped | safe |
+| Windows 98 SE, Polish | 4.10.2222 | 120 checks, 0 failed, in the second run | 319 passed, 2 skipped | 290 passed, 31 skipped | safe |
+| Windows Me | 4.90.3000 | 120 checks, 0 failed | 318 passed, 3 skipped | 289 passed, 32 skipped | the machine powered off |
+
+The Polish Windows 98 SE guest had two runs. The first run of
+`install_check.py` there had 76 checks and 3 failed: in step 9 no daemon
+answered in the 600 s after `SYS_RESET`, steps 10 and 11 did not run,
+and step 12 found no Run dialog, because Windows was not running ("A
+restart of Windows 98 SE after which the machine did not start"). The
+phases after it did not run. The guest was started again and restored
+with step 12 of the tool, and all its phases were then run once more,
+with no other VM running and with the same files. The table shows that
+second run. The checksums of the three builds and of the tools were the
+same before the first run of the record and after the second run.
+
+No test failed in a run of the table. After the run against the debug
+build `SYS_HEALTH` reported 9 restarts of the worker, and 7 on
+Windows 98; after the run against the release build it reported 3 on
+every guest. On each guest the release build skips the 29 tests that
+need the debug build; on Windows 98 two of the 29 are among the 7
+that the debug build skips there too. After each `tools/deploy.py`
+the file on the guest had the checksum of the build that was written,
+and the supervisor had restarted no worker.
+
+The line of the run summary about the clients of the bridge named 70
+clients in every run. The questions for the guest clock and the
+requests without a response:
+
+| System | Debug build | Release build |
+| :--- | :--- | :--- |
+| Windows 95 retail | 1 question, 1 request | 0, 0 |
+| Windows 95 OSR2 | 1, 1 | 0, 0 |
+| Windows 95 OSR2, Polish | 1, 1 | 3, 0 |
+| Windows 98 | 3, 1 | 5, 0 |
+| Windows 98 SE | 6, 1 | 6, 0 |
+| Windows 98 SE, Polish | 2, 1 | 0, 0 |
+| Windows Me | 1, 1 | 0, 0 |
+
+Every run of the debug build has one request without a response, and no
+run of the release build has one.
+
+Windows Me turns the machine off at its shutdown, and the emulator
+ends with it: the phase has no screen after the shutdown for that
+guest, and the command that waits for the "safe to turn off" screen
+ended with the status 1 there.
+
+**The times of `install_check.py`.** By the clock of the emulated
+machine, the box of step 0 opened 30.4 to 31.2 s after the command on
+the seven guests, and the box of step 11 after 1.1 to 1.6 s. On four
+guests the box of step 0 took the same time by both clocks. On the other
+three it took, by the clock of the host and by that of the emulated
+machine, 31.3 s and 31.0 s on the Polish Windows 98 SE, 34.5 s and 30.7
+s on Windows 98, and 47.5 s and 30.6 s on Windows 98 SE. The emulators
+of the last two ran their machines slower than the clock of the host
+while four VMs ran at the same time. In step 10 the port refused
+connections for 17.5 to 17.6 s on the three Windows 95 guests, 14.0 s on
+Windows 98, 14.8 s and 13.2 s on the two Windows 98 SE guests and 10.3 s
+on Windows Me.
+
+### A restart of Windows 98 SE after which the machine did not start
+
+In step 9 of `tools/install_check.py` the tool sends `SYS_RESET` with
+the mode "restart" and with `force` set, about 0.4 s after the daemon
+of step 8 has started. The daemon then calls `ExitWindowsEx` with
+`EWX_REBOOT | EWX_FORCE`, and the tool waits up to 600 s for the
+daemon of the next run of Windows. In two runs of the tool on
+2026-12-22 no daemon answered in that time, and the screen stayed at
+the picture that Windows shows while it shuts down:
+
+| Run | Guest | Tick count of the guest before `SYS_RESET` (ms) |
+| :--- | :--- | :--- |
+| the first run: before the record, with an earlier build of this chapter's sources | Windows 98 SE | 113054 |
+| the second run: the first run of the record | Windows 98 SE, Polish | 103931 |
+
+Such a restart is called a hung restart below; a restart after which
+Windows starts again is one that completes.
+
+The state of the emulated machine was read in eight hung restarts:
+in the second run of the table, and in seven later hung restarts on
+the English Windows 98 SE guest, which occurred in two series of
+restarts and in a trial ("The first series", "The second series"). In
+each of the eight the emulated processor had been reset, and it had
+not run the code that the BIOS runs after a reset: it faulted again
+and again at one address inside a table of the BIOS. The readings
+point to a fault of the emulator in the reset of the processor; no
+line of the emulator's source was found that explains them. The
+daemon, the installation and Windows had finished their steps before
+the reset. A hung restart needs neither a restart request through the
+daemon nor a forced restart: two of the eight followed a restart from
+the Start menu. In the first run of the table only the screen was
+read.
+
+**The counts.** The outputs of all runs of the tool of 2026-12-22
+that reached step 9 were kept, control builds among them:
+
+| Guest | Runs that reached step 9 | No daemon after the restart |
+| :--- | ---: | ---: |
+| Windows 95 retail | 14 | 0 |
+| Windows 95 OSR2 | 2 | 0 |
+| Windows 95 OSR2, Polish | 3 | 0 |
+| Windows 98 | 3 | 0 |
+| Windows 98 SE | 14 | 1 |
+| Windows 98 SE, Polish | 3 | 1 |
+| Windows Me | 4 | 0 |
+
+That is 2 of 17 runs on the two Windows 98 SE guests and none of 26 on
+the other five. In the 15 runs on the two Windows 98 SE guests in
+which the daemon answered again, the tick count before `SYS_RESET` was
+91345 to 116514 ms and the daemon answered 24 to 31 s after the
+request. The two runs of the first table are inside that range of
+tick counts.
+
+**The machine in the second run.** The state of the emulated machine
+(ASUS P/I-P55T2P4, Pentium MMX 233) was read through the automation
+socket of the emulator, 15 to 16 minutes after the request:
+
+* The screen had the picture "Zamykanie systemu Windows." in the
+  video mode 13h.
+* The processor was in real mode (`CR0` 00000010h) with `CS` F000h. In
+  two readings `IP` was 3B8Fh, with `SS:SP` 0000:FFFE; in a third it
+  was E173h, with `SI` 3B8Fh. `EAX` was 9, `EBX` 1, `EDX` 543h and the
+  flags 0002h.
+* The bytes at F000:3B8F are FFh FFh, which is not a valid
+  instruction. The vector of interrupt 6 is F000:8008, which jumps to
+  F000:E14C. That handler looks at the bytes at the address of the
+  fault: for the two-byte opcodes 0Fh 05h and 0Fh 04h it branches
+  elsewhere, it skips a byte F0h, F2h or F3h, and for any other byte
+  it returns with `IRET` to the address of the fault.
+* The vector of interrupt 0, at 0000:0000, was 00CA:0FDB.
+* The emulator counts the resets of the processor: a soft reset when
+  only the processor is reset (through the keyboard controller,
+  through port 92h or after a triple fault, for example), and a hard
+  reset when the whole machine is reset (the start of the VM, the
+  reset command of the emulator, a write to port CF9h). A restart
+  that completes counts one soft reset and then one hard reset ("The
+  first series").
+  The emulator had counted 2 hard resets, which are the start of the
+  VM and the reset of step 3, and 1 soft reset. The last reset was at
+  306 s of the emulated time; the readings were at 1192 to 1263 s.
+  The screenshot of step 5 was taken at most 299 s after the start of
+  the VM, so the last reset is later than step 5. The request of step
+  9 was sent about 22 s after that screenshot, and by the clock of the
+  host the reset happened within about 10 s of the request.
+* The word at 0040:0072 was 1234h.
+* The disk image was last written 16 minutes before the readings,
+  at the minute of the request (seen in a listing that was not saved).
+
+The first megabyte of the memory was not saved in that run.
+
+**After the reading.** The emulator of that guest ended by itself
+less than a minute after the client that had taken the readings had
+disconnected. It left no core dump and no line in its log. A second
+client, a command that takes a screenshot, had waited for the socket
+during the readings and had ended with a timeout after 60 s; the
+socket takes one client at a time. The VM was then started again. The
+desktop was on the screen 24 s after the start by the clock of the
+emulated machine (the screen was not recorded before that), and at
+46 s the installed daemon answered a request that carried the secret
+of its `MCP9X.INI`. Its answers showed that the `RunServices` value
+named `C:\PROGRAM FILES\MCP9X\MCP9X.EXE`, that two processes of that
+file ran, that the supervisor had restarted no worker, and that the
+daemon had started at a tick count of 11 s. Step 12 of the tool, run
+without the other steps, then restored the guest (13 checks,
+0 failed), and the table of "The record on the seven systems" shows
+the run that followed for that guest. Of the observations of this
+paragraph only the answers of the daemon and the output of step 12
+were saved as files.
+
+**The first series.** A script then restarted the English Windows 98
+SE guest 30 times in the night of 2026-12-22 to 2026-12-23, in two
+ways that alternated, 15 times each:
+
+* `reset`: `SYS_RESET` with `force` to the test daemon, after which
+  the host asked the daemon every 2 s, as step 9 of the tool does;
+* `menu`: Start > Shut Down > Restart with the keyboard, after which
+  the host sent nothing to the guest until the desktop was on the
+  screen again.
+
+Before each restart Windows was shut down and the machine was reset
+with the hard reset of the emulator, so that each restart was the
+first one after a reset of the whole machine, as in the tool, and the
+script waited until the tick count of the guest was 90000 ms or more.
+After the request the script took a screenshot and read the reset
+counters of the emulator every 2 s. When the desktop was not on the
+screen 240 s after the request, it saved the registers of the
+processor and the first megabyte of the memory before it reset the
+machine. During the series the file in which the emulator keeps the
+CMOS memory of the machine was copied each time the emulator had
+written it.
+
+All 15 restarts with `menu` completed, and 14 of the 15 with `reset`.
+In each of these 29 the emulator counted one soft reset and then one
+hard reset. With `reset` the first screenshot, 2 s after the request,
+showed no desktop, and the soft reset was counted then (in one
+restart at the second reading, after 4 s); the desktop was on the
+screen again after 26 to 28 s, and the daemon answered after 25 to
+29 s. With `menu` the desktop had left the screen after 8 s, the soft
+reset was counted after 8 to 10 s, and the desktop was on the screen
+again after 32 to 37 s. The 7th restart of the series, the 4th with
+`reset`, with a tick count of 90515 ms before the request, was a hung
+restart: the emulator counted the soft reset 2 s after the request
+and no hard reset, the screen kept the picture of the shutdown, and
+no daemon answered in 240 s. One hung restart of 15 against none of
+15 is no evidence of a difference between the two ways (Fisher's
+exact test, two-sided: p = 1).
+
+**The saved state.** The script saved the state 4 minutes after the
+request of that hung restart. The registers match those of the second
+run with two differences, `EAX` (7, not 9) and the overflow flag
+(flags 0802h, not 0002h): `CS` F000h, `EBX` 1, `EDX` 543h, and 0 in
+`ECX`, `ESI`, `EDI`, `EBP`, `DS` and `ES`. `FS` and `GS`, which were
+not read in the second run, are 0 as well. The script read
+them while the processor was in the handler of interrupt 6, where
+`SS:SP` is 0000:FFF8, six bytes below the 0000:FFFE of the second run.
+The saved memory shows the rest:
+
+* **The stack.** At 0000:FFF8 it holds the frame of interrupt 6: the
+  return address F000:3B8F and the flags 0802h. The word above it, at
+  0000:FFFE, is 0000h. Below 0000:FFF2 the memory still holds 32-bit
+  code, so nothing with a deeper stack ran after `SP` was 0.
+* **What the BIOS does in a restart that completes.** The reset
+  vector F000:FFF0 jumps to F000:F470, which loads `GS` from `DX`
+  (543h after a reset of this processor) and reads the status of the
+  keyboard controller. With the system flag set and the processor in
+  real mode it sets `SS:SP` to 0000:0400 and calls F000:158C from
+  F000:F49B. That routine reads the CMOS register 0Fh; when it is 0
+  and the word at 0040:0072 is 1234h, it writes AAh to the register
+  and then 06h to port CF9h, which the emulator counts as a hard
+  reset. Among the copies of the CMOS file, one copy with AAh in
+  register 0Fh exists for each of the 28 restarts that completed
+  while the copies were made (the copying began after the first
+  restart).
+* **What Windows does.** The code of `WIN.COM` at 04CC:3B6B calls a
+  routine that resets the disks (`INT 21h` with `AH` 0Dh, `INT 13h`
+  with `AH` 0), disables the interrupts, sets `AX` to 0 and writes
+  1234h to 0040:0072. At 3B79 it compares a byte of its data with 0;
+  the jump at 3B7F goes, when the byte is 0, to a far jump to
+  FFFF:0000 at 3B88. Otherwise it runs `MOV AL,0FEh` at 3B81, `OUT
+  64h,AL` at 3B83 (the command of the keyboard controller that pulses
+  the reset line of the processor), `HLT` at 3B85 and a jump back to
+  the `HLT` at 3B86. The far jump would lead to a hard reset without
+  a soft reset; every restart of the two series had a soft reset, so
+  Windows took the path through the keyboard controller.
+* **Where the processor was.** F000:3B8F is inside a table of the
+  BIOS, not in code. The BIOS segment has no jump or call to that
+  address and no word with the value 3B8Fh. The bytes from F000:3B81
+  are `3B 00`, `1A 06 00 00`, `00 00`, `06`, `43`, `C0 03 BF`, `3F`
+  and `FF FF`. Read as instructions they are `CMP AX,[BX+SI]`,
+  `SBB AL,[0000h]`, `ADD [BX+SI],AL`, `PUSH ES`, `INC BX`,
+  `ROL BYTE [BP+DI],0BFh`, `AAS` and the invalid FFh FFh at 3B8F. If
+  they are executed with 0 in `BX`, `SI`, `BP`, `DI`, `SP`, `DS`, `SS`
+  and `ES`, the result matches the readings: the one `INC BX` makes
+  `EBX` 1, the one `PUSH ES` puts the word 0000h at 0000:FFFE, and
+  the processor faults at 3B8F. `SBB`, `ADD` and `ROL` then work on
+  the byte at 0000:0000, the low byte of the vector of interrupt 0,
+  and `AAS` leaves the low digit of `AL` in `AX`; when that digit is
+  above 9 or the auxiliary carry flag is set, it first takes 6 from
+  `AL` and 1 from `AH` and sets both carry flags. Of the offsets
+  3B70h to 3B8Fh, only a start at 3B7Eh, 3B7Fh, 3B81h, 3B83h, 3B85h,
+  3B87h or 3B89h reaches the fault at 3B8Fh after one `PUSH ES` and
+  one `INC BX`. Among the seven are the offsets of the `MOV`, the
+  `OUT` and the `HLT` of `WIN.COM`.
+
+**The second series.** One hung restart of 15 does not show whether
+the way of the restart matters, and the two ways of the first series
+differ in three things: who asks Windows for the restart, whether the
+restart is forced, and what the host sends to the guest while it
+waits. A second series on 2026-12-23 had four ways, 20 restarts each,
+in the order `reset`, `menu`, `run6`, `soft`, with the hard reset and
+the wait for the tick count of the first series before each restart:
+
+| Way | Asked through the daemon | Forced |
+| :--- | :--- | :--- |
+| `reset`: `SYS_RESET` with `force`, then the wait of step 9 | yes | yes |
+| `soft`: `SYS_RESET` without `force`, then the same wait | yes | no |
+| `run6`: `rundll32.exe shell32.dll,SHExitWindowsEx 6` typed at Start > Run | no | yes |
+| `menu`: as in the first series | no | no |
+
+The rules for judging the result were written down before the first
+restart of this series and of its trial. At that time the first
+series was still running; the results read by then were 1 hung
+restart of 9 with `reset` and none of 9 with `menu`:
+
+* One hung restart with the readings of "The saved state" (soft reset
+  counted, no hard reset, the frame of interrupt 6 with the return
+  address F000:3B8F, `EBX` 1) with `menu` or `run6`, in either
+  series, shows that a request to the daemon is not needed for it.
+* If `menu` and `run6` have no such restart in both series (55
+  restarts) and the other two ways have some, Fisher's exact test
+  (two-sided, 0.05) compares `reset` and `soft` together with `menu`
+  and `run6` together, over both series, to decide whether the rate
+  depends on the request to the daemon.
+* The same test compares the forced ways, `reset` and `run6`, with
+  the other two. No other comparison is tested.
+* No hung restart in the 80 restarts means that the conditions of the
+  series differ from those of the first series and of the runs of the
+  tool, and that the hung restart
+  cannot be produced on demand (with a rate of 1 in 14 the
+  probability of this result is 0.3 %).
+* A restart that does not complete and has other readings is
+  described on its own and is not included in any of these counts.
+
+The script waited 150 s for the desktop in this series, and before
+each request it saved the first 500h bytes of the memory.
+
+**The trial.** Before the series the script was tried with one `soft`
+restart and one `run6` restart. The `soft` restart completed. The
+`run6` restart was a hung restart with the readings of the first
+rule. The rules do not say what a restart of the trial counts as.
+That was decided after the trial, when the results of the first 6
+restarts of the series had been read (8 had been made by then) and
+one of the 6, with `reset`, was a hung restart: the two restarts of
+the trial are in no count that the rules compare, and the hung one is
+described as a hung restart outside both series.
+
+**The result of the second series.** All 80 restarts were made:
+
+| Way | Restarts | Hung restarts | Position of each hung restart among the 80 |
+| :--- | ---: | ---: | :--- |
+| `reset` | 20 | 2 | the 5th and the 17th |
+| `soft` | 20 | 0 | none |
+| `run6` | 20 | 1 | the 79th |
+| `menu` | 20 | 2 | the 14th and the 54th |
+
+In each of the 75 restarts that completed, the emulator counted one
+soft reset and then one hard reset. The soft reset was counted 2 s
+after the request with `reset`, 4 s with `soft`, 8 to 10 s with
+`menu` and 9 s with `run6`, and the desktop was on the screen again
+26 to 30 s after the request with `reset` and `soft`, and 32 to 35 s
+after it with `run6` and `menu`. Each of the 5 hung restarts has the
+readings of the first rule, and every other restart completed. The
+tick count before the request was 90019 to 90601 ms in the 80
+restarts and 90218 to 90549 ms in the 5 hung restarts.
+
+The CMOS file was copied during the trial and the series. One copy
+with AAh in register 0Fh exists for each of the 76 restarts that
+completed (75 of the series and 1 of the trial), and the emulator did
+not write the file in the 150 s after the request of any of the 6
+hung restarts (5 of the series and 1 of the trial).
+
+The rules give the following:
+
+* The first rule: `menu` has 2 hung restarts and `run6` has 1, so a
+  hung restart does not need a restart request through the daemon.
+  The 2 with `menu` show that it does not need `force` either.
+* The second rule: its condition is not met, so its test does not
+  apply. Over both series, 3 of the 55 restarts that were requested
+  through the daemon were hung restarts, and so were 3 of the 55 that
+  were not requested through it.
+* The third rule: over both series, 4 of the 55 forced restarts were
+  hung restarts, and so were 2 of the 55 that were not forced.
+  Fisher's exact test, two-sided, gives p = 0.68, so the counts are
+  no evidence that `force` matters. With counts this small the test
+  would not detect a weak effect of `force`: with 6 hung restarts
+  among 110 it gives p < 0.05 only when all 6 are in the same group
+  (p = 0.03).
+* The fourth rule does not apply: the series had hung restarts.
+
+`soft` is the only way without a hung restart. The rules have no
+comparison of one way with the other three, and none is made here. If
+5 hung restarts are distributed at random over the 80 restarts, the
+probability that at least one of the four ways has none is 75 %.
+
+Over both series 6 of 110 restarts were hung restarts.
+
+**The eight states together.** The script saved the registers and the
+first megabyte of the memory in the hung restart of the trial and in
+the 5 of the second series, 150 s after the request. In each of the
+six, `IP` is 3B8Fh or an address in the handler of interrupt 6, `EBX`
+is 1, `EDX` is 543h, `GS` is 0, the stack holds the same frame with
+the return address F000:3B8F, and the word at 0000:FFFE is 0000h, as
+in "The saved state". Only `EAX`, the flags and the byte at 0000:0000
+differ from it. The byte at 0000:0000 is the only byte of the vector
+of interrupt 0 that differs from the copy that the script had made
+before the request.
+
+With 0 in `AH` and 9Eh at 0000:0000, the bytes from F000:3B81 turn a
+value *a* in `AL` into a byte at 0000:0000 and a value in `EAX` that
+depend only on *a*, and the flags, as the emulator computes them,
+follow from that byte and that value (a processor leaves the overflow
+flag undefined after a `ROL` by more than 1; the emulator sets it
+from the result). If the byte at 0000:0000 was 9Eh before the
+restart, as in the six states where it was read, exactly one value of
+*a* gives the byte, `EAX` and the flags of each of the eight states:
+
+| Hung restart | Guest, way | Byte at 0000:0000, before the request and in the hung state | `EAX` | Flags | *a* that gives these readings |
+| :--- | :--- | :--- | ---: | :--- | ---: |
+| second run of the first table | Polish, `SYS_RESET` of the tool | not read, DBh | 9 | 0002h | B8h |
+| first series, the 7th restart | English, `reset` | not read, BAh | 7 | 0802h | 76h |
+| trial of the second series | English, `run6` | 9Eh, FFh | 1 | 0002h | 00h |
+| second series, the 5th restart | English, `reset` | 9Eh, 64h | FF04h | 0013h | C9h |
+| second series, the 14th | English, `menu` | 9Eh, FFh | 1 | 0002h | 00h |
+| second series, the 17th | English, `reset` | 9Eh, FFh | 1 | 0002h | 00h |
+| second series, the 54th | English, `menu` | 9Eh, FFh | 1 | 0002h | 00h |
+| second series, the 79th | English, `run6` | 9Eh, 90h | 3 | 0802h | 22h |
+
+The byte in the hung state depends only on *a*, so *a* follows from
+it; the byte before the request enters only through what `AAS`
+leaves in `EAX` and in the flags. On the English guest that byte was
+9Eh in each of the 82 copies that the script of the second series
+made before a request, 80 in the series and 2 in the trial; the first
+series made no copy. On the Polish guest the byte was not read before
+the hung restart. One reading of 2026-12-23, on the desktop 88 s
+after a start of that VM, showed the vector 00CA:0F9E, whose low
+byte, at 0000:0000, is 9Eh. If the byte was 9Eh before the hung
+restart too, the value B8h gives the three readings of the first row.
+
+Four of the eight rows have 00h in the last column: a processor that
+starts at 3B81h with exactly the register values of a reset and
+executes the bytes from there produces their readings (and so does a
+start at 3B7Eh or 3B7Fh with those values). 3B81h is the offset of
+the first of the last three instructions of `WIN.COM`, the
+instruction that follows the conditional jump at 3B7F; a processor
+starts at FFF0h after a reset. The other four rows need 76h, B8h, C9h
+or 22h in `AL` at that offset (or a start at 3B83h or 3B87h with a
+matching value). A reset of the emulated processor sets `EAX` to 0,
+and where these four values come from was not found.
+
+**What the readings rule out, and what they point to.** In none of
+the eight hung restarts did the reset code of the BIOS do what it
+does in a restart that completes: no hard reset followed. In the
+seven with a saved state it did not run at all. `GS` is 0 and not
+543h (`GS` was not read in the second run of the first table). The
+word at 0000:03FE is 0286h and not the return address F49Eh of the
+call at F000:F49B, so `SP` was not 0400h. No AAh was written to the
+CMOS memory: the emulator did not write the CMOS file at all between
+the request and the reset by the script. The handler of interrupt 6
+returns to the address of the fault, so the processor stays at 3B8F
+while the screen keeps the last picture of Windows.
+
+The source of the emulator (86Box at commit `9470f979`) shows the
+following. The counter of soft resets is the first line of the
+function that resets the processor (`reset_common()` in
+`src/cpu/x86.c`); the function sets the registers to 0, `CS` to F000h
+and the instruction pointer to FFF0h, and the code of the keyboard
+controller then sets `EDX` to 543h (`src/device/kbc_at.c`). `EDX`
+543h with 0 in `ECX`, `ESI`, `EDI`, `EBP` and in the segment
+registers other than `CS` therefore shows that the reset was carried
+out. On this machine the command FEh is not carried out
+in the write to port 64h but by the poll timer of the keyboard
+controller, up to 100 µs later, so the processor is most likely
+reset while it executes the `HLT`, and the `HLT` of the emulator
+moves the instruction pointer back onto itself
+(`src/cpu/x86_ops_misc.h`).
+
+A processor starts at F000:FFF0 after a reset whatever ran before
+it, and the first instructions from there load `GS`. The emulated
+processor had been reset and then executed bytes at the offsets of
+the last instructions of `WIN.COM`, in the segment of the BIOS. No
+sequence of events on a correctly working machine was found that
+gives these readings: the BIOS has no path to that address, and an
+interrupt taken right after the reset would have to return to an
+offset of `WIN.COM`. The readings therefore point to a fault of the
+emulator in the reset of the processor; they do not prove it, and
+three things were not found: a line of the emulator's source that
+explains the readings, the origin of the values in `AL` of four of
+the eight states, and the reason why only some restarts hang. Windows
+had reset the disks and had asked for the reset before it happened;
+no process of Windows exists at that point. The other five systems
+had no hung restart in 26 restarts through `SYS_RESET`; which code
+they run for the reset was not read.
+
+**What this means for the tool and for a real machine.** Step 9 of
+`tools/install_check.py` has failed in 2 of 17 runs on the two
+Windows 98 SE guests of the bench, most likely both times because of
+this fault. Such a run shows the picture of the shutdown and, through
+the automation socket, one soft reset and no hard reset after the
+request; the guest is started again, step 12 of the tool restores it,
+and the run is repeated, as in the record. The daemon needs no change
+for this fault, because the restart hangs after Windows has shut
+down, and 2 of the 35 restarts from the Start menu in the two series
+were hung restarts as well. Step 9 keeps `force`: the two series are
+no evidence that a restart without it hangs less often (2 of the 55
+restarts without `force` and 4 of the 55 with it were hung restarts).
+A real processor starts at F000:FFF0 after a reset, so a real machine
+that works correctly cannot give these readings; a real machine can
+stop at the same screen for another reason. Step 4 of "A real
+machine" restarts Windows from the Start menu and says what to record
+when the machine does not start again; that procedure has no restart
+through `SYS_RESET`.
+
+### A daemon installed from the package alone
+
+`PLAN.md` (section 8) asks for one real machine at each milestone.
+Before that run, its procedure ("A real machine") was run once on a
+guest without the guest kit, which is the set of files that the bench
+copies to `C:\MCP9X` of a guest (`make guestkit`: the daemon, its debug
+build, the test programs and batch files). The Windows 95 (4.00.950) VM
+was restored to its saved state `pre-mcp9x`, in which no daemon is
+installed; the directory `C:\MCP9X` of that state, with the guest kit,
+was deleted in the stopped image, and the four files of the package were
+copied to a new `C:\MCP9X`: a release build, `README.TXT`, `LICENSE.TXT`
+and `MCP9X.INI` with `Secret`, `Bridge` and `Log=1` set on the host. The
+release build of this section is an earlier one than that of "The builds
+and the gates" (78336 bytes, SHA-256
+`76d910c328b80cc992adfb781fd3aa257f39bedad828663d1a8ce6fc8e1a6601`). The
+status window of `/install`, the boxes of a failed `/install`, the stop
+of a daemon that does not listen and the exit statuses 3 to 6 were added
+after that build; the text of the box of a `/install` that succeeded is
+the same in both. The section was not repeated with the later build; its
+last part has the runs of the later build against a daemon installed in
+`C:\Program Files\MCP9X`. Two things of the bench remained on the guest:
+the `RunServices` value `NetProbe`, whose program was deleted with the
+directory, and an empty `C:\WINDOWS\TEMP\NETPROBE.LOG`. The state that
+the guest had before was saved first and restored afterwards.
+
+| Step | Result |
+| :--- | :--- |
+| `C:\MCP9X\MCP9X.EXE /install` at Start > Run | the box "MCP9X is installed and running." on the screen 1.6 s after the command; Enter closed it; the daemon answered |
+| `tests/live` with the secret of that `MCP9X.INI` | 274 passed, 46 skipped, 1 failed: `test_a_window_that_does_not_answer_fails_alone` started `C:\MCP9X\HANG32.EXE`, which exists only on a guest with the guest kit |
+| the files, keys and windows after that run | the five files of `C:\MCP9X` (the four and `MCP9X.LOG`); no `MCP9XT` or `MCP9XCOM` in `C:\WINDOWS\TEMP`; no key `Software\MCP9X-LiveTest`, `Software\MCP9X-Test` or `MCP9X.TestSrv`; no window other than the taskbar and the desktop; the processes of the daemon, with 3 restarts of the worker |
+| Windows shut down and the machine started again | the daemon answered, uptime 17 s, no restart of the worker |
+| `C:\MCP9X\MCP9X.EXE /stop` at Start > Run, then the program without a switch | the port refused connections after the first and accepted them after the second |
+| the daemon installed from `C:\Program Files\MCP9X` (`/install /quiet`, started through the running daemon), `C:\MCP9X` deleted | the daemon of the new directory answered 0.5 s later; the value names it |
+| `"C:\Program Files\MCP9X\MCP9X.EXE" /uninstall` at Start > Run | a box; Enter closed it; the port refused connections, and still refused them for 15 s after the next start of Windows |
+
+The scenarios of phase 2 had used `C:\MCP9X` of the guest kit as
+their directory and for `HANG32.EXE`. `tests/live` got a fixture,
+`scenario_kit`: on a Windows 9x guest that lacks the directory or the
+program it makes the directory and copies the program from
+`build/fixtures`, and at the end of the run it removes what it made.
+With it, on the same guest:
+
+| Daemon | Run | Result |
+| :--- | :--- | :--- |
+| in `C:\MCP9X` (the directory exists, `HANG32.EXE` does not) | `tests/live/test_scenarios.py` | 8 passed; `HANG32.EXE` was gone afterwards |
+| in `C:\Program Files\MCP9X`, no `C:\MCP9X` | `tests/live/test_scenarios.py` | 8 passed; `C:\MCP9X` was gone afterwards |
+| the same, installed again with `/install` at Start > Run | `tests/live` | 275 passed, 46 skipped; `bridge clients: 71`; nothing of the tests left on the guest, as in the table above |
+
+On that guest 46 tests were skipped: 29 need the debug build, 13 need a
+stock class that Windows 95 (4.00.950) does not have, 3 need a write
+class that the sample `MCP9X.INI` leaves off (2 sector I/O, 1 port I/O),
+and 1 needs `--long-tests`.
+
+Two tests of `test_com.py` read the lines that the worker writes to
+`MCP9X.LOG` when a COM server faults at its unload
+(`test_an_exception_of_a_server_at_its_unload_ends_the_worker`, two
+cases, and
+`test_an_exception_at_the_unload_after_a_session_end_ends_the_worker`).
+With the sample `MCP9X.INI`, which has `Log=0`, the three cases failed
+on Windows 95 (4.00.950) and on Windows 98 SE when they read the size of
+a file that did not exist. The tests therefore run without the file: the
+restart of the worker and the next creation are checked, the lines of
+the log are not read, and the run summary has the line
+`the daemon has no MCP9X.LOG: the lines of the log were not read` for
+each case.
+
+**The later build, installed in `C:\Program Files\MCP9X`.** In the runs
+of "The record on the seven systems", two guests had one more phase. The
+test daemon wrote the release build of this chapter and the sample
+`MCP9X.INI`, with `Secret` and `Bridge` filled in, to
+`C:\Program Files\MCP9X` and ran `/install /quiet` there; the daemon of
+that directory answered 0.5 s later, and the `RunServices` value named
+it. `tests/live` then ran against it:
+
+| System | Result | Skipped |
+| :--- | :--- | :--- |
+| Windows 95 retail | 275 passed, 46 skipped | 29 need the debug build, 13 a stock class that the system does not have, 3 a write class that the sample `MCP9X.INI` leaves off, 1 `--long-tests` |
+| Windows 98 SE | 288 passed, 33 skipped | 29 need the debug build, 3 a write class that the sample `MCP9X.INI` leaves off, 1 `--long-tests` |
+
+No test failed. The run summary had the line about the missing
+`MCP9X.LOG` three times in each of the two runs. Afterwards the
+daemon of that directory ran `/install /quiet` of the test daemon,
+and the two files and the directory were deleted.
+
+### The audit counters of the bridge
+
+The audit box of Milestone A in `PLAN.md` asks for the calls that were
+refused for lack of a Full-profile feature. Before this change the audit
+log had one counter, `unsupported`, for calls that the daemon answered
+with `E_UNSUPPORTED`. The daemon gives that status also to a command
+that the Windows version of the guest cannot serve (`hw_vol`, `hw_port`
+and the heap of the UI arena on an NT guest), to a command that the
+build does not know and to a protocol version that it does not support,
+so the counter is not a count of profile refusals; and a call that the
+bridge itself refuses for a missing capability was counted as `refused`,
+with every other refusal. The number of all calls was counted in memory
+only: neither `sys_health` nor the file had it.
+
+The log has:
+
+* The status `profile` for a call that the bridge refuses because
+  the hello of the guest lacks a capability that only the Full profile
+  gives (`CAP_VXD_DYNAMIC`, `CAP_VXD_STATIC`, `CAP_SERIAL`,
+  `CAP_HW_PHYSMEM`, `CAP_HW_DISK`). Nothing is sent to the guest, and
+  the message names the missing capabilities.
+* A counter `profile` per tool beside `unsupported`, both in
+  `sys_health` (`profile_refusals`, `unsupported_calls`) and in the log:
+  a call of either kind gets a line in the log even when the tool only
+  reads.
+* One summary line that `close` writes, with the counters of the
+  bridge process and the number of all calls. A bridge process that is
+  ended by force writes none.
+
+No tool of the bridge needs one of those five capabilities: the tools of
+the driver come with Phase 4. The counter `profile` is therefore 0 in
+every run of this chapter, and the box of `PLAN.md` stays unticked until
+the bridge has those tools. `docs/AUDIT.md` says what the measurement
+counts and on which workload.
+
+| Check | Result |
+| :--- | :--- |
+| `bridge/tests` | 977 passed |
+| three calls on the model of a Minimal guest whose hello also lacks `CAP_COM`: one that declares `CAP_HW_PHYSMEM`, one that declares `CAP_VXD_DYNAMIC` and `CAP_HW_DISK`, one that declares `CAP_COM` (`test_call_that_needs_the_full_profile_is_refused_and_counted`) | the first two have the status `profile` and a line each in the log, the third the status `refused`; the model received no frame of a tool; `profile_refusals` of `sys_health` has the two tools |
+| `close` of a log with calls (`test_close_writes_the_counters_as_a_summary_line`) | one summary line with the counters |
+| `close` of a log without calls (`test_close_of_a_log_without_calls_writes_nothing`) | no line, no file |
+
+### A real machine
+
+The run on physical hardware is still open; this section has its
+procedure. It uses the release build and the files of the package, and
+no file of the bench has to be on the machine. "A daemon installed from
+the package alone" is the same procedure on a VM.
+
+**Before the run.** The machine has Windows 95, 98 or Me, a network
+card with TCP/IP, and an address that the bridge host reaches. It is
+at its desktop, without an open window, and nobody uses its keyboard
+or mouse during step 3. The procedure leaves the write classes for
+port I/O, sector I/O and process memory off. With `Sector=1` in
+`MCP9X.INI`, two tests of `tests/live` write sector 60000 of drive
+`D:`: that setting is not for a machine with data on a drive `D:`.
+
+1. On the host: `make` and `make dist`, then
+   `sha256sum build/dist/MCP9X.EXE`. The record of the run names that
+   checksum. The build of the commit that adds this chapter has
+   `b1747327dfccc45eec2159f659a4cdabe5cf3b1e5f5ce08ad04fb62c79d3da9b`,
+   and the build of the record has
+   `fedc471f2f3594ecdcfd82cb670fa7207012cd51c8dd99ff659edb6a4752c943`
+   ("The builds and the gates"); a `make` that links the program again
+   gives a file with another link time and another checksum.
+2. In `build/dist/MCP9X.INI` set `Secret` to a text of your own,
+   `Bridge` to the address of the bridge host, and `Log=1` (change the
+   line `;Log=0` to `Log=1`). Copy the four files of `build/dist` to a
+   directory of their own on the machine, for example `C:\MCP9X`, and
+   run `C:\MCP9X\MCP9X.EXE /install` at Start > Run. Expected: the
+   status window (a small window) "Starting MCP9X and waiting until it
+   listens on port 9800...", and then, in its place, the box "MCP9X is
+   installed and running." On the VMs the box appeared 1 to 2 s after
+   the command. Note the seconds from Enter to the box, and whether the
+   status window was seen.
+3. On the host, with the address of the machine and the secret:
+
+   ```sh
+   uv run --project bridge pytest tests/live --guest ADDRESS --secret SECRET \
+       --guest-timeout 20 -q -rfs
+   ```
+
+   The run takes 4 to 8 minutes on the VMs. The tests start and end
+   programs of their own, open and close windows (Notepad, the
+   Registry Editor, an Explorer window), type into windows that they
+   opened, and restart the worker of the daemon several times. They
+   copy their programs to `C:\WINDOWS\TEMP\MCP9XCOM` and, when the
+   machine has none, to `C:\MCP9X`, register two COM servers of their
+   own, and write below `C:\WINDOWS\TEMP\MCP9XT` and the registry keys
+   `Software\MCP9X-LiveTest` and `Software\MCP9X-Test` of the user;
+   they remove all of these at the end. Expected: no failed test. The
+   record has the last line with the counts, the lines that start
+   with `seen:`, and the skipped tests with their reasons (the tests
+   of the debug commands, the tests of the write classes that are
+   off, and on a system without the Windows Script Host the tests of
+   its classes).
+4. Restart Windows from the Start menu. Expected: the daemon answers
+   again without a command. To check this, run `tests/live/test_sys.py`
+   from step 3 again. When the screen stays at the picture of the
+   shutdown for more than two minutes, the machine has not started
+   again. On the bench this happened on the emulated machine of the
+   Windows 98 SE guests, and the readings point to a fault of the
+   emulator ("A restart of Windows 98 SE after which the machine did
+   not start"). On a real machine, report it as a finding and name
+   the system, the board and the BIOS in the record of the run. Then
+   switch the machine off and on, and continue with the check of this
+   step.
+5. `C:\MCP9X\MCP9X.EXE /stop` at Start > Run, then
+   `C:\MCP9X\MCP9X.EXE` without a switch. Expected: connections to
+   port 9800 are refused after the first and accepted after the
+   second.
+6. `C:\MCP9X\MCP9X.EXE /uninstall`. Expected: the status window
+   "Stopping MCP9X..." and then the box "MCP9X is stopped and will not
+   start with Windows."; connections are refused, and still are after a
+   restart of Windows. Copy `C:\MCP9X\MCP9X.LOG` into the record of the
+   run, then delete the directory.
+
+**When `/install` shows another box.** The box names the cause and the
+next step ("The switches `/install`, `/stop` and `/uninstall`"). A box
+about the `Bind` address appears 1 to 2 s after the command. A box about
+the port appears 30 s after it, and the status window counts the seconds
+from the third second on. Without a result of the daemon the box appears
+after 35 s. In each of these cases `/install` has stopped the daemon
+that it started, and the registry value is written. Put the text of the
+box and `MCP9X.LOG` into the record of the run.
+
+### Not covered by this chapter
+
+* The run on a real machine (`PLAN.md`, section 8). "A real machine"
+  has its procedure.
+* The installation box of Milestone A is not ticked, because the user
+  has not approved the result.
+* The cause of the hung restarts of Windows 98 SE on the bench ("A
+  restart of Windows 98 SE after which the machine did not start"):
+  no line of the emulator's source was found that explains the
+  readings, and neither was the origin of the values in `AL` in four
+  of the eight states or the reason why only some restarts hang. No
+  series was made with the interpreter of the emulator in place of
+  its recompiler, with another emulated machine or with another of
+  the seven systems, and which code the other five systems run for
+  the reset was not read. The procedure of "A real machine" restarts
+  Windows from the Start menu; it has no restart through `SYS_RESET`.
+* The rules of `/install` for which no check fails with a control
+  build ("The control builds" lists them).
+* The exit statuses 2, 3 and 6 of `/install` and their boxes with the
+  build of this chapter: no check produces them. Status 3 appeared
+  with control builds only ("The control builds"), the host tests
+  cover the verdicts 3 and 6 of `inst_verdict()`, and no test covers
+  status 2, a running daemon that does not stop.
+* `/uninstall` when the value cannot be deleted from the registry:
+  the program does not read the result of the two calls ("The
+  switches `/install`, `/stop` and `/uninstall`").
+* "A daemon installed from the package alone" with the release build of
+  this chapter: that run used an earlier build, and only the last part
+  of the section used the later one.
+* The windows of `/install` in the cases that "The windows of
+  `/install`" lists as not measured.
+* A machine on which the clock runs so slowly that a wait of the
+  program and a wait of the tool differ by more than the limits of
+  the checks: the tool times the boxes by the clock of the emulated
+  machine, and the slowest run of the record had 47.5 s of the host
+  for 30.6 s of the machine.
+* The counters of the bridge for refused calls with a guest of the Full
+  profile: there is no such guest before Phase 4, and the second box of
+  Milestone A stays unticked until then ("The audit counters of the
+  bridge").
