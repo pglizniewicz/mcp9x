@@ -99,10 +99,11 @@ HINTS = {
         "USER calls on the guest do not return, typically because a hung 16-bit "
         "task holds Win16Mutex. SYS, REG, FS, process listing, process memory and "
         "non-blocking HW commands work. Process launch and termination, UI and COM "
-        "commands fail with E_UI_STALLED. Recovery: with the Full profile, "
-        "call sys_reset with the mode 'hard' (a driver reset after a volume "
-        "flush); with the Minimal profile, ask the operator for a manual "
-        "reset, because a soft reset needs USER."
+        "commands fail with E_UI_STALLED. To recover, call sys_reset with the mode "
+        "'hard' (a driver reset after a volume flush), or ask the operator for a "
+        "manual reset. A soft reset does not work in this state, because it needs "
+        "USER. The mode 'hard' needs the Full profile (the driver MCP9X.VXD on the "
+        "guest)."
     ),
     STATE_WORKER_DOWN: (
         "The guest refuses the connection: its TCP stack answers, but the daemon "

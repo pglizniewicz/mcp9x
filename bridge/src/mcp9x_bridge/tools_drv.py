@@ -317,7 +317,7 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "volume in memory for a while, so a sector on the disk can still "
             "have its previous content. With `flush` true the tool first asks "
             "Windows to write that data to the volumes. The sectors of one "
-            "volume are read with hw_sector_read, which needs no driver. " + _FULL
+            "volume are read with hw_sector_read. " + _FULL
         ),
         annotations=READ_ONLY,
     )
