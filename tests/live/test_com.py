@@ -554,10 +554,38 @@ def daemon_log(link: Link) -> str:
     return exe.rpartition("\\")[0] + "\\MCP9X.LOG"
 
 
-def file_size(link: Link, path: str) -> int:
+ERROR_FILE_NOT_FOUND = 2
+
+
+def log_end(link: Link) -> tuple[str, int] | None:
+    """The path of the log of the daemon and its size now.
+
+    None when the file is not there: the daemon writes it only with
+    Log=1 in MCP9X.INI, and the sample MCP9X.INI of pkg/ has Log=0.
+    """
+    path = daemon_log(link)
     answer = link.call(proto.FS_STAT, fsmsg.pack_path(path, codec_of(link)))
+    if (
+        answer.status == proto.E_WIN32
+        and struct.unpack_from("<I", answer.payload)[0] == ERROR_FILE_NOT_FOUND
+    ):
+        return None
     assert answer.status == proto.OK, answer.describe()
-    return int(str(fsmsg.parse_fs_stat(answer.payload)["size"]))
+    return path, int(str(fsmsg.parse_fs_stat(answer.payload)["size"]))
+
+
+def log_names_the_fault(link: Link, mark: tuple[str, int] | None, dll: str) -> None:
+    """The lines that the log got after `mark` name the exception and the DLL.
+
+    Without a log the run summary says that these lines were not read.
+    """
+    if mark is None:
+        seen_in_this_run("the daemon has no MCP9X.LOG: the lines of the log were not read")
+        return
+    path, start = mark
+    text = read_from(link, path, start).decode(codec_of(link), "replace")
+    assert "worker: unhandled exception 0xC0000005" in text
+    assert f"the module there is {dll}".upper() in text.upper()
 
 
 def read_from(link: Link, path: str, offset: int) -> bytes:
@@ -592,8 +620,7 @@ def test_an_exception_of_a_server_at_its_unload_ends_the_worker(
         pytest.skip("no Windows 9x: under Wine this fault raised no exception (M13)")
     dll = com_servers.path("TESTSRV.DLL")
     parked = com_servers.path("TESTSRV.TMP")
-    log = daemon_log(com)
-    log_start = file_size(com, log)
+    log_mark = log_end(com)
     restarts, _ = worker_restarts(com)
     link = com
     set_unload_fault(com, kind)
@@ -605,9 +632,7 @@ def test_an_exception_of_a_server_at_its_unload_ends_the_worker(
         link.timeout = ANSWER_S
         set_unload_fault(link, None)
         assert worker_restarts(link) == (restarts + 1, EXIT_FAULT)
-        text = read_from(link, log, log_start).decode(codec_of(link), "replace")
-        assert "worker: unhandled exception 0xC0000005" in text
-        assert f"the module there is {dll}".upper() in text.upper()
+        log_names_the_fault(link, log_mark, dll)
         # The next worker loads the server again and unloads it.
         released(link, create(link, INPROC))
         there = move(link, dll, parked)
@@ -663,8 +688,7 @@ def test_an_exception_at_the_unload_after_a_session_end_ends_the_worker(
     in-process servers by the worker"); the test accepts both orders.
     """
     dll = com_servers.path("TESTSRV.DLL")
-    log = daemon_log(com)
-    log_start = file_size(com, log)
+    log_mark = log_end(com)
     restarts, _ = worker_restarts(com)
     link = com
     set_unload_fault(com, "1")
@@ -677,9 +701,7 @@ def test_an_exception_at_the_unload_after_a_session_end_ends_the_worker(
         link = worker_after(next_worker, restarts)
         set_unload_fault(link, None)
         assert worker_restarts(link) == (restarts + 1, EXIT_FAULT)
-        text = read_from(link, log, log_start).decode(codec_of(link), "replace")
-        assert "worker: unhandled exception 0xC0000005" in text
-        assert f"the module there is {dll}".upper() in text.upper()
+        log_names_the_fault(link, log_mark, dll)
         released(link, create(link, INPROC))
     finally:
         # No later test may find the value.
@@ -3607,9 +3629,6 @@ def test_members_of_a_server_that_another_client_keeps_in_a_call(
             else:
                 break
             time.sleep(0.1)
-        seen_in_this_run(
-            f"requests answered with the list before the call of the probe: {at_once}"
-        )
         assert answer.status == proto.E_TIMEOUT, answer.describe()
         assert answer.payload == b""
         assert health_counts(com) == (proto.HEALTH_COM_BUSY, 1)
@@ -3629,6 +3648,9 @@ def test_members_of_a_server_that_another_client_keeps_in_a_call(
             com.call(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99), ANSWER_MS)
         com.call(proto.FS_DELETE, fsmsg.pack_path(report, com_servers.codec))
     released(com, handle)
+    seen_in_this_run(
+        f"requests answered with the list before the call of the probe: {at_once}"
+    )
 
 
 # In-process classes of Windows; which of them a system has is in

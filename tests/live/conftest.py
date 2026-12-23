@@ -78,7 +78,7 @@ import pytest
 from mcp import Client
 from mcp.types import TextContent
 from mcp9x_bridge import auth, fsmsg, procmsg, proto
-from mcp9x_bridge.client import GuestClient
+from mcp9x_bridge.client import GuestClient, PendingRequest
 from mcp9x_bridge.config import Config
 from mcp9x_bridge.errors import BridgeError, GuestError
 from mcp9x_bridge.frame import Frame, FrameReader, request
@@ -131,8 +131,10 @@ _BRIDGE_COUNTS = {"clients": 0, "clock_questions": 0, "timeouts": 0}
 @pytest.fixture(autouse=True, scope="session")
 def _bridge_counts() -> Iterator[None]:
     """Adds the counters of each GuestClient to those of the run when the
-    client is closed."""
+    client is closed, and names in the summary the test and the request
+    for which a client asked the clock of the guest."""
     close = GuestClient.close
+    allows = PendingRequest._guest_clock_allows
     counted: weakref.WeakKeyDictionary[GuestClient, tuple[int, int]] = (
         weakref.WeakKeyDictionary()
     )
@@ -146,11 +148,24 @@ def _bridge_counts() -> Iterator[None]:
         _BRIDGE_COUNTS["timeouts"] += self.timeouts - timeouts
         await close(self)
 
+    async def naming_allows(self: PendingRequest) -> bool:
+        before = self._client.clock_questions
+        try:
+            return await allows(self)
+        finally:
+            if self._client.clock_questions != before:
+                command = proto.CMD_NAMES.get(self.cmd_id, f"0x{self.cmd_id:04X}")
+                seen_in_this_run(
+                    f"a bridge client asked the guest clock while it waited for {command}"
+                )
+
     GuestClient.close = counting_close  # type: ignore[method-assign]
+    PendingRequest._guest_clock_allows = naming_allows  # type: ignore[method-assign]
     try:
         yield
     finally:
         GuestClient.close = close  # type: ignore[method-assign]
+        PendingRequest._guest_clock_allows = allows  # type: ignore[method-assign]
 
 
 # What tests of this run saw: which of the outcomes that a test accepts
@@ -792,6 +807,18 @@ class ComServers:
         return f"{self.directory}\\{name}"
 
 
+async def _copy_fixture(client: GuestClient, name: str, path: str, codec: str) -> None:
+    """Writes a file of build/fixtures to `path` on the guest."""
+    data = (FIXTURES / name).read_bytes()
+    flags = proto.FS_WRITE_CREATE
+    for offset in range(0, len(data), COM_CHUNK):
+        part = data[offset : offset + COM_CHUNK]
+        payload = fsmsg.pack_fs_write(path, offset, flags, part, codec)
+        answer = await client.request(proto.FS_WRITE, payload)
+        assert fsmsg.parse_fs_write(answer) == len(part), name
+        flags = 0
+
+
 async def _server_pids(client: GuestClient, codec: str) -> list[int]:
     answer = await client.request(proto.PROC_LIST)
     return [
@@ -862,16 +889,7 @@ def com_servers(
                 proto.FS_MKDIR, fsmsg.pack_path(servers.directory, codec)
             )
         for name in COM_FILES:
-            data = (FIXTURES / name).read_bytes()
-            flags = proto.FS_WRITE_CREATE
-            for offset in range(0, len(data), COM_CHUNK):
-                part = data[offset : offset + COM_CHUNK]
-                payload = fsmsg.pack_fs_write(
-                    servers.path(name), offset, flags, part, codec
-                )
-                answer = await client.request(proto.FS_WRITE, payload)
-                assert fsmsg.parse_fs_write(answer) == len(part), name
-                flags = 0
+            await _copy_fixture(client, name, servers.path(name), codec)
         code = await _run_server(client, servers, "/regserver")
         assert code == 0, f"MODALSRV.EXE /regserver ended with exit code {code}"
         return servers
@@ -905,3 +923,76 @@ def com_servers(
         yield servers
     finally:
         asyncio.run(with_client(lambda client: clean_up(client, servers)))
+
+
+# ---- the directory of the scenarios ----------------------------------------
+
+# The scenarios of phase 2 (test_scenarios.py) work in this directory of
+# a Windows 9x guest and start HANG32.EXE from it. A test VM has both
+# from the guest kit (docs/TESTING.md).
+SCENARIO_DIR = "C:\\MCP9X"
+SCENARIO_FILES = ("HANG32.EXE",)
+
+
+@pytest.fixture(scope="session")
+def scenario_kit(
+    guest_address: tuple[str, int], secret: bytes, answer_timeout: float
+) -> Iterator[str]:
+    """SCENARIO_DIR of a Windows 9x guest, with HANG32.EXE in it.
+
+    On a guest that lacks the directory or the program, the fixture
+    makes the directory and copies the program from build/fixtures, and
+    at the end of the run it removes what it made. It has a session of
+    its own for both. With a daemon that is not on Windows 9x it does
+    nothing: the scenarios of phase 2 are skipped there.
+    """
+    host, port = guest_address
+
+    async def set_up(client: GuestClient) -> list[tuple[int, str]] | None:
+        """The commands that undo what was made; None when a file to copy is missing."""
+        session = await client.connect()
+        undo: list[tuple[int, str]] = []
+        if not session.caps & proto.CAP_WIN9X:
+            return undo
+        codec = session.ansi_codec
+        try:
+            await client.request(proto.FS_STAT, fsmsg.pack_path(SCENARIO_DIR, codec))
+        except GuestError:
+            await client.request(proto.FS_MKDIR, fsmsg.pack_path(SCENARIO_DIR, codec))
+            undo.append((proto.FS_RMDIR, SCENARIO_DIR))
+        for name in SCENARIO_FILES:
+            path = f"{SCENARIO_DIR}\\{name}"
+            try:
+                await client.request(proto.FS_STAT, fsmsg.pack_path(path, codec))
+            except GuestError:
+                if not (FIXTURES / name).is_file():
+                    await clean_up(client, undo)
+                    return None
+                await _copy_fixture(client, name, path, codec)
+                undo.append((proto.FS_DELETE, path))
+        return undo
+
+    async def clean_up(client: GuestClient, undo: list[tuple[int, str]]) -> None:
+        session = await client.connect()
+        for cmd, path in reversed(undo):
+            with contextlib.suppress(GuestError):
+                await client.request(cmd, fsmsg.pack_path(path, session.ansi_codec))
+
+    async def with_client(step: Callable[[GuestClient], Awaitable[_T]]) -> _T:
+        client = GuestClient(host, port, secret, connect_timeout=answer_timeout)
+        try:
+            return await step(client)
+        finally:
+            await client.close()
+
+    undo = asyncio.run(with_client(set_up))
+    if undo is None:
+        pytest.skip(
+            f"the guest has no {SCENARIO_DIR}\\{SCENARIO_FILES[0]} and build/fixtures "
+            "has none to copy (make fixtures)"
+        )
+    try:
+        yield SCENARIO_DIR
+    finally:
+        if undo:
+            asyncio.run(with_client(lambda client: clean_up(client, undo)))

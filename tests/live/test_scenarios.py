@@ -2,8 +2,10 @@
 
 Each test drives a program of the guest with the MCP tools only: no
 screenshot and no synthetic input. The scenarios of phase 2 need a
-Windows 9x guest (the common-control tools need its shared arena) and
-the fixture HANG32.EXE in C:\\MCP9X; on another daemon they are skipped.
+Windows 9x guest (the common-control tools need its shared arena); on
+another daemon they are skipped. They work in the directory C:\\MCP9X
+and start HANG32.EXE from it; the fixture `scenario_kit` puts both on a
+guest that lacks them (tests/live/conftest.py).
 
 The scenarios of phase 3 are at the end: a COM call that does not
 return, and the two ways that the hint of the tool names to make it
@@ -22,7 +24,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from conftest import seen_in_this_run
+from conftest import SCENARIO_DIR, seen_in_this_run
 from mcp9x_bridge import proto
 from mcp9x_bridge.errors import BridgeError
 from test_com import FORCED_END_ON_4_10_1998
@@ -42,8 +44,10 @@ from test_com_tools import (
 if TYPE_CHECKING:
     from conftest import ComServers, Guest, GuestRun
 
+pytestmark = pytest.mark.usefixtures("scenario_kit")
+
 TEST_KEY = "Software\\MCP9X-Test"
-NOTE_PATH = "C:\\MCP9X\\SCENARIO.TXT"
+NOTE_PATH = SCENARIO_DIR + "\\SCENARIO.TXT"
 NOTE_TEXT = "Written through the bridge.\r\nSecond line: \u00e9\u00f3\u00fc 123\r\n"
 # File types that the Explorer of Windows 9x hides by default.
 HIDDEN_TYPES = (".sys", ".dll", ".vxd", ".386", ".drv")
@@ -53,7 +57,7 @@ NOTEPAD_SAVE_AS = 2
 NOTEPAD_EXIT = 28
 # The folder that the Explorer scenarios open. The root of C: of Windows Me
 # shows a page of the Explorer ("Show Files") instead of a file list.
-EXPLORER_DIR = "C:\\MCP9X"
+EXPLORER_DIR = SCENARIO_DIR
 # The id of the file name box of the Save As dialog: 1152 on Windows 95 and
 # 98 SE, 1148 (inside a ComboBoxEx32) on Windows Me.
 FILE_NAME_IDS = (1152, 1148)
@@ -466,9 +470,8 @@ def test_a_window_that_does_not_answer_fails_alone(guest_run: GuestRun) -> None:
     async def scenario(guest: Guest) -> None:
         # The window procedure stops returning 2 s after the start, for 12 s.
         started = time.monotonic()
-        pid = (await guest.call("proc_exec", command="C:\\MCP9X\\HANG32.EXE 2 12"))[
-            "pid"
-        ]
+        command = SCENARIO_DIR + "\\HANG32.EXE 2 12"
+        pid = (await guest.call("proc_exec", command=command))["pid"]
         try:
             window = (
                 await wait_for(lambda: windows(guest, "Hang32", pid), "HANG32 window")
@@ -500,7 +503,7 @@ def test_a_window_that_does_not_answer_fails_alone(guest_run: GuestRun) -> None:
             assert (await guest.call("ui_get_text", hwnd=progman["hwnd"]))["text"] == (
                 "Program Manager"
             )
-            assert (await guest.call("fs_list", directory="C:\\MCP9X"))["entries"]
+            assert (await guest.call("fs_list", directory=SCENARIO_DIR))["entries"]
             assert (await guest.call("proc_list"))["count"] > 0
             assert time.monotonic() - started < 13.0, "the checks ran past the hold"
 
