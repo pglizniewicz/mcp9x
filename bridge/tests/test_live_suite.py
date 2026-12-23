@@ -62,8 +62,11 @@ async def run_live(guest: FakeGuest, *modules: str) -> str:
             await process.wait()
     text = output.decode("utf-8", "replace")
     assert process.returncode == 0, text
-    assert " passed" in text
-    assert "failed" not in text
+    # The line with the audit counters can contain "failed" as the name of
+    # a status, so only the result line of pytest is checked.
+    result = text.strip().splitlines()[-1]
+    assert " passed" in result, text
+    assert "failed" not in result, text
     assert "skipped" not in text, text
     return text
 
@@ -79,9 +82,12 @@ async def test_live_tool_tests_pass_and_leave_the_guest_as_it_was(
     guest.write_classes |= proto.W_PORT | proto.W_SECTOR
     before = guest.win.snapshot()
     sectors = guest.hw.snapshot()["sectors"]
-    await run_live(
+    text = await run_live(
         guest, "test_fs.py", "test_reg.py", "test_proc.py", "test_ui.py", "test_hw.py"
     )
+    # The tests were written for the Minimal profile: no call needs the
+    # driver.
+    assert "; with the status profile: 0; " in text, text
     assert guest.win.snapshot() == before
     assert guest.win.faults == []
     after = guest.hw.snapshot()
@@ -121,6 +127,56 @@ def test_request_at_its_deadline(pytestconfig):
 
     asyncio.run(ask())
 """
+
+
+COUNTERS_TEST = """
+import pytest
+
+
+def test_two_calls(guest_run):
+    async def scenario(guest):
+        await guest.call("sys_ping")
+        assert "Full profile" in await guest.error("hw_physmem_read", address=0)
+
+    guest_run(scenario)
+"""
+
+
+async def test_run_summary_has_the_audit_counters_of_the_bridges(
+    guest: FakeGuest, tmp_path: Path
+) -> None:
+    """The fake daemon has no capability of the Full profile, so the call
+    of hw_physmem_read gets the status "profile"."""
+    test_file = tmp_path / "test_counters.py"
+    test_file.write_text(COUNTERS_TEST, encoding="utf-8")
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "pytest",
+        str(test_file),
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "tests.live.conftest",
+        "--guest",
+        "127.0.0.1",
+        "--guest-port",
+        str(guest.port),
+        "--secret",
+        guest.secret.decode(),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        cwd=REPO_ROOT,
+    )
+    async with asyncio.timeout(60):
+        output, _ = await process.communicate()
+    text = output.decode("utf-8", "replace")
+    assert process.returncode == 0, text
+    assert (
+        "tool calls through the bridge: 2 (OK 1, profile 1); with the status "
+        "profile: 1 (hw_physmem_read 1); answered with E_UNSUPPORTED: 0\n"
+    ) in text, text
 
 
 async def test_run_summary_names_the_request_behind_a_clock_question(

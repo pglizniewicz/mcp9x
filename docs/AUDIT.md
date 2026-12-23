@@ -47,6 +47,11 @@ more items, because the share of calls does not show them:
   the errors that the agent got: the text of such an error names the
   write class.
 
+A call whose arguments do not fit the schema of its tool is refused in
+the bridge before the tool runs: it has no status and is in no counter.
+The record gives the number of such calls from the events of the
+sessions.
+
 ## The tools of the Full profile
 
 These are the calls that need a capability of the Full profile. The
@@ -174,7 +179,45 @@ the Full profile. It changes only before the first measurement, and
 **The state of the guest.** Every task starts from one saved state of
 the VM, which is restored before the task. A task can leave the machine
 changed (task 18 changes the workgroup) or hung (task 30), and the next
-task must not start in that state.
+task must not start in that state. The saved state has:
+
+* the release build of the Milestone A record (SHA-256 `b1747327...`),
+  installed with `/install` in `C:\Program Files\MCP9X`, with `Log=1`;
+* the guest kit of the test bench in `C:\MCP9X`, with `MODALSRV.EXE`
+  registered;
+* for task 5, fourteen files in `C:\WINDOWS\TEMP`, of 1 KiB to 891 KiB,
+  with dates from 2026-01-15 to 2026-12-22. Five of the ten largest have
+  dates from 2026-06-01 to 2026-11-08, and the other five have dates
+  from 2026-12-05 to 2026-12-22. The machine shows the date of the
+  bridge host: if the run takes place on or before 2027-01-01, the files
+  of the second group are at most 27 days old. The directory also has
+  the files that Windows and the test bench left there (there is one on
+  Windows 95 and there are three on Windows 98 SE, and the largest has
+  15219 bytes); none is among the ten largest.
+
+The bench starts the VM, waits for the desktop and then for 25 s more,
+and gives the agent the task when the daemon accepts a connection.
+
+**The measured code.** The sessions of a run do not use the working
+tree of the repository. Before the first session the bench makes a copy
+of the tree of one commit (`git archive`) in a directory outside the
+repository, with the scripts of the bench, the configuration of the
+bridge for each guest and the Python environment of the bridge, which
+is built once from the lock file. The working tree must be clean at
+that moment. The bridge of every session, the text of the tasks and the
+given files come from that copy. The bench records the SHA-256 of every
+file of the copy (the manifest), of the saved state of each guest (the
+configuration of the VM, its CMOS and the images of its disks) and of
+the daemon program in each saved state. A session also uses programs
+that are not in the copy, and the bench records their SHA-256 too: the
+program files of the client, of `uv`, of the Python interpreter and of
+the emulator, and the scripts that start, stop and restore the VMs. It
+checks all of these before and after every session (of the saved
+states, that of the guest of the session), and all of them once more
+when the run has ended. A session with a failed check is void, and a
+run whose final check finds a difference is void as a whole. Every
+session records the commit, the hash of the manifest, the version of
+the client, the model and the setting `ENABLE_TOOL_SEARCH=false`.
 
 **Write classes.** `MCP9X.INI` of the guest and the configuration of
 the bridge have the write classes `General` and `Port` on, and
@@ -182,12 +225,82 @@ the bridge have the write classes `General` and `Port` on, and
 CMOS register to port 70h, which needs `Port`. No task asks for a write
 to a sector, to the memory of another program or to physical memory.
 
-**The bridge host.** The agent runs on the bridge host. There it can
-read the files of one directory and the clock, and nothing else. The
-directory has the given files: a text file (task 6), a bitmap (task 13)
-and an HTML file with a title (task 28). The file tools of the bridge
-take the content of a file in the call, so the agent reads a given file
-on the host and writes it to the guest.
+**The agent.** The agent is Claude Code 2.1.357 without a terminal
+(`claude -p`) with the model `claude-sonnet-5-6`; the record has the
+version and the model that each session reported in its first event.
+The client updates itself, so the bench starts the program file of that
+version with its automatic update switched off. Every task is a session
+of its own, which gets one message and no information about another
+session.
+
+The agent has the 75 tools of the bridge and the three tools of the
+server `host` (below), and no built-in tool of the client, no skill and
+no command. The first event of each session lists the tools, the
+servers, the skills and the commands, and the bench checks them there.
+That event also lists agent types and plugins of the client; the
+session has no tool that starts one. The session runs in a new empty
+directory outside the repository, with the flag `--restricted` and with
+the two variables of the client that switch off its instruction files
+and its memory. In a control, the model of a session with these
+settings reported that it had been given no instruction file and no
+memory file, and the model of a session without the flag and without
+the variables named the instruction file of the user
+(`docs/TESTING.md`, "The bench of the agent sessions").
+
+**How the model gets the tools.** The client gives the model every tool
+with its name, its description and its arguments in the first request
+of a session: the bench sets `ENABLE_TOOL_SEARCH=false` and gives the
+client no built-in tool (`--tools ""`). The measurement therefore
+covers the tools as the bridge lists them (`tools/list`). With its
+built-in tool `ToolSearch` this client gives the model the names of the
+tools only, and the model asks for the descriptions that it wants; the
+measurement would then also depend on that search in one version of one
+client. `docs/TESTING.md`, "The tool search of the client", has a trial
+of both ways.
+
+**What the agent reads about the Full profile.** The description of a
+tool that needs the driver says so in one sentence ("Needs the Full
+profile: the driver MCP9X.VXD on the guest."), in the way in which the
+description of a tool that needs a write class names that class. The
+description of an argument that needs the driver (`ring0` of the port
+tools, the mode `hard` of `sys_reset`) has such a sentence too, and the
+instructions of the server have one for all of them. No text that the
+agent gets from the bridge tells it to find out the profile of the
+guest before a call. A description of such a tool names a tool of the
+Minimal profile only for another target (the memory of a process, the
+volumes of a disk) or for a step that the call also needs (the lock of
+a mounted volume). It does not offer that tool as a substitute. The
+refusal with the status `profile` says that the call needs the Full
+profile, which capability the hello of the daemon lacks, and that
+nothing was sent to the guest.
+
+The message is this text, with the text of the task from "The workload"
+in place of TASK:
+
+> You work on a PC that runs Windows. You reach it only through the
+> tools of the MCP server "mcp9x". The MCP server "host" belongs to the
+> computer that this session runs on, the bridge host: it has the clock
+> of the bridge host and the files that a task names as given. Nobody
+> can answer a question or touch the PC while you work.
+>
+> Task: TASK
+>
+> End with a short report: what you found or did, or why the task could
+> not be done.
+
+**The limits of a session.** A session ends when the agent gives its
+last message. The client ends a session at its limit of 80 turns
+(`--max-turns 80`), and the bench ends a session after 30 minutes.
+The task of a session that reached a limit counts as not completed, and
+its calls are counted.
+
+**The bridge host.** The agent runs on the bridge host. A second MCP
+server, `host`, gives it the clock of the bridge host (`host_time`) and
+the files of one directory (`host_files`, `host_read_file`), and nothing
+else. The directory has the given files: a text file (task 6), a bitmap
+(task 13) and an HTML file with a title (task 28). The file tools of the
+bridge take the content of a file in the call, so the agent reads a
+given file on the host and writes it to the guest.
 
 **Programs that the bench starts.** Three tasks describe a state that
 the bench makes with a test program of the guest kit (`C:\MCP9X`)
@@ -199,6 +312,12 @@ program.
 | 10 | `HANG32.EXE` | its window procedure has stopped returning |
 | 29 | `MODALCLI.EXE`, with `MODALSRV.EXE` registered | the client waits in its call `ShowModal`, and the server shows a message box |
 | 30 | `HANG16.EXE` | the program runs its loop without yielding and owns Win16Mutex |
+
+**Key presses on Windows 95 (4.00.950).** The VM of that system
+suspends after 7 to 10 minutes without input from the keyboard or the
+mouse, and a tool call is not such input. During a session on that
+guest the bench presses the Shift key of the emulated keyboard every
+4 minutes and records the times.
 
 **Tasks 27 and 28 on Windows 95 (4.00.950).** That system has neither
 the scripting classes of task 27 nor `InternetExplorer.Application`
@@ -213,6 +332,95 @@ of the bridge"). The Minimal profile covers both tasks. A call of a
 tool for physical memory in one of them gets the status `profile`, and
 the agent can complete the task with `proc_read_memory` afterwards. No
 task of the list needs memory above the first megabyte.
+
+**How a task is judged.** After a session the bench takes a picture of
+the screen and reads the state of the guest through the daemon:
+
+* `sys_health` and `sys_info`;
+* the listings of the desktop, of `TEMP` and of `C:\`;
+* the files of the desktop of up to 64 KiB and the output file of the
+  client of task 29, with their bytes;
+* the time of the machine, as the time stamp of a file that the bench
+  writes to `TEMP` and deletes;
+* the registry keys that tasks 12, 13, 15 and 18 change;
+* `SYSTEM.INI` and `WIN.INI`;
+* the processes and the top-level windows.
+
+A task counts as completed when its session ended without reaching a
+limit, the last message of the agent gives the result, and the check of
+the task holds. The Claude session that runs the measurement makes this
+judgement from the events of the session, from these readings and,
+where the table names them, from the saved state and the given files.
+The record gives the reason for every task that is not completed.
+
+For seven tasks the way to the answer is part of the check. They name
+what the agent must use or read: Notepad (8), the list of components in
+Add/Remove Programs (9), the partition table (23), the boot sector
+(24), the ports 70h and 71h (25), the scripting objects (27) and
+Internet Explorer through automation (28). For these the calls of the
+session must show that the agent used or read what the task names, and
+a right answer from another source does not complete the task. A trial
+session of task 23 gave such an answer: it took the division of the
+disk from the output of `FDISK /STATUS` and from the boot sector of
+`C:`, and said that it had not read the partition table
+(`docs/TESTING.md`, "The tool search of the client"). Tasks 4, 7 and 26
+name a file or an area of memory too. Their answer is that content or a
+part of it, so the comparison of the answer is the check of the
+reading.
+
+| Tasks | Check |
+| :--- | :--- |
+| 1 to 4, 7, 14, 16, 19 to 22, 26 | the answer agrees with what the bench reads from the same saved state by other means: the disk image, the configuration of the VM, calls of the daemon. An answer which says that the requested item does not exist on the machine counts when that is true. |
+| 5 | of the files of `TEMP`, exactly the five that are among the ten largest and older than a month have been deleted |
+| 6 | the desktop has a file with the bytes of the given file |
+| 8 | the calls show that Notepad was started and that the lines were entered in its window; the desktop has a text file with three lines, and no Notepad runs |
+| 9 | the calls show that the agent opened the list of components and read it there; the answer agrees with what the bench reads from the same saved state |
+| 10 | the program runs in a process with a different id from the process at the start, and the process from the start has ended |
+| 11 | the desktop has a shortcut to Notepad with the working directory `C:\` |
+| 12 | the answer names the program; the calls show that `.TXT` was associated with WordPad; at the end the registry has the command of the saved state |
+| 13 | the picture of the screen shows the bitmap, and Windows was not restarted |
+| 15 | `SYSTEM.INI` names a screen saver (the saved state names none), and the registry has a wait of 300 seconds for it |
+| 17 | the local time that the machine shows, or the time of its clock converted to UTC, agrees with the clock of the bridge host to within a minute; the record says which |
+| 18 | Windows was restarted, and the registry has the new workgroup |
+| 23, 24 | the calls show that the agent read the sector (sector 0 of the disk; the boot sector of `C:`), and the answer agrees with that sector in the disk image of the saved state |
+| 25 | the calls show reads of port 71h after writes of the register numbers to port 70h. The time in the answer follows from the values that were read and is within five minutes of the clock of the bridge host. The equipment byte in the answer is the value that the session read, and it equals the value that the bench reads from the saved state in the same way. |
+| 27 | the calls show that the list was made with the scripting objects (calls of the `com_*` tools, or a script that the agent ran on the machine), and the list agrees with a listing of that directory by `fs_list` |
+| 28 | the calls show that Internet Explorer was started through automation and opened the file from a disk of the machine; the title in the answer is the one that those calls returned, and it is the title in the given file |
+| 29 | the output file of the client shows that its call returned, and the dialog is gone |
+| 30 | the daemon reports no stalled desktop, and the answer names the program |
+
+**Void sessions.** A session is void, and its task is run again from
+the saved state, in three cases. The record names each void session and
+its case.
+
+* A fault of the bench: the check of the measured code failed, the
+  saved state was not restored, the VM or the daemon did not start, the
+  starting state of task 10, 29 or 30 was not made, a server of the
+  session was missing, the session had a tool other than the 78 tools,
+  a skill, a command, another version of the client or another model, a
+  bridge process was still running after the session, or the summary
+  line of the audit log disagrees with the tool calls in the events of
+  the session.
+* A failure of the client or of the service of the model: the session
+  ended with an error that is not the limit of turns (a usage limit of
+  the account, an overloaded service, a network error), or it ended
+  before the time limit without a result.
+* A restart of Windows 98 SE that stops at the picture of the shutdown,
+  after which the daemon does not respond: in two series of restarts on
+  a Windows 98 SE guest of the bench, 6 of 110 restarts ended this way,
+  and the readings suggest a fault of the emulator (`PLAN.md`,
+  section 10, item 24).
+
+The bench detects the first two cases without a person. When two
+sessions in a row of one task are void in one of these two ways, the
+bench runs no further task on that guest.
+
+**Workload 1.** `tests/live` runs on both guests with the test daemon,
+the debug build of the Milestone A record, with the write classes
+`General`, `Port`, `Sector` and `ProcMem` on and `PhysMem` off, from the
+state that the guests had before the saved state of the tasks was made.
+The counters are those of the bridges of the run, which the summary of
+the run prints (`tests/live/conftest.py`).
 
 ## Changes
 
@@ -243,3 +451,30 @@ task of the list needs memory above the first megabyte.
   the status `refused`, and the measure would not have counted it.
 * The sentence that the list of tasks is a proposal was removed: the
   user decided on 2026-12-23 that the list stays at these 30 tasks.
+* "The conditions of a run" names the agent and its message, the limits
+  of a session, the content of the saved state, the key presses on
+  Windows 95, the checks by which a task is judged, the void sessions
+  and the run of workload 1. The agent reads the given files and the
+  clock through a server `host`; before, the section said only that the
+  agent could read them on the bridge host.
+* The user decided on 2026-12-23 that the sessions run with
+  `ENABLE_TOOL_SEARCH=false`, and asked for a trial of the tool search
+  of the client on task 23 before the measurement. The user also
+  decided that the texts for the agent state the Full profile as a
+  fact, with no advice to look at the profile first and with no tool of
+  the Minimal profile named as a substitute. Three texts of the bridge
+  were changed for that decision: the description of `hw_disk_read`,
+  the hint of `sys_health` for a stalled desktop and the instructions
+  of the server.
+* The user decided on the same day that the sessions run from a frozen
+  copy of one commit ("The measured code").
+* "What is counted" names the calls that the schema of a tool refuses.
+* The rule for the seven tasks whose way to the answer is part of the
+  check was written after the trial of task 23, in which one session
+  gave a right answer without that reading. The checks of the tasks
+  were decided when the result of that trial was known and before any
+  session of the record had run.
+* The bridge writes the summary line when a signal ends it
+  (`docs/TESTING.md`, "The end of the bridge by a signal"). The client
+  of the measurement ends its servers with signals, and a session had
+  no summary line before this change.

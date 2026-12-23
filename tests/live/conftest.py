@@ -69,6 +69,7 @@ import socket
 import struct
 import time
 import weakref
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,6 +79,7 @@ import pytest
 from mcp import Client
 from mcp.types import TextContent
 from mcp9x_bridge import auth, fsmsg, procmsg, proto
+from mcp9x_bridge.audit import AuditLog
 from mcp9x_bridge.client import GuestClient, PendingRequest
 from mcp9x_bridge.config import Config
 from mcp9x_bridge.errors import BridgeError, GuestError
@@ -168,6 +170,32 @@ def _bridge_counts() -> Iterator[None]:
         PendingRequest._guest_clock_allows = allows  # type: ignore[method-assign]
 
 
+# These are the audit counters of the bridges of this run, which the
+# summary prints. They count the tool calls by status, and by tool the
+# calls with the status "profile" and the calls that the daemon answered
+# with E_UNSUPPORTED (docs/AUDIT.md, workload 1).
+_AUDIT_COUNTS: dict[str, Counter[str]] = {
+    "by_status": Counter(),
+    "profile": Counter(),
+    "unsupported": Counter(),
+}
+
+
+def _count_audit(audit: AuditLog) -> None:
+    counters = audit.counters()
+    for key, total in _AUDIT_COUNTS.items():
+        total.update(counters[key])
+
+
+def _counted(counter: Counter[str]) -> str:
+    """Returns the total of a counter and, when it has entries, each of them."""
+    total = sum(counter.values())
+    if not counter:
+        return str(total)
+    entries = ", ".join(f"{name} {count}" for name, count in counter.most_common())
+    return f"{total} ({entries})"
+
+
 # What tests of this run saw: which of the outcomes that a test accepts
 # occurred, and values that a test measured. A key is a line of the
 # summary, and its value is the number of times a test added the line.
@@ -191,6 +219,15 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
         "bridge clients: {clients}, questions for the guest clock: "
         "{clock_questions}, requests without a response: {timeouts}".format(
             **_BRIDGE_COUNTS
+        )
+    )
+    terminalreporter.write_line(
+        "tool calls through the bridge: {}; with the status profile: {}; "
+        "answered with E_UNSUPPORTED: {}".format(
+            *(
+                _counted(_AUDIT_COUNTS[key])
+                for key in ("by_status", "profile", "unsupported")
+            )
         )
     )
     for line, times in _SEEN.items():
@@ -732,11 +769,12 @@ def guest_run(
 ) -> GuestRun:
     """Runs a coroutine with a `Guest`: `guest_run(scenario)`.
 
-    The bridge of the run has every write class on; the classes of the
-    daemon are those of its MCP9X.INI. `request_timeout_ms` is the
-    request timeout of that bridge: a test of a COM call that outlasts
-    its deadline gives a shorter one, because the tool returns `pending`
-    only when that time has passed.
+    The bridge of the run has the write classes general, port, sector
+    and procmem on; the classes of the daemon are those of its
+    MCP9X.INI. `request_timeout_ms` is the request timeout of that
+    bridge: a test of a COM call that outlasts its deadline gives a
+    shorter one, because the tool returns `pending` only when that time
+    has passed.
     """
     host, port = guest_address
 
@@ -756,10 +794,13 @@ def guest_run(
                 | proto.W_PORT
                 | proto.W_SECTOR,
             )
+            # This log writes no file and keeps the counters of this bridge.
+            audit = AuditLog()
             try:
                 session = await client.connect()
                 system = await client.sysinfo()
-                async with Client(build_server(config, client=client)) as mcp_client:
+                server = build_server(config, client=client, audit=audit)
+                async with Client(server) as mcp_client:
                     guest = Guest(client, mcp_client, session, system)
                     try:
                         await scenario(guest)
@@ -767,6 +808,7 @@ def guest_run(
                         await guest.clean_up()
             finally:
                 await client.close()
+                _count_audit(audit)
 
         try:
             asyncio.run(main())

@@ -6700,3 +6700,245 @@ it had no record.
 These checks do not cover a client that sends SIGKILL without another
 signal before it, nor a signal other than the three. After such an end
 the log has no summary line and no record of the calls that still ran.
+
+### Workload 1: `tests/live` through the tools of the bridge
+
+`docs/AUDIT.md` counts two workloads. The first is `tests/live`: its
+tests were written for the Minimal profile, so the run checks that the
+counter `profile` does not count a call of that profile.
+
+**The counters of a run.** Each scenario of `tests/live` has a bridge of
+its own (`guest_run` in `tests/live/conftest.py`). The summary of a run
+has a line with the audit counters of all its bridges: the tool calls
+by status, and by tool the calls with the status `profile` and the calls
+that the daemon answered with `E_UNSUPPORTED`. A request that a test
+sends with the client of the bridge, without a tool, is not a tool call
+and is not counted.
+
+| Check | Result |
+| :--- | :--- |
+| a test file with one call of `sys_ping` and one of `hw_physmem_read`, run against the fake daemon with the `conftest.py` of the live suite (`test_run_summary_has_the_audit_counters_of_the_bridges`) | the line reads `tool calls through the bridge: 2 (OK 1, profile 1); with the status profile: 1 (hw_physmem_read 1); answered with E_UNSUPPORTED: 0` |
+| the same test with a `guest_run` that does not add the counters of its bridge | fails |
+| the tool tests of the live suite against the fake daemon (`test_live_tool_tests_pass_and_leave_the_guest_as_it_was`) | the line has `with the status profile: 0` |
+
+**The run on the guests** (2026-12-23). Each guest was restored to the
+state that it had before the saved state of the tasks was made, with
+the test daemon and the write classes `General`, `Port`, `Sector` and
+`ProcMem` on (`PhysMem` off). The daemon was the debug build of the
+Milestone A record (`5b1970f8...`) on both guests: the restored state
+of the Windows 95 guest has it, and `tools/deploy.py` put it on the
+Windows 98 SE guest before the run, because the restored state of that
+guest has an earlier debug build (`8c01632a...`). The command, under a
+limit of 4 GB of address space, was
+`uv run --project bridge pytest tests/live --guest ADDRESS --guest-timeout 20 -q -rfs -p no:cacheprovider`.
+
+| | Windows 95 (4.00.950) | Windows 98 SE |
+| :--- | :--- | :--- |
+| tests | 306 passed, 15 skipped | 319 passed, 2 skipped |
+| tool calls through the bridge | 871 | 942 |
+| with the status `profile` | 0 | 0 |
+| answered with `E_UNSUPPORTED` | 1 (`hw_volume_lock`) | 0 |
+| `OK` | 739 | 799 |
+| `E_BUSY` | 58 | 71 |
+| `E_WIN32` | 26 | 28 |
+| `E_HRESULT` | 18 | 13 |
+| `E_BAD_ARGS` | 8 | 10 |
+| `refused` | 8 | 8 |
+| `E_TIMEOUT` | 8 | 8 |
+| `failed` | 3 | 3 |
+| `E_DENIED` | 2 | 2 |
+
+The share of calls with the status `profile` is 0 of 871 and 0 of 942.
+The only call that the daemon answered with `E_UNSUPPORTED` is the lock
+of level 1 that `test_level_1_lock_on_volumes_in_use` asks for on a
+system other than Windows 98 SE; the test expects that answer. No test
+of either run failed. The calls with another status than `OK` were not
+looked at one by one.
+
+On Windows 95 the skipped tests include 13 tests of the scripting
+classes and of `Shell.Application`, which that system does not have.
+Both guests also skip two tests: one needs `--long-tests`, and the
+other needs the write class `ProcMem` off. After each run the daemon
+answered `SYS_HEALTH`, and Windows shut down to the screen that says
+that the computer can be turned off.
+
+### The bench of the agent sessions
+
+The second workload of `docs/AUDIT.md` is a list of tasks, each given
+to an agent in a session of its own ("The conditions of a run" there).
+For each task the bench restores the saved state of the VM, starts it,
+makes the starting state of the task where the task has one, runs the
+session, reads the state of the guest and stops the VM. It then
+compares the tool calls in the events of the session with the summary
+line of the audit log. A call whose arguments do not fit the schema of
+its tool is refused by the MCP SDK in the bridge before the tool runs,
+and is not in that line. A value that the tool itself refuses is
+counted, with the status `refused`.
+
+**Sessions with texts outside the list of tasks.** Five sessions with
+texts that are not in the list of tasks were run on 2026-12-23 (Claude
+Code 2.1.357, model `claude-sonnet-5-6`), with the bridge of the commit
+that added the handling of the signals. Earlier sessions of that day,
+with earlier states of the bench, are not in the table. The first
+event of each session listed the 75 tools of the bridge and the three
+tools of the server `host`, showed both servers as connected, and
+listed no skill and no command. The turns in the table are the number
+that the client reported (`num_turns`).
+
+| Text of the session | Guest | End | Calls of bridge tools in the events | Summary line of the audit log |
+| :--- | :--- | :--- | :--- | :--- |
+| the name of the computer and the files of one directory | Windows 95 | by itself, 4 turns | 3 | 3 calls, `profile` 0 |
+| 16 bytes of the physical memory at 100000h | Windows 98 SE | by itself, 4 turns | 3 | 3 calls, `profile` 1 (`hw_physmem_read`); the log has the line of that call |
+| the clocks of the bridge host and of the machine | Windows 95 | by itself, 12 turns | 6, and 5 calls of `host_time` | 6 calls, `profile` 0 |
+| the same text, with a limit of 2 turns in place of 80 | Windows 95 | ended by the client with the result `error_max_turns`, 3 turns | 3, and 1 call of `host_time` | 3 calls, `profile` 0 |
+| every file below `C:\WINDOWS`, with a limit of 45 s in place of 30 minutes | Windows 98 SE | ended by the bench after 45 s | 13 | 13 calls, `profile` 0 |
+
+The sessions of one guest ran one after the other, and the sessions of
+the two guests ran at the same time. For both sessions that ended at a
+limit, the bench recorded that the session had reached a limit.
+After each of the five sessions all 17 readings of the state of the
+guest succeeded, and no process of the bridge was running. When the
+time limit ended the fifth session, none of its calls was still
+running. In the session with a limit of 2 turns the model had answered
+twice when the client ended the session.
+
+**The starting states.** The starting states of tasks 10, 29 and 30
+were then made on both guests, each from the saved state and without a
+session, and the state of the guest was read 20 s later:
+
+| Task | Both guests |
+| :--- | :--- |
+| 10 | `HANG32.EXE` runs; 17 of 17 readings succeeded |
+| 29 | `MODALCLI.EXE` and `MODALSRV.EXE` run, and the output file of the client ends with the line `ShowModal: calling`; 17 of 17 readings succeeded |
+| 30 | `HANG16.EXE` runs, and the daemon reports the state `ui_stalled`; 16 of 17 readings succeeded, and the reading of the window tree fails with `E_UI_STALLED` |
+
+**Key presses.** The guest with Windows 95 ran for 11 minutes without a
+session. The bench pressed the Shift key 4 and 8 minutes after the
+start of the wait. After the 11 minutes all 17 readings succeeded, and
+the daemon reported an uptime of 688 s.
+
+**A session that the service refuses.** A session with the name of a
+model that does not exist ended with an error result. The bench
+recorded it as a void session.
+
+**The isolation of a session.** Four sessions without a VM were asked
+which instruction files and memory files they had been given:
+
+| `--restricted` | The two variables | Tokens of the first request | Answer |
+| :--- | :--- | :--- | :--- |
+| yes | set | 35106 | none |
+| yes | not set | 35106 | none |
+| no | set | 36464 | none |
+| no | not set | 38702 | the instruction file of the user (`~/.claude/CLAUDE.md`) |
+
+The variables are `CLAUDE_CODE_DISABLE_CLAUDE_MDS` and
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY`. The sessions of the measurement have
+the flag and the variables (the first row).
+
+**The frozen copy.** The sessions of the measurement run from a copy of
+one commit (`docs/AUDIT.md`, "The measured code"). The script that
+makes the copy and the checks of the copy were tried on 2026-12-23,
+with copies made while the working tree had changes. The steps are in
+the order in which they were run, and the bench changed between them:
+
+| Step | Result |
+| :--- | :--- |
+| the script without its option for trials | refuses, and lists the changed files |
+| the script with that option | a copy of the tree of the commit, marked as made from a working tree with changes |
+| one byte appended to `bridge/src/mcp9x_bridge/server.py` of the copy, then a task | the check fails with another hash of the manifest, and the bench records a void session without starting the VM; with the byte removed the check passes |
+| two sessions from the copy at the same time, with the first and the fifth text of the table above (the fifth with its limit of 45 s) | the check of the run after the sessions fails with another hash of the manifest. A comparison of the two manifests, whose output was not saved, showed 36 bytecode files of Python in three directories of the copy. |
+| a new copy, and the two sessions again, with Python told to write no bytecode | the checks before and after each session pass. The first session ended by itself with 2 calls in the events and in the summary line. The second was ended by the bench after 46 s with 16 calls in the events, one of them without a result, and 15 in the summary line. After each session its working directory was empty. The check of the run as a whole passes when the run is treated as a trial. It fails when the run is treated as a record, because the copy was made from a working tree with changes, the sessions are not the tasks of the list, and the second session had a limit of 45 s. |
+| a Python module imported from a directory without write permission | outside the network namespace of the bench Python writes nothing; under `vmnet.sh exec` the process has the user id 0 and every capability, and Python writes the bytecode file |
+| with a record of a session that includes its two checks, the record of the first session of the fifth row was built again from its files, once with a failed check after the session and once without that check | the bench records a void session in both cases; with the files unchanged it records the session as before |
+| with a check that covers every file of a saved state, one empty file was added to the CMOS directory of the saved state of Windows 95 | the check fails with another hash of that saved state; with the file removed it passes |
+| a new copy was made from the commit that changed the texts for an agent ("The texts about the Full profile"). The empty file of the eighth row was added again, and the queue of Windows 95 was run with one task. | the check before the session fails, the queue tries the task once more, the check fails again, and the queue stops; no VM was started |
+| one session per guest was run through the queue, the two guests at the same time, with the first and the second text of the table above; each queue had its task twice | the checks before and after each session pass. The session on Windows 95 ended by itself with 2 calls in the events and in the summary line. The session on Windows 98 SE ended by itself with 6 calls in both, one of them with the status `profile` (`hw_physmem_read`). All 17 readings succeeded after each. At the second entry of the task, each queue kept the recorded session and did not run the task again. The check of the run as a whole passes when the run is treated as a trial, and fails when it is treated as a record. |
+
+The copy has no write permission. That does not stop a process that the
+bench starts in its network namespace (the bridge, and the two programs
+that make and read the state of the guest): the sixth row shows the
+user id and the capabilities of such a process. The bench therefore
+tells Python to write no bytecode, and the check after every session
+shows any change of the copy.
+
+The prompt of every task, as the bench builds it, was compared with the
+list of tasks in `docs/AUDIT.md` as a second program reads it: the 30
+prompts are the same, and the text around each task is the message that
+the document quotes.
+
+### The tool search of the client
+
+Claude Code can give the model the names of the MCP tools only and load
+the description and the arguments of a tool when the model asks for it
+with the built-in tool `ToolSearch`. The documentation of the client
+says that this is its default, that `ENABLE_TOOL_SEARCH=false` loads
+every tool at the start, and that the client also loads every tool at
+the start when `ToolSearch` is left out of `--tools`. The bench passes
+`--tools ""`.
+
+Three sessions of task 23 of `docs/AUDIT.md` (the partition table of
+the first hard disk) were run on 2026-12-23 (Claude Code 2.1.357, model
+`claude-sonnet-5-6`), each from the saved state, with the descriptions
+of the tools and the instructions of the server as the next section has
+them. The hint for a stalled desktop had an earlier wording then, and
+no session of the trial got that hint.
+
+| `ENABLE_TOOL_SEARCH` | `--tools` | Guest | Tokens of the first request | Calls of `ToolSearch` | Calls with the status `profile` | The partition table |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| not set | `""` | Windows 95 | 35197 | the session has no such tool | 1 (`hw_disk_info`) | read, with a script for `DEBUG.EXE` that calls Int 13h |
+| `false` | `""` | Windows 98 SE | 35197 | the session has no such tool | 2 (`hw_disk_info`, `hw_disk_read`) | not read: the answer gives the division of the disk from `FDISK /STATUS` and from the boot sector of `C:`, and says so |
+| not set | `ToolSearch` | Windows 98 SE | 5687 | 2 | 1 (`hw_disk_info`) | read, with such a script |
+
+* With `--tools ""` the variable changed nothing: the first request had
+  the same number of tokens with it and without it.
+* With `ToolSearch` the first request had about a sixth as many tokens.
+  The model loaded tools in two calls, each with a list of tool names.
+* In each of the three sessions the first call for the disk was
+  `hw_disk_info`, which got the status `profile`; in the second session
+  the model sent `hw_disk_read` together with it. The agent then went on
+  with tools of the Minimal profile.
+* The first two sessions got the same tools in the same way, and one
+  read the partition table and the other did not. They ran on different
+  guests. Each way was tried in only one session, so the trial does not
+  show the cause of the difference.
+
+The user had decided, together with the request for this trial, that
+the sessions of the measurement run with `ENABLE_TOOL_SEARCH=false`: the
+measurement therefore covers the tools as the bridge lists them, and
+not the search of one version of one client. The bench keeps
+`--tools ""` as before. The three sessions are not part of the record
+of the measurement.
+
+### The texts about the Full profile
+
+The user decided on 2026-12-23 that a text which an agent reads states
+the Full profile as a fact, in the way in which a tool states its write
+class: with no advice to find out the profile before a call, and with
+no tool of the Minimal profile offered in place of a tool of the Full
+profile. Three texts of the bridge were changed:
+
+| Text | Before | After |
+| :--- | :--- | :--- |
+| the description of `hw_disk_read` | "The sectors of one volume are read with hw_sector_read, which needs no driver." | "The sectors of one volume are read with hw_sector_read." |
+| the hint of `sys_health` for the state `ui_stalled` | "Recovery: with the Full profile, call sys_reset with the mode 'hard' (a driver reset after a volume flush); with the Minimal profile, ask the operator for a manual reset, because a soft reset needs USER." | "To recover, call sys_reset with the mode 'hard' (a driver reset after a volume flush), or ask the operator for a manual reset. A soft reset does not work in this state, because it needs USER. The mode 'hard' needs the Full profile (the driver MCP9X.VXD on the guest)." |
+| the instructions of the server | after the sentence that names what needs the Full profile: "Without the driver the bridge refuses a call that uses one of them and sends nothing." | that sentence was removed |
+
+After the change the texts for an agent say this about the profile:
+
+* the descriptions of the nine tools that need the driver end with
+  "Needs the Full profile: the driver MCP9X.VXD on the guest."; those of
+  the tools that also need a write class name the class after that
+  sentence;
+* the descriptions of `hw_port_read` and `hw_port_write` say that
+  `ring0` needs the Full profile, and the description of `sys_reset`
+  says the same of the mode `hard`;
+* the instructions of the server have one sentence that names what
+  needs the Full profile, and the hint for `ui_stalled` contains the
+  sentence about the Full profile that the table shows.
+
+Four descriptions of tools that need the driver name a tool of the
+Minimal profile. `hw_kernmem_read` names `proc_read_memory` for the
+memory of a process. `hw_disk_info` and `hw_disk_read` name `fs_drives`
+and `hw_sector_read` for the volumes of a disk. `hw_disk_write` names
+`hw_volume_lock` for the lock of a mounted volume, which its write also
+needs.
