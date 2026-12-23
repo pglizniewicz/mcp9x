@@ -1,6 +1,6 @@
 # PLAN.md — Native MCP Bridge Architecture for Windows 9x (Physical Hardware)
 
-*Revision 2.13. The revision history is in section 12.*
+*Revision 2.14. The revision history is in section 12.*
 
 ## 1. Project Goal
 Replace inefficient screen-scraping automation (screenshots + simulated keyboard/mouse input) with a native, low-level **Model Context Protocol (MCP)** interface for Windows 9x systems (95 / 98 / Me) running on **physical retro hardware**.
@@ -384,7 +384,7 @@ The order follows the layers: the Minimal profile is completed and released firs
 - **Exit:** with `MODALSRV` blocking an `Invoke`, the dialog is dismissed through `ui_*` tools and the call completes. **Met** on 2026-12-22 (`docs/TESTING.md`, "The full test set"; `tests/live/test_scenarios.py`, `test_a_com_call_that_waits_for_a_dialog_returns_after_a_click_on_its_button`): the scenario passed on the six systems of the full test set and on the Polish Windows 95 OSR2, in a run of all of `tests/live` with one build of the daemon.
 
 ### Milestone A: Minimal Profile (Network Only, Ring 3 Only)
-- [ ] Installation and removal as described in 3.2, with no driver present on the guest. On 2026-12-22 `tools/install_check.py` had no failed check on the seven systems of the bench, with one build of the daemon (`docs/TESTING.md`, "The record on the seven systems"). The first of two runs on the Polish Windows 98 SE stopped at a restart of Windows after which the machine did not start (section 10, item 24).
+- [x] Installation and removal as described in 3.2, with no driver present on the guest. On 2026-12-22 `tools/install_check.py` had no failed check on the seven systems of the bench, with one build of the daemon (`docs/TESTING.md`, "The record on the seven systems"). The first of two runs on the Polish Windows 98 SE stopped at a restart of Windows after which the machine did not start (section 10, item 24). The box was ticked on 2026-12-23: the user allowed the tick once three decisions of that day were carried out (a restart through `SYS_RESET` in the procedure for a real machine, no change to the texts of `/install` in Milestone A, corrections to the task list of `docs/AUDIT.md`); revision 2.13 and `docs/AUDIT.md`, "Changes", have them.
 - [x] The scenario suite of Phases 1 to 3 passes on the full test set. On 2026-12-22 `tests/live` had no failed test on the six systems and on the Polish Windows 95 OSR2, with one build of the daemon (`docs/TESTING.md`, "The runs on the seven systems"). Two scenarios are skipped on one system each: the local server ended with `proc_kill` on Windows 98 (section 10, item 22), and the folder made through the Explorer menu on Windows Me (item 14).
 - [ ] The bridge audit log shows which calls, if any, were refused for lack of a Full-profile feature; this is the measurement behind the 95% target. The bridge counts such refusals since 2026-12-22 (`docs/AUDIT.md`). No tool of the bridge needs a capability of the Full profile before Phase 4, so the count is 0 until then, and the box stays open.
 - [ ] One run on a real machine (section 8), by the procedure of `docs/TESTING.md`, "A real machine".
@@ -482,6 +482,9 @@ Not scheduled. Items are collected here so that nothing is forgotten; one is pro
 ---
 
 ## 12. Revision History
+
+### Revision 2.14
+* Milestone A: the installation box is ticked (2026-12-23). The audit box and the box for the run on a real machine stay open.
 
 ### Revision 2.13
 * 3.1 and 4.3: the bridge lists the same tools for every guest and refuses a call that the guest cannot serve; the two sections said that the tool list follows the capabilities of the guest. The two sections describe what the bridge does (`check_session()` in `bridge/src/mcp9x_bridge/runtime.py`), and the `profile` status of the audit log (4.3) needs it: an agent can call a tool of the Full profile on a guest without the driver only when the tool is listed. `docs/AUDIT.md` got the conditions of a measurement on the same day, and corrections to the texts of its tasks (its section "Changes").

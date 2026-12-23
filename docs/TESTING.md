@@ -6292,8 +6292,6 @@ box and `MCP9X.LOG` into the record of the run.
 
 * The run on a real machine (`PLAN.md`, section 8). "A real machine"
   has its procedure.
-* The installation box of Milestone A is not ticked, because the user
-  has not approved the result.
 * The cause of the hung restarts of Windows 98 SE on the bench ("A
   restart of Windows 98 SE after which the machine did not start"):
   no line of the emulator's source was found that explains the
