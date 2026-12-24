@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the measurements of Phase 4, step 1, on a guest (docs/TESTING.md, "The probe driver").
+"""Runs measurements with the probe driver on a guest (docs/TESTING.md, Phase 4, steps 1 and 3).
 
     uv run --project bridge python tools/vxdprobe_run.py \\
         --guest 10.0.9.98 --vm win98se-p55t2p4-mcp9x --label win98se setup load stall kill none end
@@ -15,9 +15,11 @@ written down before the run; the last line counts both kinds.
 
 Steps, run in the order given:
 
-    setup     end a NETPROBE that runs on the guest, copy the fixtures
-              there and start NETPROBE
-    load      Windows loads and unloads the driver, --rounds times
+    setup     end a NETPROBE that runs on the guest, make the directory
+              --dir if it is missing, copy the fixtures there and start
+              NETPROBE
+    load      Windows loads and unloads the driver, --rounds times; with
+              --short NETPROBE opens it by its short path
     stall     device control calls, the unload and the load while HANG16
               holds Win16Mutex, --rounds times
     kill      the process that holds the driver is ended with
@@ -56,7 +58,7 @@ from pathlib import Path
 
 import vmctl
 from deploy import write_file
-from mcp9x_bridge import procmsg, proto
+from mcp9x_bridge import fsmsg, procmsg, proto
 from mcp9x_bridge.client import GuestClient
 from mcp9x_bridge.errors import BridgeError, GuestError
 
@@ -66,7 +68,7 @@ FIXTURES = ("NETPROBE.EXE", "MCPPROBE.VXD", "HANG16.EXE")
 PROBES = {
     "V": "vxdload", "I": "vxdget", "C": "vxdclose", "N": "vxdname", "J": "vxdget2",
     "n": "vxdclose2", "H": "vxdchild", "h": "vxdkill", "Y": "vxdnone", "Z": "vxdreset",
-    "u": "user",
+    "l": "vxdshort", "u": "user",
 }  # fmt: skip
 MSG_LOAD = 0x1B  # the message of a dynamic load
 MSG_UNLOAD = 0x1C  # the message of a dynamic unload
@@ -407,6 +409,11 @@ class Run:
 async def step_setup(run: Run) -> None:
     await run.kill("NETPROBE.EXE")
     await run.wait_gone("NETPROBE.EXE", 10)
+    try:
+        await run.client.request(proto.FS_MKDIR, fsmsg.pack_path(run.dir, CODEC))
+        say(f"  made the directory {run.dir}")
+    except GuestError as exc:
+        say(f"  {run.dir}: {exc}")  # the default directory normally exists already
     for name in FIXTURES:
         source = ROOT / "build" / "fixtures" / name
         if name == "MCPPROBE.VXD" and run.args.vxd:
@@ -414,7 +421,7 @@ async def step_setup(run: Run) -> None:
         data = source.read_bytes()
         await write_file(run.client, run.path(name), data)
         say(f"  copied {name} ({len(data)} bytes)")
-    await run.exec(f"{run.path('NETPROBE.EXE')} {run.args.probe_port}")
+    await run.exec(f'"{run.path("NETPROBE.EXE")}" {run.args.probe_port}')
     limit = time.monotonic() + 30
     version = None
     while version is None and time.monotonic() < limit:
@@ -430,7 +437,8 @@ async def step_load(run: Run) -> None:
     await run.not_loaded("before the first load")
     for number in range(1, run.rounds + 1):
         say(f"=== load, round {number}")
-        run.expect("V opens the driver by its path", (await run.probe("V", 30)).ok)
+        key = "l" if run.args.short else "V"
+        run.expect(f"{key} opens the driver by its path", (await run.probe(key, 30)).ok)
         first = await run.get("I")
         run.expect(
             "the first reading has 1 load message, 1 open, no close and no unload message",
@@ -784,6 +792,7 @@ def main() -> int:
     parser.add_argument("--probe-port", type=int, default=9801, help="port of NETPROBE")
     parser.add_argument("--secret", default="test-secret", help="shared secret of the daemon")
     parser.add_argument("--dir", default="C:\\MCP9X", help="directory of the fixtures on the guest")
+    parser.add_argument("--short", action="store_true", help="the step load opens the driver by its short path (l), not by V")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument(
         "--vxd", metavar="FILE", help="driver file that setup copies as MCPPROBE.VXD (default: build/fixtures)"

@@ -7804,7 +7804,7 @@ are written:
 
 (This chapter describes version 1 of the probe driver and the design at
 the time of its runs. Version 3 calls services of Windows; see "Phase 4,
-step 3". In the later design a thread of its own, not the `net` thread,
+step 3: the flush before a hard reset". In the later design a thread of its own, not the `net` thread,
 calls the driver for the reset: `PLAN.md` 4.2.3.)
 
 1. Windows loads a VxD when a Win32 program opens it with
@@ -8016,8 +8016,9 @@ The following was not measured:
 * the unload of a driver with a name of fewer than eight characters.
   `MCPPROBE` fills the field of the descriptor block. `MCP9X` is padded
   with spaces there, but not in the module name that wlink writes;
-* an open by a file name without a directory, or with a path that has a
-  space or a long name. The path was `C:\MCP9X\MCPPROBE.VXD`;
+* an open by a file name without a directory. The path was
+  `C:\MCP9X\MCPPROBE.VXD`; paths with a long name were tried later
+  ("Phase 4, step 3: the path of the driver");
 * an unload when the last handle is one that was opened by the name
   `\\.\MCPPROBE`;
 * the static load, and a load that the driver refuses;
@@ -8461,3 +8462,30 @@ A first run of `install_check.py` failed in step 11 on both systems.
 With the quotation marks around its semicolon the box about the Bind
 address has 402 characters, and the tool read 400. The box on the screen
 was complete. The tool reads up to 640 characters since then.
+
+## Phase 4, step 3: the path of the driver (2026-12-24)
+
+`/install` can set up the daemon in `C:\Program Files\MCP9X`, and
+`MCP9X.VXD` is to be in the directory of the daemon. Step 1 had loaded the
+probe driver only from `C:\MCP9X`. In this measurement `NETPROBE.EXE` and
+`MCPPROBE.VXD` were copied to three directories one after the other, and
+`NETPROBE` opened the driver by its path
+(`CreateFileA` of `\\.\` and the path, with `FILE_FLAG_DELETE_ON_CLOSE`):
+
+| Path of the driver file | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| `C:\Program Files\MCP9X\MCPPROBE.VXD` | error 2, 2 of 2 opens | error 2, 2 of 2 opens |
+| the same file, by the path that `GetShortPathNameA` returns | loads, 2 of 2 | loads, 2 of 2 |
+| `C:\MCP9XLONGNAME\MCPPROBE.VXD` | error 2 | error 2 |
+| `C:\MCP9X\MCPPROBE.VXD` (control) | loads | loads |
+
+The opens by `C:\Program Files\MCP9X\MCPPROBE.VXD` were made in one start
+of Windows, the other opens of the table in a later one. The file was in
+the directory in each case, so error 2 (`ERROR_FILE_NOT_FOUND`) does not
+mean that it was missing. A directory name that does not fit the 8.3 form
+was enough for the error, with a space (`Program Files`) and without one
+(`MCP9XLONGNAME`). The daemon therefore opens the driver by its short path
+(`PLAN.md` 4.2.1). The other five systems were not tried.
+
+The runs used `tools/vxdprobe_run.py` with the steps `setup load` and
+`--dir`; the runs of the second line also had `--short`.

@@ -78,12 +78,14 @@
  *   4   GetTempPathA              5   GetModuleFileNameA
  *   6   GetVersionExA and GetLocalTime
  *
- * and the probes of Phase 4, steps 1 and 2, for MCPPROBE.VXD (mcpprobe.h),
+ * and the probes of Phase 4, steps 1 to 3, for MCPPROBE.VXD (mcpprobe.h),
  * which is in the same directory as NETPROBE.EXE:
  *
  *   V   CreateFileA of "\\.\<directory>\MCPPROBE.VXD" with
  *       FILE_FLAG_DELETE_ON_CLOSE: Windows loads the driver. The handle,
  *       called A below, stays open.
+ *   l   as V, with the path that GetShortPathNameA returns for the file;
+ *       DETAIL is the length of that path
  *   I   DeviceIoControl MCPPROBE_GET through A      C   CloseHandle of A
  *   N   CreateFileA of "\\.\MCPPROBE", without the flag: the name of a
  *       driver that is loaded. The handle, B, stays open.
@@ -954,12 +956,17 @@ static void vxd_path(char *path)
     lstrcpyA(name, s_vxd_file);
 }
 
+static HANDLE vxd_open_file(const char *path)
+{
+    return CreateFileA(path, 0, 0, NULL, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+}
+
 static HANDLE vxd_open_by_path(void)
 {
     char path[MAX_PATH + 8];
 
     vxd_path(path);
-    return CreateFileA(path, 0, 0, NULL, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    return vxd_open_file(path);
 }
 
 /* The last error of an open that failed, or 1 when that error is 0. */
@@ -982,6 +989,24 @@ static DWORD probe_vxd_load(DWORD *detail)
     }
     *detail = 1;
     return 0;
+}
+
+static DWORD probe_vxd_load_short(DWORD *detail)
+{
+    char path[MAX_PATH + 8];
+    DWORD n;
+
+    if (s_vxd != INVALID_HANDLE_VALUE) {
+        return ERROR_ALREADY_EXISTS;
+    }
+    vxd_path(path);
+    n = GetShortPathNameA(path + 4, path + 4, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) {
+        return vxd_open_error();
+    }
+    *detail = n;
+    s_vxd = vxd_open_file(path);
+    return s_vxd == INVALID_HANDLE_VALUE ? vxd_open_error() : 0;
 }
 
 static DWORD probe_vxd_name(DWORD *detail)
@@ -1569,6 +1594,7 @@ static Probe s_probes[] = {
     { '5', "modname", probe_module_name,   NULL, 0, 0, 0, 0, 0 },
     { '6', "vertime", probe_version_time,  NULL, 0, 0, 0, 0, 0 },
     { 'V', "vxdload", probe_vxd_load,      NULL, 0, 0, 0, 0, 0 },
+    { 'l', "vxdshort", probe_vxd_load_short, NULL, 0, 0, 0, 0, 0 },
     { 'I', "vxdget",  probe_vxd_get,       NULL, 0, 0, 0, 0, 0 },
     { 'C', "vxdclose", probe_vxd_close,    NULL, 0, 0, 0, 0, 0 },
     { 'N', "vxdname", probe_vxd_name,      NULL, 0, 0, 0, 0, 0 },
