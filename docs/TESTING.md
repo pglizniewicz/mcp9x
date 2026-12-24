@@ -284,6 +284,18 @@ Notes:
   Windows 95 (4.00.950) is then suspended and answers nothing until the
   key press
   ("Windows 95 after a suspend" below).
+* A Windows 98 SE guest whose daemon does not answer after a start or a
+  reset is not restarted before the state of its network is saved
+  (`PLAN.md` section 10, item 26). While the guest still runs:
+
+  ```sh
+  tools/noanswer.sh win98se-p55t2p4-mcp9x 10.0.9.98 win98.img DIRECTORY
+  ```
+
+  The script types `ipconfig`, `arp` and `ping` commands at Start > Run
+  and copies their output, `MCP9X.LOG`, the log and the leases of the DHCP
+  server, and a capture of the frames of the segment into the directory. It
+  shuts the guest down and takes about 3 minutes.
 
 ## Phase 0 exit checks (2026-12-11)
 
@@ -8433,7 +8445,7 @@ starts were in runs for the record: `none5000-2`, which was repeated as
 such start.
 
 In these two runs the desktop was on the screen, and an image of the
-disk was kept. In `none5000-2` the guest did not answer ARP requests.
+disk was kept. The guest did not answer ARP requests in either of them.
 The daemon ran in both: the cluster of `MCP9X.LOG` behind the size in
 the directory entry has the lines of the start.
 
@@ -8448,7 +8460,7 @@ The worker started about 22 to 30 s later than in comparable starts, so
 something had made these two starts slow before the daemon ran. The
 listen call of the daemon is most likely not the cause. The cause is
 probably in the network of the guest or in the emulator. It was not
-investigated.
+investigated in this step (`PLAN.md` section 10, item 26).
 
 ### The daemon of this step
 
