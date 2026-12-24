@@ -292,10 +292,11 @@ $(FIX)/PORTHOLD.EXE: obj/fix/porthold.obj | $(FIX)
 
 # The probe driver of Phase 4, step 1. The descriptor block is the export
 # with ordinal 1, as in the VxDs of Windows. wlink takes the module name
-# from the name of the output file; it must be the name in the descriptor
-# block, or Windows does not unload the driver (docs/TESTING.md, "The
-# probe driver"). tools/vxdfix.py then sets the page count and the entry
-# flags in which the output of wlink differs from the VxDs of Windows.
+# from the name of the output file, so the file is linked under its final
+# name: a probe driver with the module name OTHER stayed loaded after the
+# close of its last handle (docs/TESTING.md, "The probe driver").
+# tools/vxdfix.py then sets the page count and the entry flags in which
+# the output of wlink differs from the VxDs of Windows.
 $(FIX)/MCPPROBE.VXD: src/fixtures/mcpprobe.c src/fixtures/mcpprobe.asm src/fixtures/mcpprobe.h \
                      tools/vxdfix.py | obj/fix $(FIX)
 	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }

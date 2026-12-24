@@ -278,8 +278,9 @@ Notes:
   `command` shortcut on the desktop.
 * A guest that is left alone for some minutes blanks its display, and
   `vmctl.py VM screen` then says `black`. A Shift key press
-  (`vmctl.py VM keys shift`) brings the picture back. The Windows 95
-  guest is then suspended and answers nothing until the key press
+  (`vmctl.py VM keys shift`) brings the picture back. The guest with
+  Windows 95 (4.00.950) is then suspended and answers nothing until the
+  key press
   ("Windows 95 after a suspend" below).
 
 ## Phase 0 exit checks (2026-12-11)
@@ -1236,10 +1237,11 @@ mkdir -p records/comprobe
 ```
 
 For a Windows 95 guest add `--keys VM` (a Shift key press every 150 s;
-without it the guest suspends during the run), and after a start of the
-guest `--wait SECONDS` (the tool then keeps trying until the daemon
-answers). `m6long` takes 8 minutes; `m2` restarts Windows and then waits
-for the daemon. No bridge and no test run may use the guest meanwhile.
+without it the guest with 4.00.950 suspends during the run), and after a
+start of the guest `--wait SECONDS` (the tool then keeps trying until the
+daemon answers). `m6long` takes 8 minutes; `m2` restarts Windows and then
+waits for the daemon. No bridge and no test run may use the guest
+meanwhile.
 
 The step `m6watch` is not in that command. It does what `m6long` does
 for up to 30 minutes and gives the time by the tick count of the guest
@@ -7839,13 +7841,16 @@ the file:
 | `unfixed` | page count 0 and entry flags 01h | unloaded |
 | `nopages` | page count 0 | unloaded |
 | `noflags` | entry flags 01h | unloaded |
-| `misnamed` | module name `OTHER` in the LE file; the name in the descriptor block stays `MCPPROBE` | still loaded: `\\.\MCPPROBE` opens, and the counters go on |
+| `misnamed` | module name `OTHER`, padded with spaces to 8 characters, in the LE file; the name in the descriptor block stays `MCPPROBE` | still loaded: `\\.\MCPPROBE` opens, and the counters go on |
 
 Each variant was loaded and did respond. The module name that wlink
-writes is the name of its output file. For Windows to unload a driver
-with its last handle, that name must be the name in the descriptor
-block; the two values that `tools/vxdfix.py` sets are not needed for a
-dynamic load and unload on these two systems.
+writes is the name of its output file. In `misnamed` that name differs
+both from the name in the descriptor block and from the name of the file
+on the guest, `MCPPROBE.VXD`. The trial did not separate the two
+differences, so it does not show which of them keeps the driver loaded.
+The build links the driver under its final name, and then all three
+names of the probe driver are the same. The two values that
+`tools/vxdfix.py` sets made no difference on these two systems.
 
 ### The rules for the readings
 
@@ -7901,3 +7906,111 @@ Each of the seven systems gets two pulses without a stall and two while
 28 pulses the step finds out whether the pulse works on each system. The
 number is too small to show how often a restart hangs: on Windows 98 SE,
 6 of 110 restarts hung.
+
+### The results (2026-12-24)
+
+The runs for the record used the files of the commit `6b4cabc`. They
+consisted of 52 units on the seven systems. Each unit started from a
+state of the guest that was saved before the first load of a driver. Up
+to four guests ran at the same time. `records/vxdprobe/` (not in the
+repository) has the output of each unit.
+
+| Statement | Measured on | Result |
+| :--- | :--- | :--- |
+| 1. load with the open, unload with the close | seven systems, in the unit `basic` 16 loads and 13 unloads with a close on each | holds |
+| 2. open, call and close return during a stall | seven systems, 3 stalls on each | holds |
+| 3. FEh from Ring 0 resets the processor | seven systems, 2 pulses without and 2 with a stall on each | holds; 28 of 28 restarts completed |
+| 4a. unload after the forced end of the process | seven systems, on each 3 forced ends of the only process with a handle, and 3 of one of two such processes, after which the driver stayed loaded | holds |
+| 4b. the handle works after a suspend | Windows 95 (4.00.950), 1 suspend | holds there; not measured on the two guests with Windows 95 OSR2, which did not suspend within 900 s |
+
+**Load and unload.** Outside a stall, an open of the driver file by its
+path returned within 1 ms. In 13 of the 16 loads of `basic` the counters
+of the driver were read, and the readings agree with a start at 0. The
+other three loads were made by the child process that NETPROBE starts,
+as the only process with a handle; there the open succeeded, and after
+the forced end of the child the name `MCPPROBE` opened nothing. In the
+three forced ends in which NETPROBE had a handle too, the driver counted
+one close, stayed loaded and responded to NETPROBE.
+
+**During a stall.** In each stall, four operations returned after 5 ms
+to 28 ms while the USER call of NETPROBE still waited: two device control
+calls, a close that unloaded the driver and an open that loaded it. They
+were made in the first 3 s of the USER call. The USER call returned
+24.6 s to 24.9 s after its start, when `HANG16.EXE` ended its loop.
+
+**The pulse.** Each of the 28 control pulses of FFh returned with error
+31 and left the reset counters as they were. After each of the 28 pulses
+of FEh the emulator had counted one more soft reset and one more hard
+reset, at the latest 1.4 s after the command. The guests run on four
+different emulated boards (`thor`, `p54tp4xe`, `p55t2p4`, `cubx`), and
+the counters changed in the same way on all of them. The step did not
+determine which code requested the hard reset. The daemon responded 37 s
+to 39 s after the command on Windows 95 (4.00.950) and 21 s to 29 s after
+it on the other systems.
+
+No restart hung. Eight of the pulses were on the two guests with Windows
+98 SE. The rate of hung restarts that was measured there, for restarts
+that Windows itself made, is 6 of 110; at that rate, eight restarts
+without a hung one have a probability of about 64 %. This result
+therefore does not show that the pulse of the driver avoids the hung
+restart.
+
+**The variants of the file.** `unfixed` gave the readings of the file of
+`make fixtures` on all seven systems. Both files have the same size, and
+the output of the tool does not name the file that was copied; that is
+only in the script of the unit. `misnamed` was still loaded after the
+close of the last handle on all seven systems. The reading through the
+next handle showed the two opens and two closes made before it, and no
+message 1Ch (`SYS_DYNAMIC_DEVICE_EXIT`).
+
+**The suspend.** Windows 95 (4.00.950) was found suspended 574 s after
+the wait began; NETPROBE was asked every 10 s. NETPROBE responded again
+about 4 s after the key press. The driver had the same address as before
+the suspend, one load message, one open and no close, and it had counted
+two messages 1Ah (`POWER_EVENT`) since the reading before the suspend.
+The driver does not store which power event a message 1Ah reports.
+NETPROBE then closed the handle, and the driver was unloaded.
+
+The English and the Polish Windows 95 OSR2 (4.00.1111) did not suspend
+within 900 s without input. The tool expected a suspend on them because
+the records of earlier steps have one on "Windows 95"; all of those are
+from the guest with 4.00.950. A read of the registry showed that the APM
+device (`*PNP0C05`) was present on all three guests, had no problem code
+and reported version 1.2 of the APM BIOS. Known differences between the
+two guests that did not suspend and the third are the build of Windows,
+the board (`p54tp4xe` instead of `thor`), the sound card, the interrupt
+of the network card, and the value `APMMenuSuspend` of the APM device (1
+instead of 0). Which of them matters was not examined.
+
+**Messages.** All seven systems sent 1Bh, 23h and the thread messages
+1Dh to 21h. Windows 98, 98 SE and Me also sent 33h, 34h and 35h, which
+the header of the Windows 95 DDK does not define.
+
+**The shutdowns.** The units `basic`, `unfixed`, `misnamed` and `suspend`
+ended with a shutdown of Windows. Six systems then showed the text that
+the computer can be switched off. On Windows Me the emulator ended during
+the shutdown, as it does when Windows Me powers the VM off. The records
+do not contain the reason of that end.
+
+### What the step does not show
+
+The following was not measured:
+
+* a call of a Windows service by the driver, for example the flush of the
+  volumes of `PLAN.md` 4.2.3, during a stall or outside one;
+* whether Windows sends 1Ch before it unloads a driver: the counters are
+  lost when the driver is unloaded;
+* the unload of a driver that has installed something (a hook, a
+  time-out, reserved pages), and of a driver with more than one object;
+* the unload of a driver with a name of fewer than eight characters.
+  `MCPPROBE` fills the field of the descriptor block. `MCP9X` is padded
+  with spaces there, but not in the module name that wlink writes;
+* an open by a file name without a directory, or with a path that has a
+  space or a long name. The path was `C:\MCP9X\MCPPROBE.VXD`;
+* an unload when the last handle is one that was opened by the name
+  `\\.\MCPPROBE`;
+* the static load, and a load that the driver refuses;
+* the forced end of a process during a device control call;
+* the state of the file systems after a reset. Nothing flushed them
+  before it;
+* a physical machine.
