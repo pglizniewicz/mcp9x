@@ -1,6 +1,6 @@
 # PLAN.md — Native MCP Bridge Architecture for Windows 9x (Physical Hardware)
 
-*Revision 2.21. The revision history is in section 12.*
+*Revision 2.22. The revision history is in section 12.*
 
 ## 1. Project Goal
 Replace inefficient screen-scraping automation (screenshots + simulated keyboard/mouse input) with a native, low-level **Model Context Protocol (MCP)** interface for Windows 9x systems (95 / 98 / Me) running on **physical retro hardware**.
@@ -393,7 +393,7 @@ The order follows the layers: the Minimal profile is completed and released firs
 
 ### Phase 4: `MCP9X.VXD` Core (Full Profile)
 - [x] The tools of the Full profile in the bridge, before the driver: names, arguments, capabilities and write classes (`docs/AUDIT.md`, "The tools of the Full profile"; `docs/TESTING.md`, "The tools of the Full profile in the bridge"). A call on a guest without the driver gets the status `profile`; a call on a guest that reports the capability fails with a text that says that the bridge has no command for the call. The audit measurement of Milestone A is made with these tools.
-- [x] The premises of the driver, measured with a probe driver on the seven systems before the driver is written (2026-12-24, `docs/TESTING.md`, "Phase 4, step 1"): dynamic load and unload, device control calls during a `Win16Mutex` stall, the reset pulse from Ring 0. Whether the handle of a driver works after a suspend was measured only on retail Windows 95.
+- [ ] The premises of the driver, measured with a probe driver before the driver is written. Measured on the seven systems (2026-12-24, `docs/TESTING.md`, "Phase 4, step 1"): dynamic load and unload, device control calls during a `Win16Mutex` stall, the reset pulse from Ring 0. Whether the handle of a driver works after a suspend was measured only on retail Windows 95. Open: the flush of the volumes before the reset (`IFSMgr_VolFlush`) while `HANG16.EXE` holds `Win16Mutex`, and the state of the file systems after flush and reset, on retail Windows 95 (FAT16) and Windows 98 SE (FAT32 on `C:`, FAT16 on `D:`).
 - [ ] Kernel debugger rig for the emulator images.
 - [ ] With the first build of `MCP9X.EXE` of this phase, four texts of `/install` (`src/daemon/super.c`) are reworded. A prose review of the Milestone A change proposed the rewordings; they were left out of Milestone A, because changing a text changes the program file, and the record on the seven systems would have to be repeated. "Remove the cause and run /install again." names a cause that the box has not given; the proposal is "Correct what the Winsock error reports, then run /install again." In place of "the MCP9X that you just installed" the box should say "the MCP9X that /install has set up". In the status window, "MCP9X keeps trying it." (about the port) should read "MCP9X keeps trying to open it." In "put a ; in front of the Bind line" the semicolon should be in quotation marks, as in `README.TXT`; this text has a copy in `tools/install_check.py`. `docs/TESTING.md` quotes all four texts.
 - [ ] VxD skeleton in OpenWatcom with dynamic loading, version handshake, IOCTL validation, and the downgrade to Minimal when loading fails.
@@ -486,6 +486,9 @@ Not scheduled. Items are collected here so that nothing is forgotten; one is pro
 ---
 
 ## 12. Revision History
+
+### Revision 2.22
+* Phase 4: the box for the premises of the driver is open again (2026-12-24). The driver reset of 4.2.3 flushes the volumes before the pulse, and the runs of step 1 had no flush and no check of the file systems. The box is ticked when that is measured.
 
 ### Revision 2.21
 * Phase 4: a box for the premises of the driver, measured with a probe driver on seven systems (2026-12-24). 4.2.1 and 4.2.3 name the results. Section 7 has a rule for the module name of the LE file. Section 10, item 12 names the pulse from Ring 0, and item 15 the two Windows 95 OSR2 guests that did not suspend.
