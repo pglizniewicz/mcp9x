@@ -371,8 +371,8 @@ static int wait_result(HANDLE super, HWND status, DWORD *error)
                     char *p = str_put(text, "Port ");
 
                     p = str_put_u(p, g_cfg.port);
-                    p = str_put(p, " is in use by another program. MCP9X keeps trying it. "
-                                   "Seconds left: ");
+                    p = str_put(p, " is in use by another program. MCP9X keeps trying to "
+                                   "open it. Seconds left: ");
                     p = str_put_u(p, left);
                     *p = '\0';
                     shown = left;
@@ -430,7 +430,7 @@ static void failure_text(int verdict, DWORD error, int stopped, char *out)
                        "(Winsock error ");
         p = str_put_u(p, INST_WSAEADDRNOTAVAIL);
         p = str_put(p, ").");
-        step = "In MCP9X.INI, set Bind to an address of this machine, or put a ; in front "
+        step = "In MCP9X.INI, set Bind to an address of this machine, or put a \";\" in front "
                "of the Bind line. Then run /install again.";
     } else if (verdict == INST_PORT_IN_USE) {
         p = str_put(p, "another program uses port ");
@@ -446,7 +446,7 @@ static void failure_text(int verdict, DWORD error, int stopped, char *out)
         p = str_put(p, " (Winsock error ");
         p = str_put_u(p, error);
         p = str_put(p, ").");
-        step = "Remove the cause and run /install again.";
+        step = "Correct what the Winsock error reports, then run /install again.";
     } else {
         p = str_put(p, "it did not report that it was ready.");
         step = "Set Log=1 in MCP9X.INI, run /install again and read MCP9X.LOG in the "
@@ -505,7 +505,7 @@ int cmd_install(int quiet)
         status_close(status);
         p = str_put(text, "MCP9X is installed, but it was not started: an MCP9X that was "
                           "already running did not stop.\n\nRestart Windows to start the "
-                          "MCP9X that you just installed.");
+                          "MCP9X that /install has set up.");
         p = str_put(p, s_value_stays);
         *p = '\0';
         tell(quiet, text, MB_ICONEXCLAMATION);

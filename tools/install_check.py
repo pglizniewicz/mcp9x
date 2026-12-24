@@ -213,7 +213,7 @@ BOX_PORT_IN_USE = (
 BOX_BAD_BIND = (
     f"MCP9X is installed, but it is not running: {FOREIGN_BIND}, the Bind address of "
     "MCP9X.INI, is not an address of this machine (Winsock error 10049).\n\nIn MCP9X.INI, "
-    "set Bind to an address of this machine, or put a ; in front of the Bind line. Then run "
+    'set Bind to an address of this machine, or put a ";" in front of the Bind line. Then run '
     "/install again." + BOX_VALUE_STAYS
 )
 
