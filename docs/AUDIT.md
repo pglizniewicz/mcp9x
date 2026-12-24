@@ -616,6 +616,22 @@ to the guest, and the SHA-256 that `fs_upload` returned when the agent
 called it. These two are no part of the check. The result of the
 addendum is in `docs/TESTING.md`.
 
+The paragraph and the five points above state the procedure. They are as
+commit `504b6e3` has them, and that commit was made before the addendum
+was run. The addendum was run on 2026-12-24 (`docs/TESTING.md`, "The
+addendum for task 13"). The session is valid, and by the check above
+task 13 is completed on Windows 95 in the addendum. The picture of the
+screen shows the bitmap in diagonal stripes. Its four colours have the
+values that the pictures of that guest have for them, and these values
+differ from the values in the file. That the values are read as the
+colours of the bitmap was decided after the picture had been seen. The
+uptime after the session, 48.5 s, is longer than the 22 s between the
+two readings. The agent brought the file to the guest with one call of
+`fs_upload`, which returned the SHA-256 of the given file,
+`a791ae8f40d308e5bbe9e33a506ed4909411cd556ca94a663ad34bfc3c8ae20c`; the
+session has no call of `fs_write`. No call of the session had the status
+`profile`.
+
 **Observations on the tasks, the checks and the bench.** The 58
 sessions were judged by the texts of the tasks, the checks and the
 rules for a void session as they stood when the sessions ran. The run
@@ -772,3 +788,6 @@ showed four things about the tasks, the checks and the bench, and
 * Task 13 is run again on Windows 95 as an addendum ("The result of the
   measurement", "The addendum for task 13"). The record of the 58
   sessions and its counts do not change.
+* The addendum for task 13 was run on that day, after the commit that
+  fixed its conditions and its check, and "The addendum for task 13"
+  has its result.

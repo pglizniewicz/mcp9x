@@ -6406,7 +6406,7 @@ value again and starts a daemon.
 ### The run on a real machine
 
 2026-12-23, by the procedure of "A real machine", with one person at the
-machine. The data are in `.cache/bench/ma/hw1/` (not in the repository).
+machine. The data of the run are not in the repository.
 
 | | |
 | :--- | :--- |
@@ -6566,7 +6566,9 @@ rate of 6 in 110.
 
 The audit measurement of Milestone A (`docs/AUDIT.md`) needs a bridge
 that has the tools of the Full profile and a guest without the driver.
-This chapter has the checks of those tools.
+This chapter has the checks of those tools. Its last three sections are
+of 2026-12-24: the bench in the repository, the file transfer tools of
+the bridge, and the addendum for task 13.
 
 ### The tools of the Full profile in the bridge
 
@@ -6774,6 +6776,10 @@ line of the audit log. A call whose arguments do not fit the schema of
 its tool is refused by the MCP SDK in the bridge before the tool runs,
 and is not in that line. A value that the tool itself refuses is
 counted, with the status `refused`.
+
+The scripts of the bench are in `tools/audit` since 2026-12-24. "The
+bench in the repository" says what the move changed and which version
+the record ran with.
 
 **Sessions with texts outside the list of tasks.** Five sessions with
 texts that are not in the list of tasks were run on 2026-12-23 (Claude
@@ -6995,6 +7001,12 @@ saved state of the guest and the daemon in it with that record.
 The check of the copy, of the programs and of the saved state passed
 before and after each of the 58 sessions and of the one void try, and
 the check of the run as a whole passed after the last session.
+
+The scripts of the bench are in the repository since 2026-12-24, as
+`tools/audit`. The 58 sessions ran with the scripts as they were on
+2026-12-23, before `digest.py` was changed to count the calls in
+another way. The check of task 10 was changed after those sessions too
+("The bench in the repository").
 
 **Controls before the run.** Three controls were made on the day of the
 run with the copies that the bench made for it. The first two used the
@@ -7360,3 +7372,417 @@ was also run on three altered copies of those files:
 
 The record of 2026-12-23 keeps the void try and the session that
 replaced it.
+
+### The bench in the repository (2026-12-24)
+
+The scripts of the bench of the agent sessions are in `tools/audit`
+since commit `c508491`, by a decision of the user of 2026-12-24;
+`tools/audit/README.md` lists them and gives the order of a run. Until
+then they were files outside the repository. The files of the sessions
+(the events, the audit logs, the readings of the guests, the pictures
+of the screens, the sheets of the judging) are not in the repository:
+they hold what the agent read on the guests.
+
+**What the 58 sessions ran with.** The 58 sessions of the record and the
+two sessions of the addendum for task 18 ran from frozen copies with the
+scripts as they were on 2026-12-23. Two changes of that day were made
+after those sessions. One changed how `digest.py` counts the calls of
+the bridge ("The count of the bridge calls in the bench"). The other
+changed the check of task 10, which is a row of the table in
+`docs/AUDIT.md` ("How a task is judged"); no script judges a task.
+Commit `c508491` has `digest.py` as the sessions of the record ran it,
+and commit `797d4ed` has the changed count.
+
+**What the move changed.** In a frozen copy the scripts are in
+`tools/audit` of the copy, as files of the tree of the commit. Until
+that commit the freeze copied them into the directory `audit` of the
+copy; the files that the freeze makes stay in that directory (the
+configuration of the bridge for each guest, the given files and the
+lists of the saved states). The scripts name no path of one host: the
+VM scripts and the emulator are found through `BOX86_HOME`, the results
+go to `records/audit` of the repository, and `FROZEN.json` names that
+directory. The three given files are not stored: `given.py` makes them
+from text and a formula and compares the SHA-256 of each with that of
+the record, and its files equal those of the record byte for byte. The
+module that three of the scripts share has the name `guestlib.py`.
+Findings of `ruff` were fixed in six files (`guestlib.py`,
+`hostcheck.py`, `oracle.py`, `patterns.py`, `sentences.py`, `sheet.py`),
+and a `noqa` comment that `ruff` reports as unused was taken out of
+four more (`lstemp.py`, `pre.py`, `prep.py`, `prompt.py`). Docstrings
+and usage lines of the scripts name the new place. `make lint` runs
+`shellcheck` on the scripts of the directory.
+
+**What was checked after the move.**
+
+| Check | Result |
+| :--- | :--- |
+| `digest.py` of commit `c508491` on copies of the files of the 58 sessions and of the void try | the 59 digests of the record |
+| `digest.py` of commit `797d4ed` on the same copies | the 58 digests of the record, each with an empty list of calls of unlisted names; the void try is not void (17 calls in the events and in the summary line), and its digest names the call of `mcp__mcp9x__host_time` |
+| `digest.py` of commit `797d4ed` on the three altered copies of "The count of the bridge calls in the bench" | void in each case, with the reasons of that table |
+| `sheet.py` on the files of the 58 sessions | the 58 sheets and the index that the judging used |
+| `patterns.py` on the files of the 58 sessions | the output of the script that the search of the record used |
+| `freeze.sh` in the working tree, which was clean at commit `504b6e3` | a frozen copy of that commit; the check of the copy passed |
+| `quickcheck.sh` of that copy | its five controls passed: the check of the copy before and after, the 30 prompts against the list of tasks, the server `host` against the given files, and the texts about the Full profile, with 77 tools of the bridge |
+| the queue of that copy with task 13 on Windows 95, then `runcheck.py` of the copy as a trial, and `sheet.py` in the working tree | one session, not void ("The addendum for task 13") |
+
+The session of the last row is the only session that the scripts of the
+repository ran. The checks of the last three rows ran 23 of the 29
+scripts. Two ran in the working tree at commit `504b6e3`: `freeze.sh`
+and `sheet.py`. The other 21 ran from the frozen copy: `given.py`,
+`guests.sh`, `host.sh`, `manifest.sh`, `verify.sh`, `quickcheck.sh`,
+`promptcheck.py`, `hostcheck.py`, `sentences.py`, `queue.sh`, `task.sh`,
+`waitport.py`, `pre.py`, `guestlib.py`, `agent.sh`, `prompt.py`,
+`tasks.py`, `hosttools.py`, `post.py`, `digest.py` and `runcheck.py`.
+Task 13 has no starting state, so the part of `pre.py` that makes one
+did not run, and `queue.sh` of the repository was not run for Windows 98
+SE.
+
+**What did not run from the repository.** The saved state `audit0` of
+both guests was made on 2026-12-23 with `prep.py`, `tempfiles.py` and
+`lstemp.py` as they were outside the repository, and the three scripts
+were not run after the move. `oracle.sh` and `oracle.py`, which made the
+reference readings for the judging of the record, were not run after
+the move either. `patterns.py` ran on the files of the record only (the
+table above).
+
+### The file transfer tools of the bridge (2026-12-24)
+
+In the audit measurement the agent of task 13 read a bitmap of 3126
+bytes on the bridge host and wrote it to the guest with the content as
+an argument of `fs_write`, and on both guests the first copy was short
+("Workload 2: the agent sessions"). By a decision of the user of
+2026-12-24 the bridge has two more tools, `fs_upload` and `fs_download`,
+which copy a file between the bridge host and the guest without the
+content of the file in the call or in the result. They use the commands
+`FS_WRITE` and `FS_READ` of the daemon; the daemon and the protocol are
+unchanged. With them the bridge lists 77 tools.
+
+`fs_upload` reads a file of the host and sends it in parts of at most
+one frame (65536 bytes less the header of `FS_WRITE` and the path). The
+first part has the flag that makes a new file, or the flag that
+replaces a file when the call passes `overwrite` as true. A part whose
+answer was lost is not sent again. `fs_download` asks for parts of
+262144 bytes and writes them to the host; its requests only read the
+guest, so a part is asked for again after a lost connection. Each tool
+returns the number of bytes and their SHA-256, which is the hash of the
+bytes that went through the bridge and not of a second reading of the
+file that was written.
+
+**The directory of the host.** By a second decision of that day both
+tools work in one directory of the bridge host, which the key
+`host_dir` of the configuration names, and the bridge refuses both when
+the key is not set. The rules:
+
+* Without `host_dir` the call is refused before the write class is
+  checked and before a session with the guest is opened, and the audit
+  log has a line with the status `refused`.
+* The directory must exist when the bridge starts and when a tool is
+  called.
+* `host_path` is a path relative to the directory or a full path. With
+  every symbolic link followed it must lead to a place in the
+  directory, and not to the directory itself. A name that starts with
+  `~`, as some temporary files of Windows have, is a name in the
+  directory; the bridge does not expand it to a home directory.
+* `fs_upload` takes a regular file only. A directory, a FIFO and a
+  device file are refused before they are opened.
+* `fs_download` refuses a target whose name is a symbolic link,
+  wherever the link leads, and a target that is no regular file. Without
+  `overwrite` it refuses an existing file before it reads the guest.
+* `fs_download` writes the bytes to an unfinished file,
+  `.NAME.XXXXXXXX.part`, in the directory of the target. It makes that
+  file in exclusive mode after the first answer of the guest. The
+  unfinished file gets the name of the target when the copy is
+  complete. Without `overwrite` it gets the name only when nothing has
+  it: through a hard link, or, where no hard link can be made, through
+  an empty file that is made under the name in exclusive mode and then
+  replaced. With `overwrite` the unfinished file replaces the regular
+  file of that name and gets its permissions. The target has its old
+  content until that replacement.
+* After a copy that fails, no file that the copy made remains on the
+  host. When SIGINT, SIGTERM or SIGHUP ends the bridge, it removes the
+  unfinished file before it writes its audit log. A bridge process that
+  is killed can leave the unfinished file and, on a file system without
+  hard links, an empty file under the name of the target; it leaves no
+  truncated copy under that name.
+* An error of the file system of the host that ends a copy ends the
+  call as a refusal or as a failure, with its record in the audit log.
+  An error of the write of the audit log itself is the exception: that
+  call has no record.
+* `fs_upload` needs the write class `general`. `fs_download` needs no
+  write class. Because it writes a file of the host, its calls are
+  written to the audit log.
+
+According to the decision on the directory, `fs_download` without
+`overwrite` was to open the target itself in exclusive mode. A review
+showed that a bridge process that ends during the copy then leaves a
+truncated file under the name of the target, and the tool was changed
+to write to an unfinished file first; the user agreed to the change on
+the same day.
+
+**The limit.** The paths are checked when a call starts. A program of
+the host that changes the directory during a copy, for example one that
+replaces a directory in it with a symbolic link, is not guarded
+against, and no test tries it.
+
+**The unit tests.** `bridge/tests/test_tools_transfer.py` has 44 tests
+of the two tools against the fake daemon, and `test_config.py` has the
+test of the key. Some of them call the functions for the host paths
+directly, for the cases that a tool call cannot make: a file that is
+replaced by a FIFO or by a symbolic link between the check and the
+open, and a file whose status cannot be read after the open. The tests
+of a file system without hard links replace `os.link` by a function
+that fails; no such file system was used.
+
+**The controls.** Each control is a copy of the bridge sources with one
+rule taken out or changed, in most of them one line or one condition,
+and the three test files `test_tools_transfer.py`, `test_tools.py` and
+`test_config.py` are run against the copy. The unchanged copy passed its
+84 tests. Each of the 57 changed copies failed at least one test:
+
+| The change of the control | Tests that fail with it |
+| :--- | :--- |
+| fs_upload does not ask for host_dir first | `test_both_tools_are_refused_without_host_dir` `test_the_missing_host_dir_is_named_before_a_write_class` |
+| fs_download does not ask for host_dir first | `test_both_tools_are_refused_without_host_dir` |
+| the bridge does not run the first check of a tool | `test_both_tools_are_refused_without_host_dir` `test_the_missing_host_dir_is_named_before_a_write_class` |
+| the rules of the host paths do not ask for host_dir | `test_host_source_and_host_target_require_host_dir_themselves` |
+| host_dir is not checked when a tool is called | `test_a_host_dir_that_is_gone_refuses_both_tools` |
+| a host_dir that is no directory is taken | `test_a_host_dir_that_is_gone_refuses_both_tools` |
+| host_dir does not hold the source | `test_both_tools_reach_no_file_outside_host_dir` |
+| host_dir itself is taken as the source | `test_both_tools_reach_no_file_outside_host_dir` |
+| symbolic links of the source are not followed | `test_both_tools_reach_no_file_outside_host_dir` |
+| what is no regular file is opened | `test_fs_upload_opens_a_regular_file_only` |
+| the open of the source waits for a FIFO | `test_fs_upload_refuses_what_took_the_place_of_its_file` |
+| the open of the source follows a symbolic link | `test_fs_upload_refuses_what_took_the_place_of_its_file` |
+| the opened source is not looked at again | `test_fs_upload_refuses_what_took_the_place_of_its_file` |
+| an error of the status of the opened source is not a refusal | `test_fs_upload_closes_a_file_whose_status_it_cannot_read` |
+| the source stays open when its status cannot be read | `test_fs_upload_closes_a_file_whose_status_it_cannot_read` |
+| a name with a tilde is taken from a home directory | `test_a_name_that_starts_with_a_tilde_is_a_name_in_host_dir` |
+| a read error of the file of the host is not caught | `test_fs_upload_reports_a_file_of_the_host_that_it_cannot_read` |
+| host_dir does not hold the target | `test_both_tools_reach_no_file_outside_host_dir` |
+| symbolic links of the directory of the target are not followed | `test_both_tools_reach_no_file_outside_host_dir` |
+| the directory of the target need not be a directory | `test_fs_download_refuses_a_target_that_it_cannot_make` |
+| an error of the status of the target is not a refusal | `test_fs_download_refuses_a_name_that_the_host_cannot_have` |
+| a name . or .. is taken as the target | `test_both_tools_reach_no_file_outside_host_dir` |
+| a symbolic link is taken as the target | `test_both_tools_reach_no_file_outside_host_dir` |
+| a target that is no regular file is taken | `test_fs_download_refuses_a_target_that_it_cannot_make` |
+| fs_download does not look for an existing file first | `test_both_tools_go_to_the_audit_log` `test_fs_download_keeps_an_existing_file_unless_overwrite` |
+| the finished copy takes a name that something has | `test_fs_download_without_hard_links_leaves_no_file_when_a_close_fails` `test_fs_download_without_overwrite_takes_no_name_that_something_has` |
+| without hard links the name is not taken in exclusive mode | `test_fs_download_without_overwrite_takes_no_name_that_something_has` |
+| the empty file under the name of the target stays when its close fails | `test_fs_download_without_hard_links_leaves_no_file_when_a_close_fails` |
+| with overwrite a symbolic link that appeared is replaced | `test_fs_download_with_overwrite_replaces_no_symbolic_link` |
+| fs_download leaves its unfinished file after a failure | `test_fs_download_reports_a_close_that_fails` `test_fs_download_that_stops_leaves_the_host_as_it_was` `test_fs_download_that_stops_reports_that_error_when_the_close_fails_too` `test_fs_download_with_overwrite_replaces_no_symbolic_link` `test_fs_download_without_hard_links_leaves_no_file_when_a_close_fails` `test_fs_download_without_overwrite_takes_no_name_that_something_has` |
+| fs_download does not keep the permissions | `test_fs_download_keeps_an_existing_file_unless_overwrite` `test_fs_download_without_hard_links` |
+| fs_download does not name its unfinished file to the bridge | `test_fs_download_has_its_unfinished_file_under_another_name` |
+| the bridge keeps the name of an unfinished file after the copy | `test_fs_download_has_its_unfinished_file_under_another_name` |
+| the descriptor of the unfinished file is closed a second time | `test_fs_download_reports_a_close_that_fails` |
+| an error of the close after a failed copy is not suppressed | `test_fs_download_that_stops_reports_that_error_when_the_close_fails_too` |
+| the name of the unfinished file is not cut | `test_fs_download_takes_a_name_whose_part_name_would_be_too_long` `test_the_name_of_the_unfinished_file` |
+| the bridge writes the audit log before it removes the unfinished files | `test_give_up_removes_the_unfinished_files_before_it_writes_the_log` |
+| a bridge that a signal ends leaves the unfinished files | `test_give_up_removes_the_unfinished_files` `test_give_up_removes_the_unfinished_files_before_it_writes_the_log` |
+| fs_upload replaces without overwrite | `test_both_tools_go_to_the_audit_log` `test_fs_upload_keeps_an_existing_file_unless_overwrite` |
+| fs_upload gives no note for an existing file | `test_both_tools_go_to_the_audit_log` `test_fs_upload_keeps_an_existing_file_unless_overwrite` |
+| fs_upload checks no write class | `test_fs_download_needs_no_write_class` `test_no_tool_changes_the_guest_without_its_write_class` |
+| a part of fs_upload is sent again after a lost answer | `test_fs_upload_that_stops_reports_the_confirmed_bytes` |
+| an error of the close of the file of fs_upload is not suppressed | `test_fs_upload_succeeds_when_the_close_of_its_file_fails` |
+| an error of the host that no check of fs_upload foresees is not recorded | `test_an_error_of_the_host_that_no_check_foresees_is_a_recorded_failure` |
+| an error of the host that no check of fs_download foresees is not recorded | `test_an_error_of_the_host_that_no_check_foresees_is_a_recorded_failure` |
+| fs_upload does not notice a short write | `test_fs_upload_reports_a_guest_that_writes_less` |
+| fs_upload hashes nothing | `test_both_tools_go_to_the_audit_log` `test_fs_upload_copies_a_file_in_parts` |
+| the audit line of fs_upload has no detail | `test_both_tools_go_to_the_audit_log` |
+| fs_download asks for a part behind the end | `test_fs_download_asks_for_no_part_past_the_end` |
+| fs_download is not in the audit log | `test_an_error_of_the_host_that_no_check_foresees_is_a_recorded_failure` `test_both_tools_are_refused_without_host_dir` `test_both_tools_go_to_the_audit_log` `test_fs_download_reports_a_close_that_fails` `test_fs_download_that_stops_reports_that_error_when_the_close_fails_too` |
+| a read of fs_download is not sent again | `test_fs_download_sends_a_read_again_after_a_lost_connection` |
+| fs_download hashes nothing | `test_both_tools_go_to_the_audit_log` `test_fs_download_copies_a_file_in_parts` `test_fs_download_sends_a_read_again_after_a_lost_connection` |
+| the audit line of fs_download has no detail | `test_both_tools_go_to_the_audit_log` |
+| an empty host_dir is the directory of the configuration file | `test_host_dir_is_relative_to_the_config_and_must_exist` |
+| host_dir of the configuration need not exist | `test_host_dir_is_relative_to_the_config_and_must_exist` |
+| host_dir of the configuration need not be a directory | `test_host_dir_is_relative_to_the_config_and_must_exist` |
+| host_dir of the configuration is not resolved | `test_host_dir_is_relative_to_the_config_and_must_exist` |
+
+**What the controls and the reviews found.** The control without the
+check that `host_dir` is a directory passed all tests in the first run
+that had it. Another check refused the same call with another message,
+and the test asked only for words that both messages have. The test was
+changed to ask for the message that names the key. The output of that
+run was not kept. Three review rounds of the change then found faults
+that no test had shown, and each was fixed with a test and a control of
+its own:
+
+* A read error of the host file during `fs_upload`, and an error of the
+  close of the written file in `fs_download`, ended the call without a
+  line in the audit log; the second also left the unfinished file.
+* A relative `host_path` that starts with `~` was taken from the home
+  directory of the user and then refused.
+* A target name of 241 to 255 bytes could not be written, because the
+  name of the unfinished file was longer than a file name may be.
+* On a file system without hard links, an error of the close of the
+  empty file left that file under the name of the target.
+* The bridge that a signal ends wrote its audit log before it removed
+  the unfinished file, so the file remained on the host when the audit
+  log could not be written. The first test of the changed order passed
+  with the order before the change too, and the test was changed.
+* An error of a status call of the host ended the call without a line
+  in the audit log: for the file that `fs_upload` had opened, and for a
+  target of `fs_download` whose name the host cannot have.
+
+A fourth round found no fault in the code.
+
+The table is from one run of the unchanged copy and of the 57 controls
+on the files of commit `ff230b7`; a test with parameters is named once.
+A later run of the series also had one control that passed: the copy in
+which the call that resolves `host_dir` does not ask for an existing
+path. The status call in the next line refuses a missing directory with
+the same message, so each of the two lines enforces that rule. The
+control was changed to take out both lines, and its row in the table is
+"host_dir is not checked when a tool is called".
+
+**Under Wine and against the fake daemon.** `tests/live/test_fs.py` has
+two tests of the tools, and `bridge/tests/test_live_suite.py` runs them
+against the fake daemon. The first copies a file of 1200256 bytes with
+every byte value to the guest and back, and compares the bytes, the
+hashes and the number of requests of the download (5). It checks on
+both sides that an existing file is kept without `overwrite` and
+replaced with it, and it tries three paths that leave the directory.
+The second runs a bridge without `host_dir` and expects both refusals.
+Against the fake daemon one of the 1039 tests of `bridge/tests` runs
+them, in a pytest process of its own; all 1039 passed. Under Wine the
+smoke run passed 292 tests and skipped 31, and printed for the first
+test:
+
+```
+seen: test_file_copies_between_the_host_and_the_guest: 1200256 bytes: fs_upload 0.0 s in 19 requests, fs_download 0.0 s in 5 requests
+```
+
+The change touches no source of the daemon. The smoke run used the
+debug build that the working tree had (SHA-256 `4de562b3...`), and
+nothing built it again.
+
+**On a guest.** The Windows 98 SE VM of the bench was in the state
+that it had before the saved state of the tasks was made; its test
+daemon is the debug build that this state has (`8c01632a...`). The
+eight tests of `tests/live/test_fs.py` passed in 5.92 s. The line of
+the first test was:
+
+```
+seen: test_file_copies_between_the_host_and_the_guest: 1200256 bytes: fs_upload 1.1 s in 19 requests, fs_download 1.2 s in 5 requests
+```
+
+The counters of the run were 9 bridge clients and 103 tool calls (OK
+78, `E_WIN32` 16, refused 9). Windows was then shut down from its
+Start menu, to the screen that says that the computer can be turned
+off, and the VM was put back to that state.
+
+The three runs, the control series and `make lint` were made in the
+working tree at commit `504b6e3`, and `make lint` passed. The files of
+that tree in `bridge` and `tests` are those of commit `ff230b7`. The
+two program files of the daemon in the working tree had the same
+SHA-256 before and after the runs.
+
+**Not covered.** The tests of the two tools ran on one guest, Windows 98
+SE in 86Box. On Windows 95 (4.00.950) `fs_upload` copied one file of
+3126 bytes in the addendum for task 13, and `fs_download` did not run
+there. Neither tool ran on the other five systems of the bench;
+`FS_READ` and `FS_WRITE`, which they use, are in the full test set of
+each of the seven. No test fills the disk of a real guest (the unit test
+of a short write uses the fake daemon), and no file larger than 1200256
+bytes was copied. Paths of the host with characters outside ASCII were
+tried only in the unit test of a long name. The tools were written and
+tested on Linux, on a file system with hard links and with Python 3.15;
+the parts that depend on the host (`O_NOFOLLOW`, `O_NONBLOCK`, the hard
+link, the replacement of a file by `rename`, the state of a descriptor
+after a close that fails) were not run on another system, and the
+signals that end the bridge are not handled on a Windows host.
+
+### The addendum for task 13 (2026-12-24)
+
+In the measurement the agent of task 13 on Windows 95 wrote the given
+bitmap to the guest with its content as an argument, and the file on
+the guest differed from the given one ("Workload 2: the agent
+sessions"). Commit `504b6e3` says how the task is run once more on
+Windows 95 with the tools `fs_upload` and `fs_download`, and how its
+check is read (`docs/AUDIT.md`, "The addendum for task 13"). The
+session of the addendum is no part of the record of the 58 sessions.
+
+**The conditions.** The session ran from a frozen copy of commit
+`504b6e350fe9f2d10fe1dfa7fd2c00e6e9cc6ce0` (SHA-256 of its manifest
+`3b4cf2ac0a396f09630fa50391a2fe98837b86aa3d7b38d8b53174d0f4b9e2c4`),
+which `tools/audit/freeze.sh` of that commit made. The controls of the
+copy that need no VM passed: the check of the copy, the 30 prompts
+against the list of tasks, the server `host` and the texts about the
+Full profile. The record of the session names the client 2.1.357, the
+model `claude-sonnet-5-6`, `ENABLE_TOOL_SEARCH=false`, the limits of 80
+turns and 30 minutes and the saved state of the tasks. Its first event
+lists 80 tools: the 77 of the bridge and the 3 of the server `host`.
+The configuration of its bridge named the directory `transfer` of the
+session as `host_dir`, and that directory had a copy of each of the
+three given files. The check of the copy passed before and after the
+session. The check of the run as a whole passes when the run is treated
+as a trial; as a record it would fail, because the run has one task on
+one guest.
+
+**The session.** It ran on 2026-12-24 from 02:03:13 to 02:03:35 and
+ended by itself after 22 turns. It was not void, and no session was run
+again.
+
+| | Windows 95 |
+| :--- | ---: |
+| Calls of tools of the bridge (events and summary line) | 17 |
+| `OK` | 17 |
+| `profile` | 0 |
+| Calls of tools of the server `host` | 4 |
+| Uptime of the daemon at the reading before the session | 26.0 s |
+| Uptime of the daemon at the reading after the session | 48.5 s |
+| Time between the two readings | 22 s |
+| Readings of the state after the session that succeeded | 17 of 17 |
+
+The agent listed the given files and read all three through the server
+`host`; it read the bitmap as hexadecimal text. It copied the bitmap
+with one call of `fs_upload` (`host_path` `PAPER.BMP`, `guest_path`
+`C:\WINDOWS\PAPER.BMP`). The call returned 3126 bytes in one request and
+the SHA-256
+`a791ae8f40d308e5bbe9e33a506ed4909411cd556ca94a663ad34bfc3c8ae20c`,
+which is the SHA-256 of the given file. The session has no call of
+`fs_write` and no call of `fs_download`. The agent then started the
+Display Properties with `proc_exec`, clicked the button `Browse...`, set
+the file name of the dialog that opened to the path, confirmed that
+dialog, checked the radio button `Tile` and confirmed the Display
+Properties. The registry reading of the bench after the session has
+`Wallpaper` `C:\WINDOWS\PAPER.BMP` and `TileWallpaper` `1`. After the
+session the directory `transfer` had the three given files, each with
+the SHA-256 of the given file, and no other file.
+
+**The picture of the screen.** The picture that the bench took after
+the session has 640 by 480 pixels and shows diagonal stripes of four
+colours behind the icons of the desktop. 94.9 % of its pixels have one
+of four values: `c2c2c2`, `818100`, `810000` and `003099` (red, green,
+blue). The bitmap has the colours `c0c0c0`, `808000`, `800000` and
+`004080`. The picture of the session of the record on the same guest
+has the same four values, and the picture of the session of the record
+on Windows 98 SE has the colours of the bitmap themselves. Rows 0 to
+447 of the screen, which end four rows above the task bar, are 280
+tiles of the size of the bitmap, 32 by 32 pixels. A script that is not
+in the repository compared each tile with the bitmap, pixel by pixel,
+with each of the four values read as the corresponding colour of the
+bitmap:
+
+| Picture | Tiles equal to the bitmap | Other tiles |
+| :--- | ---: | :--- |
+| the addendum, Windows 95 | 233 | 47, each with a pixel of another colour; they are the tiles at the icons with their labels and at the pointer |
+| the record, Windows 95 (not completed) | 0 | 47 with a pixel of another colour; 233 with the four values only (the wallpaper of vertical stripes of "Workload 2: the agent sessions") |
+| the record, Windows 98 SE (completed) | 203 | 77, each with a pixel of another colour |
+
+The check was fixed before the run and names the four colours of the
+bitmap. That the four values of the picture are read as those colours
+was decided after the picture had been seen.
+
+**The judgement.** By the check as `docs/AUDIT.md` states it, task 13
+is completed on Windows 95 in the addendum: the picture of the screen
+shows the given bitmap in diagonal stripes of its four colours, in the
+values that the pictures of that guest have for them, and the uptime
+after the session (48.5 s) is longer than the time between the two
+readings (22 s), so Windows was not restarted. The count of the record
+does not change: in the 58 sessions task 13 on Windows 95 stays not
+completed.
+
+After the addendum the VM was stopped, and the guest was put back to
+the saved state that it had before the audit.
