@@ -8335,8 +8335,9 @@ guest 64 MB.
   `1989_3500rpm`. The longest time rose from 8.5 s after 8 MB to 22.3 s
   after 26 MB, and no larger write was tried, so the table gives no
   upper limit for the time of a flush.
-* Some of the shortest times are from rounds in which the write of the
-  small test files before the flush had already waited, up to 8.3 s.
+* Some of the shortest times are from rounds in which the step before the
+  flush, the write of the small test files, had already taken seconds, up
+  to 8.3 s.
 * A limit of 3 s for each drive would have reset the machine during a
   flush with three of the four combinations of write and disk speed, and
   a limit of 15 s would have done so with the write of 26 MB and the
@@ -8435,8 +8436,8 @@ the directory entry has the lines of the start.
 | :--- | :--- | :--- |
 | `none5000-2` | 36983 | 39663 |
 | `slow-bulknone0-1`, slow disk | 66616 | 72443 |
-| other starts of the guest | 11874 to 14746 | not collected |
-| other starts with the slow disk | 36179 to 38990 | 43566 to 44319 |
+| 77 other runs | 11874 to 14746 | 14776 to 16780 |
+| 8 other runs with the slow disk | 36179 to 38990 | 43566 to 44319 |
 
 The worker started about 22 to 30 s later than in comparable starts, so
 something had made these two starts slow before the daemon ran. The
