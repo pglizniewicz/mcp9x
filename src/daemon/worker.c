@@ -82,6 +82,7 @@ int worker_main(void)
     log_init();
     log_text("worker: start");
     sysinfo_gather();
+    driver_open();
     com_init();
     if (jobs_init() != 0 || threads_start() != 0) {
         log_text("worker: cannot create the threads");

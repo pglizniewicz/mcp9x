@@ -16,6 +16,7 @@
 #include "frame.h"
 #include "ini.h"
 #include "instwait.h"
+#include "ioctl.h"
 #include "sha256.h"
 
 static int s_checks;
@@ -612,6 +613,95 @@ static void test_instwait(void)
     CHECK(inst_seconds_left(40000, 30000) == 0);
 }
 
+/* The checks of a device control call in the driver (src/vxd/ioctl.c). */
+static void test_ioctl(void)
+{
+    const u32 iface = 0x11223344UL;
+    const IoctlDef *def = 0;
+    IoctlDef strict;
+    Mcp9xVxdIn in;
+    Dioc good;
+    Dioc p;
+
+    /* These checks of ioctl_pages() cover the first and the last address
+       that a program can use, and lengths that pass the end or wrap. */
+    CHECK(ioctl_pages(0x00400000UL, 1) == 1);
+    CHECK(ioctl_pages(0x00400000UL, 4096) == 1);
+    CHECK(ioctl_pages(0x00400000UL, 4097) == 2);
+    CHECK(ioctl_pages(0x00400FFFUL, 2) == 2);
+    CHECK(ioctl_pages(0x00400FFFUL, 4098) == 3);
+    CHECK(ioctl_pages(0x003FFFFFUL, 2) == 0);
+    CHECK(ioctl_pages(0, 8) == 0);
+    CHECK(ioctl_pages(0x00500000UL, 0) == 0);
+    CHECK(ioctl_pages(0xBFFFFFFFUL, 1) == 1);
+    CHECK(ioctl_pages(0xBFFFFFFFUL, 2) == 0);
+    CHECK(ioctl_pages(0xC0000000UL, 1) == 0);
+    CHECK(ioctl_pages(0xFFFFFFFCUL, 8) == 0);
+    CHECK(ioctl_pages(0x00400000UL, 0xFFFFFFFFUL) == 0);
+    CHECK(ioctl_pages(0x00400000UL, 0xBFC00000UL) == 0xBFC00UL);
+    CHECK(ioctl_pages(0x00400000UL, 0xBFC00001UL) == 0);
+
+    memset(&good, 0, sizeof(good));
+    good.code = MCP9X_IOCTL_GET_VERSION;
+    good.in_buf = 0x00401000UL;
+    good.in_size = 8;
+    good.out_buf = 0x00402000UL;
+    good.out_size = 16;
+    good.returned = 0x00403000UL;
+    CHECK(ioctl_check(&good, &def) == 0);
+    CHECK(def && def->code == MCP9X_IOCTL_GET_VERSION && def->in_size == 8 &&
+          def->out_size == 16 && def->any_iface);
+    p = good;
+    p.returned = 0;
+    CHECK(ioctl_check(&p, &def) == 0);
+    p = good;
+    p.out_size = 0x10000UL;
+    CHECK(ioctl_check(&p, &def) == 0);
+
+    def = 0;
+    p = good;
+    p.code = 2;
+    CHECK(ioctl_check(&p, &def) == ERR_NOT_SUPPORTED);
+    p = good;
+    p.in_size = 7;
+    CHECK(ioctl_check(&p, &def) == ERR_INVALID_PARAMETER);
+    p.in_size = 9;
+    CHECK(ioctl_check(&p, &def) == ERR_INVALID_PARAMETER);
+    p = good;
+    p.overlapped = 0x00404000UL;
+    CHECK(ioctl_check(&p, &def) == ERR_INVALID_PARAMETER);
+    p = good;
+    p.out_size = 15;
+    CHECK(ioctl_check(&p, &def) == ERR_INSUFFICIENT_BUFFER);
+    p = good;
+    p.in_buf = 0;
+    CHECK(ioctl_check(&p, &def) == ERR_NOACCESS);
+    p = good;
+    p.out_buf = 0xBFFFFFF1UL;
+    CHECK(ioctl_check(&p, &def) == ERR_NOACCESS);
+    p.out_buf = 0xBFFFFFF0UL;
+    CHECK(ioctl_check(&p, &def) == 0);
+    def = 0;
+    p = good;
+    p.returned = 0xC0000000UL;
+    CHECK(ioctl_check(&p, &def) == ERR_NOACCESS);
+    CHECK(def == 0);
+
+    /* The version call accepts any interface; another call does not. */
+    in.size = 8;
+    in.iface = iface;
+    strict.code = 99;
+    strict.in_size = 8;
+    strict.out_size = 16;
+    strict.any_iface = 0;
+    CHECK(ioctl_check_in(&strict, &in, iface) == 0);
+    CHECK(ioctl_check_in(&strict, &in, iface + 1) == ERR_REVISION_MISMATCH);
+    strict.any_iface = 1;
+    CHECK(ioctl_check_in(&strict, &in, iface + 1) == 0);
+    in.size = 12;
+    CHECK(ioctl_check_in(&strict, &in, iface) == ERR_INVALID_PARAMETER);
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : "tests/vectors";
@@ -626,6 +716,7 @@ int main(int argc, char **argv)
     test_comvalues(dir);
     test_comwire();
     test_instwait();
+    test_ioctl();
     printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;
 }

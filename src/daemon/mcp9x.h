@@ -113,6 +113,12 @@ void sysinfo_gather(void);
 /* Makes a nonce; mix is extra input (the client nonce). Net thread only. */
 void nonce_make(u8 out[MCP9X_NONCE_SIZE], const u8 *mix, u32 mix_len);
 
+/* driver.c: loads MCP9X.VXD when it is beside the program, and sets
+   MCP9X_CAP_VXD_DYNAMIC or MCP9X_CAP_VXD_STATIC in g_sys.caps when the
+   daemon can use it. Called once, after sysinfo_gather() and before the
+   threads start. */
+void driver_open(void);
+
 /* ---- log.c -------------------------------------------------------- */
 
 void log_init(void);                        /* startup */

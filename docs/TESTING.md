@@ -7860,7 +7860,9 @@ both from the name in the descriptor block and from the name of the file
 on the guest, `MCPPROBE.VXD`. The trial did not separate the two
 differences, so it does not show which of them keeps the driver loaded.
 The build links the driver under its final name, and then all three
-names of the probe driver are the same. The two values that
+names of the probe driver are the same. (For names shorter than 8
+characters the padding matters too: "Phase 4, step 3: the file of the
+driver".) The two values that
 `tools/vxdfix.py` sets made no difference on these two systems.
 
 ### The rules for the readings
@@ -8012,16 +8014,18 @@ The following was not measured:
 * whether Windows sends 1Ch before it unloads a driver: the counters are
   lost when the driver is unloaded;
 * the unload of a driver that has installed something (a hook, a
-  time-out, reserved pages), and of a driver with more than one object;
-* the unload of a driver with a name of fewer than eight characters.
-  `MCPPROBE` fills the field of the descriptor block. `MCP9X` is padded
-  with spaces there, but not in the module name that wlink writes;
+  time-out, reserved pages);
+* the unload of a driver with a name of fewer than eight characters, and
+  of a driver with more than one object. Both were tried later ("Phase 4,
+  step 3: the file of the driver");
 * an open by a file name without a directory. The path was
   `C:\MCP9X\MCPPROBE.VXD`; paths with a long name were tried later
   ("Phase 4, step 3: the path of the driver");
 * an unload when the last handle is one that was opened by the name
   `\\.\MCPPROBE`;
-* the static load, and a load that the driver refuses;
+* a load that the driver refuses;
+* the static load. It was tried later with `MCP9X.VXD` ("Phase 4, step 3:
+  the first build of the driver");
 * the forced end of a process during a device control call;
 * the state of the file systems after a reset. Nothing flushed them
   before it;
@@ -8489,3 +8493,122 @@ was enough for the error, with a space (`Program Files`) and without one
 
 The runs used `tools/vxdprobe_run.py` with the steps `setup load` and
 `--dir`; the runs of the second line also had `--short`.
+
+## Phase 4, step 3: the file of the driver (2026-12-24)
+
+The first build of `MCP9X.VXD` did not load on Windows 95 retail and
+Windows 98 SE (`CreateFileA` returned error 2), although the probe driver
+`MCPPROBE.VXD` loads there. In a trial the probe driver with the name
+`MCP9X` loaded, but stayed in memory when its process had ended. The
+reasons are two properties of the LE file that wlink writes. Both were
+found with `VXDLOAD.EXE` (`src/fixtures/vxdload.c`), which opens files of
+different names one after the other, so that a driver that stays loaded
+does not hide the next one. The two systems gave the same results in
+every line of the two tables.
+
+**The module name.** wlink pads a module name of fewer than 8 characters
+with spaces. The name in the descriptor block has to be padded in this
+way, but the module name must not be. The files of the table are the probe
+driver with other names:
+
+| Name | Module name in the file | Open by name while loaded | After the close of both handles |
+| :--- | :--- | :--- | :--- |
+| 8 characters | 8 characters | yes | unloaded |
+| 7 characters | padded | yes | still loaded |
+| 7 characters | without the space | yes | unloaded |
+| 5 characters | padded | yes | still loaded |
+| 5 characters | without the spaces | yes | unloaded |
+
+With a descriptor block whose name is padded with zeros instead of
+spaces, the driver loads but is not found by its name, so for that form
+the trial does not show whether it was unloaded. In 26 drivers of the
+Windows 95 DDK, 24 module names have fewer than 8 characters and none is
+padded.
+
+**The flags of the objects.** Windows does not load a file that has an
+object which is neither executable (flag 04h) nor shared (20h):
+
+| Flags of one object, the rest of the file unchanged | Loads |
+| :--- | :--- |
+| 2043h: readable, writable, preload (what wlink writes for data) | no |
+| 2041h: readable, preload | no |
+| 2003h: readable, writable | no |
+| 2045h, 2047h: executable | yes |
+| 2063h, 2023h, 2061h: shared | yes |
+
+The changed object was the data object of `MCP9X.VXD`. The single object
+of the probe driver, changed from 2045h to 2043h, gave the same result.
+The data objects of the DDK drivers have the flags 2023h. In the build,
+`segment class 'DATA' shared` makes wlink write 2063h. The version in the
+descriptor block does not matter: the probe driver loads with 0.0, 0.1,
+1.0 and 1.1.
+
+`tools/vxdfix.py` removes the spaces from the module name and fails when
+an object has neither of the two flags. A driver with two objects is
+unloaded like one with a single object.
+
+## Phase 4, step 3: the first build of the driver (2026-12-24)
+
+The driver has one control code, `MCP9X_IOCTL_GET_VERSION`. The worker
+opens `\\.\MCP9X` when it starts, loads the file beside `MCP9X.EXE` when
+that fails, asks for the version, and sets `CAP_VXD_DYNAMIC` or
+`CAP_VXD_STATIC`. `tests/live/test_driver.py` runs these cases on a guest;
+it ends the worker with `DBG_EXIT` before each of them:
+
+| File beside `MCP9X.EXE` | Hello | Log line, after "driver: " |
+| :--- | :--- | :--- |
+| none | no capability of the driver | `none, the directory of the daemon has no MCP9X.VXD` |
+| the driver of the build | `CAP_VXD_DYNAMIC` | `loaded by the daemon, interface 0x...` |
+| the driver with another interface number | no capability of the driver | `not used, it is of another build, with the interface 0x...` |
+| a text file | no capability of the driver | `none, Windows did not load MCP9X.VXD, error 2` |
+
+In the third case a second line has the interface number of the daemon.
+After it the next worker loads the right driver, so the wrong
+one did not stay in memory. For a missing file `GetShortPathNameA` gives
+error 3 on Windows 95 retail and error 2 on Windows 98 SE.
+
+The static load was tried once on each of the two systems, with a script
+outside the test suite: with `device=C:\MCP9X\MCP9X.VXD` in the section `[386Enh]` of
+`SYSTEM.INI`, the daemon reported `CAP_VXD_STATIC` after the restart of
+Windows, and so did the next worker.
+
+### Wrong calls of the driver
+
+`VXDCALL.EXE` (`src/fixtures/vxdcall.c`) makes 32 calls with right and
+wrong parameters. The two systems gave the same 32 results:
+
+* `KERNEL32` checks the addresses itself. For memory that the program
+  cannot use (not committed, read-only for an output, below 4 MB) it
+  returns error 87, and the driver is not called.
+* `KERNEL32` passes calls with the address 0 or with an address of system
+  memory (C0001000h) to the driver. Only the driver refuses them, with
+  error 998.
+* An `OVERLAPPED` structure reaches the driver only through a handle that
+  was opened with `FILE_FLAG_OVERLAPPED`. The driver then returns error 87.
+* Wrong output lengths (error 122) and unknown control codes (error 50)
+  reach the driver, which refuses them. For a wrong input length the error
+  is 87, which `KERNEL32` returns too, so the run does not show which of
+  the two refused the call.
+
+Between the check in `KERNEL32` and the call of the driver another thread
+of the program can free the memory. `VXDCALL.EXE` with a number of seconds
+tries that: one thread commits and decommits the page of the output
+buffer, another calls the driver. The table has the counts of a run of
+20 s on each system:
+
+| System | Succeeded | Refused by `KERNEL32` | Refused by the driver |
+| :--- | ---: | ---: | ---: |
+| Windows 95 retail | 310338 | 303553 | 29 |
+| Windows 98 SE | 528305 | 536018 | 47 |
+
+Two control drivers show that the checks are needed. Each lacks one of
+them, and with each of them both guests stopped responding:
+
+* without the calls of `_PageCheckLinRange`, `_LinPageLock` and
+  `_CopyPageTable` (`pin()` in `src/vxd/main.c`), the run of
+  `VXDCALL.EXE` with a number of seconds ended in "A fatal exception 0E has occurred ... in VXD MCP9X(01)";
+* with addresses of system memory allowed (`ioctl_pages()` in
+  `src/vxd/ioctl.c`), the daemon stopped answering during the 32 calls.
+  Windows 95 retail had restarted when the screen was captured; Windows 98
+  SE still showed the desktop. The report of `VXDCALL.EXE` could not be
+  read, so it is not known which call caused it.

@@ -2,24 +2,27 @@
 #
 #   make toolchain   download the pinned Open Watcom snapshot to .cache/watcom
 #                    (a symlink to a shared copy works as well)
-#   make             build MCP9X.EXE (release and debug), run the gates,
-#                    build the test fixtures
+#   make             build MCP9X.EXE (release and debug) and MCP9X.VXD,
+#                    run the gates, build the test fixtures
 #   make daemon      build/MCP9X.EXE and build/debug/MCP9X.EXE
+#   make vxd         build/MCP9X.VXD, the driver of the Full profile
 #   make check       import gate and net-thread gate on both builds,
 #                    stale check of the generated protocol files
 #   make proto       write include/mcp9x_proto.h and the bridge's proto.py
 #                    from proto/mcp9x.def
 #   make check-proto compile the protocol header with three compilers
 #   make gate-selftest  check that both gates reject what they must reject
-#   make hosttest    host tests of the plain C modules (gcc, ASan, UBSan)
+#   make hosttest    host tests of the plain C modules of the daemon and
+#                    the driver (gcc, ASan, UBSan)
 #   make apichk      build/apichk.exe and build/ALLOWED.TXT: run on Windows
 #                    95 RTM to verify the import allow-list
 #   make fixtures    HANG16.EXE, HANG32.EXE, NETPROBE.EXE, MODALSRV.EXE,
 #                    TESTSRV.DLL, MODALCLI.EXE, COMPROBE.EXE,
-#                    PORTHOLD.EXE and MCPPROBE.VXD in build/fixtures
-#   make guestkit    build/mcp9x-kit.iso: the daemon, the fixtures and the
-#                    files of tests/guest, to mount as a CD in a Windows 9x
-#                    guest
+#                    PORTHOLD.EXE, VXDCALL.EXE, VXDLOAD.EXE and
+#                    MCPPROBE.VXD in build/fixtures
+#   make guestkit    build/mcp9x-kit.iso: the daemon, the driver, the
+#                    fixtures and the files of tests/guest, to mount as a
+#                    CD in a Windows 9x guest
 #   make dist        build/dist: the release build, the sample MCP9X.INI
 #                    and README.TXT of pkg/, and LICENSE.TXT, as they go
 #                    onto a Windows 9x machine
@@ -34,10 +37,10 @@
 #                    tests/live has no print() and a check that
 #                    ruff format would not change the generated
 #                    proto.py; shellcheck on the shell tools
-#   make cppcheck    cppcheck on the sources of the daemon and of the
-#                    Win32 fixtures
-#   make analyze     gcc -fanalyzer on the plain C modules of the daemon
-#                    (the ones that the host tests build)
+#   make cppcheck    cppcheck on the C sources of the daemon, the driver
+#                    and the Win32 fixtures
+#   make analyze     gcc -fanalyzer on the plain C modules (the ones that
+#                    the host tests build)
 #   make clean
 
 WATCOM  ?= $(CURDIR)/.cache/watcom
@@ -63,7 +66,7 @@ RC      = wrc
 #          it the type-description structures of OLE have another layout)
 CFLAGS  = -q -bt=nt -4r -s -os -fpi87 -wx -we -d0 -zp8 -bm -ei
 DEFS    = -DWIN32_LEAN_AND_MEAN -DSTRICT -DWINVER=0x0400 -D_WIN32_WINNT=0x0400
-INCS    = -i=include -i=src/daemon -i=$(WATCOM)/h -i=$(WATCOM)/h/nt
+INCS    = -i=include -i=src/daemon -i=obj -i=$(WATCOM)/h -i=$(WATCOM)/h/nt
 
 # 16-bit Windows: small model, -zW gives every far function the prolog
 # of a Windows callback.
@@ -73,7 +76,8 @@ INCS16   = -i=$(WATCOM)/h -i=$(WATCOM)/h/win
 FIX      = build/fixtures
 FIXTURES = $(FIX)/HANG16.EXE $(FIX)/HANG32.EXE $(FIX)/NETPROBE.EXE \
            $(FIX)/MODALSRV.EXE $(FIX)/TESTSRV.DLL $(FIX)/MODALCLI.EXE \
-           $(FIX)/COMPROBE.EXE $(FIX)/PORTHOLD.EXE $(FIX)/MCPPROBE.VXD
+           $(FIX)/COMPROBE.EXE $(FIX)/PORTHOLD.EXE $(FIX)/MCPPROBE.VXD \
+           $(FIX)/VXDCALL.EXE $(FIX)/VXDLOAD.EXE
 
 # The flags for a VxD build 32-bit code for Ring 0 without the C runtime
 # (-zl) and without stack probes (-s).
@@ -91,7 +95,7 @@ KIT      = build/mcp9x-kit.iso
 # OTHER_MODS.
 NET_MODS   = net transport_tcp frame auth sha256 nonce buf mem jobs log sys \
              dbg_net globals hw_port
-OTHER_MODS = main super worker config ini sysinfo threads routes dbg \
+OTHER_MODS = main super worker config ini sysinfo driver threads routes dbg \
              fs reg proc ui uiinput hw_vol com comvar comwire instwait
 MODS       = $(NET_MODS) $(OTHER_MODS)
 
@@ -105,9 +109,9 @@ GENERATED = include/mcp9x_proto.h bridge/src/mcp9x_bridge/proto.py
 
 .PHONY: all analyze apichk check check-imports check-netthread check-proto clean cppcheck \
         daemon dist fixsmoke fixtures gate-selftest guestkit hosttest instsmoke lint \
-        proto smoke toolchain FORCE
+        proto smoke toolchain vxd FORCE
 
-all: daemon check fixtures
+all: daemon vxd check fixtures
 
 toolchain:
 	tools/get-watcom.sh
@@ -146,6 +150,54 @@ obj/rel/mcp9x.res: src/daemon/mcp9x.rc src/daemon/resid.h obj/version.h | obj/re
 
 obj/dbg/mcp9x.res: src/daemon/mcp9x.rc src/daemon/resid.h obj/version.h | obj/dbg
 	$(RC) -q -r -bt=nt -DMCP9X_DEBUG -i=obj -i=$(WATCOM)/h/nt -fo=$@ src/daemon/mcp9x.rc
+
+# ---- MCP9X.VXD ------------------------------------------------------
+#
+# VXD_PURE are the modules without a service of Windows; make hosttest
+# tests them on the host.
+VXD      = build/MCP9X.VXD
+VXD_PURE = ioctl
+VXD_MODS = main $(VXD_PURE)
+VXD_OBJS = $(VXD_MODS:%=obj/vxd/%.obj) obj/vxd/control.obj
+VXDINCS  = -i=include -i=src/daemon -i=src/vxd -i=obj
+# The code of the C modules goes to the segment of control.asm.
+VXDSEG   = -nt=_LTEXT -nc=LCODE
+
+vxd: $(VXD)
+
+obj/vxd:
+	mkdir -p $@
+
+# MCP9X_VXD_INTERFACE: the first 32 bits of the SHA-256 of the interface
+# header, so that a daemon and a driver built from different versions of
+# it do not work together.
+obj/vxdid.h: include/mcp9x_vxd.h | obj
+	{ echo "/* GENERATED by the Makefile from include/mcp9x_vxd.h. Do not edit. */"; \
+	  echo "#define MCP9X_VXD_INTERFACE 0x$$(sha256sum $< | cut -c1-8)UL"; \
+	} > $@
+
+# These objects need obj/vxdid.h before their first compilation. Later the
+# dependency files name it.
+obj/rel/driver.obj obj/dbg/driver.obj obj/fix/vxdcall.obj: obj/vxdid.h
+
+obj/vxd/%.obj: src/vxd/%.c obj/vxdid.h include/mcp9x_proto.h | obj/vxd
+	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
+	$(CC) $(VXDCFLAGS) $(VXDSEG) $(VXDINCS) -ad=obj/vxd/$*.d -adt=$@ -add=$< -fo=$@ $<
+
+obj/vxd/control.obj: src/vxd/control.asm | obj/vxd
+	$(AS) -q -fo=$@ $<
+
+# The rules for the link are the ones of MCPPROBE.VXD below. The driver
+# also has an object for its data, which wlink by default makes neither
+# executable nor shared. Windows does not load a driver with such an object
+# (docs/TESTING.md, "Phase 4, step 3: the file of the driver"). The
+# directive "segment" makes it shared.
+$(VXD): $(VXD_OBJS) tools/vxdfix.py Makefile | build
+	$(LD) option quiet format windows vxd dynamic name $@ option nodefaultlibs \
+	    option map=build/MCP9XVXD.map export MCP9X_DDB.1 \
+	    segment class "'DATA'" shared \
+	    file { $(VXD_OBJS) }
+	$(PYTHON) -I tools/vxdfix.py $@
 
 # $(call linkfile,EXE,MAP,OBJECTS,RES)
 define linkfile
@@ -238,22 +290,23 @@ build/apichk.exe: tools/apichk.c | obj build
 HOSTCC     ?= gcc
 HOSTSAN    ?= -fsanitize=address,undefined -fno-sanitize-recover=all \
               -fno-omit-frame-pointer
-HOSTCFLAGS  = -std=c99 -Wall -Wextra -Werror -g $(HOSTSAN) -Iinclude -Isrc/daemon
+HOSTINCS    = -Iinclude -Isrc/daemon -Isrc/vxd
+HOSTCFLAGS  = -std=c99 -Wall -Wextra -Werror -g $(HOSTSAN) $(HOSTINCS)
 HOSTMODS    = sha256 auth frame ini buf comwire instwait
-HOSTSRCS    = $(HOSTMODS:%=src/daemon/%.c)
+HOSTSRCS    = $(HOSTMODS:%=src/daemon/%.c) $(VXD_PURE:%=src/vxd/%.c)
 export ASAN_OPTIONS ?= fast_unwind_on_malloc=0
 
 build/host/cflags: FORCE | build/host
 	echo '$(HOSTCC) $(HOSTCFLAGS)' | cmp -s - $@ || echo '$(HOSTCC) $(HOSTCFLAGS)' > $@
 
 build/host/test_core: tests/host/test_core.c $(HOSTSRCS) $(wildcard src/daemon/*.h) \
-                      include/mcp9x_proto.h build/host/cflags
+                      $(wildcard src/vxd/*.h) $(wildcard include/*.h) build/host/cflags
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ tests/host/test_core.c $(HOSTSRCS)
 
 # The same modules must also be strict C89: the daemon is built by a C89
 # compiler.
 hosttest: build/host/test_core
-	$(HOSTCC) -std=c89 -pedantic -Wall -Wextra -Werror -Iinclude -Isrc/daemon -fsyntax-only $(HOSTSRCS)
+	$(HOSTCC) -std=c89 -pedantic -Wall -Wextra -Werror $(HOSTINCS) -fsyntax-only $(HOSTSRCS)
 	build/host/test_core tests/vectors
 
 # ---- Wine ------------------------------------------------------------
@@ -287,6 +340,12 @@ $(FIX)/HANG32.EXE: obj/fix/hang32.obj | $(FIX)
 $(FIX)/NETPROBE.EXE: obj/fix/netprobe.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ library wsock32 file $<
 
+$(FIX)/VXDLOAD.EXE: obj/fix/vxdload.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ file $<
+
+$(FIX)/VXDCALL.EXE: obj/fix/vxdcall.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ file $<
+
 $(FIX)/PORTHOLD.EXE: obj/fix/porthold.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ library wsock32 file $<
 
@@ -295,8 +354,9 @@ $(FIX)/PORTHOLD.EXE: obj/fix/porthold.obj | $(FIX)
 # from the name of the output file, so the file is linked under its final
 # name: a probe driver with the module name OTHER stayed loaded after the
 # close of its last handle (docs/TESTING.md, "The probe driver").
-# tools/vxdfix.py then sets the page count and the entry flags in which
-# the output of wlink differs from the VxDs of Windows.
+# tools/vxdfix.py then sets the page count, the entry flags and the length
+# of the module name in which the output of wlink differs from the VxDs of
+# Windows, and checks the flags of the objects.
 $(FIX)/MCPPROBE.VXD: src/fixtures/mcpprobe.c src/fixtures/mcpprobe.asm src/fixtures/mcpprobe.h \
                      tools/vxdfix.py | obj/fix $(FIX)
 	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
@@ -334,10 +394,10 @@ $(FIX)/COMPROBE.EXE: obj/fix/comprobe.obj | $(FIX)
 # ISO 9660 level 1: 8.3 upper-case names, readable by Windows 95.
 guestkit: $(KIT)
 
-$(KIT): $(FIXTURES) $(GUESTBAT) $(EXE) $(EXE_DBG) build/apichk.exe build/ALLOWED.TXT
+$(KIT): $(FIXTURES) $(GUESTBAT) $(EXE) $(EXE_DBG) $(VXD) build/apichk.exe build/ALLOWED.TXT
 	rm -rf obj/guestkit
 	mkdir -p obj/guestkit
-	cp $(FIXTURES) $(EXE) build/apichk.exe build/ALLOWED.TXT obj/guestkit/
+	cp $(FIXTURES) $(EXE) $(VXD) build/apichk.exe build/ALLOWED.TXT obj/guestkit/
 	cp $(EXE_DBG) obj/guestkit/MCP9XD.EXE
 	for f in $(GUESTBAT); do sed 's/$$/\r/' "$$f" > "obj/guestkit/$${f##*/}"; done
 	xorriso -as mkisofs -quiet -V MCP9XKIT -iso-level 1 -o $@ obj/guestkit
@@ -369,15 +429,16 @@ CPPCHECK_SRCS  = $(MODS:%=src/daemon/%.c) src/fixtures/hang32.c \
                  src/fixtures/netprobe.c src/fixtures/modalsrv.c \
                  src/fixtures/testobj.c src/fixtures/testsrv.c \
                  src/fixtures/modalcli.c src/fixtures/comprobe.c \
-                 src/fixtures/porthold.c src/fixtures/mcpprobe.c
+                 src/fixtures/porthold.c src/fixtures/mcpprobe.c \
+                 src/fixtures/vxdcall.c src/fixtures/vxdload.c src/vxd/main.c src/vxd/ioctl.c
 
-cppcheck:
+cppcheck: obj/vxdid.h
 	$(CPPCHECK) $(CPPCHECKFLAGS) $(DEFS) -D_WIN32 -DMCP9X_DEBUG \
-	    -Iinclude -Isrc/daemon -Isrc/fixtures $(CPPCHECK_SRCS)
+	    -Iinclude -Isrc/daemon -Isrc/fixtures -Isrc/vxd -Iobj $(CPPCHECK_SRCS)
 
 analyze:
 	for f in $(HOSTSRCS); do \
-	    $(HOSTCC) -std=c99 -Wall -Wextra -Werror -fanalyzer -Iinclude -Isrc/daemon \
+	    $(HOSTCC) -std=c99 -Wall -Wextra -Werror -fanalyzer $(HOSTINCS) \
 	        -c -o /dev/null $$f || exit 1; \
 	done
 
