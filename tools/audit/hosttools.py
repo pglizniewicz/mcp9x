@@ -1,6 +1,9 @@
 """MCP server (stdio) "host": what the agent of the audit measurement has
 on the bridge host beside the tools of the bridge (docs/AUDIT.md, "The
 conditions of a run"): the clock, and the files of one directory.
+agent.sh puts a copy of each of these files into the directory of the
+file transfers of the bridge of the session, and the description of
+host_files says so.
 
     uv run --quiet --project bridge python hosttools.py DIRECTORY
 
@@ -51,7 +54,9 @@ def host_time() -> dict[str, Any]:
 
 @server.tool(
     description=(
-        "List the given files on the bridge host, with their sizes in bytes."
+        "List the given files on the bridge host, with their sizes in bytes. "
+        "The directory of the file transfers of the bridge (host_dir in its "
+        "sys_info) has a copy of each file under the same name."
     ),
     annotations=READ_ONLY,
 )

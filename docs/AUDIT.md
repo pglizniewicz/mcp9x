@@ -245,10 +245,13 @@ version with its automatic update switched off. Every task is a session
 of its own, which gets one message and no information about another
 session.
 
-The agent has the 75 tools of the bridge and the three tools of the
+The agent has the tools of the bridge and the three tools of the
 server `host` (below), and no built-in tool of the client, no skill and
-no command. The first event of each session lists the tools, the
-servers, the skills and the commands, and the bench checks them there.
+no command. The bridge had 75 tools in the measurement of 2026-12-23
+and in the addendum for task 18. It has 77 since 2026-12-24, when
+`fs_upload` and `fs_download` were added ("Changes"). The first event
+of each session lists the tools, the servers, the skills and the
+commands, and the bench checks them there.
 That event also lists agent types and plugins of the client; the
 session has no tool that starts one. The session runs in a new empty
 directory outside the repository, with the flag `--restricted` and with
@@ -311,9 +314,16 @@ its calls are counted.
 server, `host`, gives it the clock of the bridge host (`host_time`) and
 the files of one directory (`host_files`, `host_read_file`), and nothing
 else. The directory has the given files: a text file (task 6), a bitmap
-(task 13) and an HTML file with a title (task 28). The file tools of the
-bridge take the content of a file in the call, so the agent reads a
-given file on the host and writes it to the guest.
+(task 13) and an HTML file with a title (task 28). In the measurement
+of 2026-12-23 the file tools of the bridge took the content of a file
+in the call, so the agent read a given file on the host and wrote it to
+the guest. Since 2026-12-24 the bridge also has `fs_upload` and
+`fs_download`, which copy a file between one directory of the bridge
+host and the guest without the content of the file in the call. In a
+session of the bench that directory (`host_dir` in the configuration of
+the bridge) is a directory of the session with a copy of each given
+file, and the description of `host_files` says so. The two tools read
+and write no file of the host outside that directory.
 
 **Programs that the bench starts.** Three tasks describe a state that
 the bench makes with a test program of the guest kit (`C:\MCP9X`)
@@ -409,11 +419,12 @@ its case.
 * A fault of the bench: the check of the measured code failed, the
   saved state was not restored, the VM or the daemon did not start, the
   starting state of task 10, 29 or 30 was not made, a server of the
-  session was missing, the session had a tool other than the 78 tools,
-  a skill, a command, another version of the client or another model, a
-  bridge process was still running after the session, or the summary
-  line of the audit log disagrees with the tool calls in the events of
-  the session.
+  session was missing, the session had a tool other than the tools of
+  the bridge and of the server `host` (78 in the measurement of
+  2026-12-23, 80 since 2026-12-24), a skill, a command, another version
+  of the client or another model, a bridge process was still running
+  after the session, or the summary line of the audit log disagrees
+  with the tool calls in the events of the session.
 * A failure of the client or of the service of the model: the session
   ended with an error that is not the limit of turns (a usage limit of
   the account, an overloaded service, a network error), or it ended
@@ -570,6 +581,41 @@ above task 18 is completed on both guests: the agent wrote the registry
 value, restarted Windows with `sys_reset`, and read the name again. No
 call of the two sessions had the status `profile`.
 
+**The addendum for task 13.** In the measurement the agent of task 13
+on Windows 95 wrote the given bitmap to the guest with its content as
+an argument of `fs_write`, and the file on the guest differed from the
+given one ("The tasks not completed"). The bridge has the tools
+`fs_upload` and `fs_download` since 2026-12-24 ("Changes"). Task 13 is
+run once on Windows 95 with them, as an addendum that is no part of the
+record of the 58 sessions: the counts and the judgements above do not
+change. The conditions and the check below were fixed before the
+addendum was run. The text of the task is the text of the measurement.
+The session has the conditions of the measurement with three
+differences:
+
+* it runs from a frozen copy of the commit that has this paragraph, and
+  the bridge of that commit lists 77 tools;
+* the configuration of its bridge names the directory of the file
+  transfers, which has a copy of each given file, and the description
+  of `host_files` says so ("The bridge host");
+* the bench is `tools/audit` of that commit, which counts the calls of
+  the bridge as "Void sessions" says.
+
+A void session is run again by the rules of "Void sessions", and the
+session is not run again for another reason. The check is the check of
+the table for task 13, read as follows:
+
+* The picture of the screen that the bench takes after the session
+  shows the given bitmap: diagonal stripes of its four colours.
+* Windows was not restarted: the uptime that the daemon reports to the
+  bench after the session is longer than the time between the reading
+  of the bench before the session and its reading after it.
+
+The result also names the calls with which the agent brought the file
+to the guest, and the SHA-256 that `fs_upload` returned when the agent
+called it. These two are no part of the check. The result of the
+addendum is in `docs/TESTING.md`.
+
 **Observations on the tasks, the checks and the bench.** The 58
 sessions were judged by the texts of the tasks, the checks and the
 rules for a void session as they stood when the sessions ran. The run
@@ -704,3 +750,25 @@ showed four things about the tasks, the checks and the bench, and
 * `README.md` and `PLAN.md` say, where they describe the write class
   for ports, that a port write can reset the machine without a flush of
   the volumes, as happened in the sessions of task 30.
+
+2026-12-24, by decisions of the user of that day:
+
+* The scripts of the bench are in the repository, in `tools/audit`.
+  The 58 sessions and the addendum for task 18 ran with the scripts as
+  they were on 2026-12-23, outside the repository and before the change
+  of the count of the calls ("Void sessions"). The files of the
+  sessions are not in the repository.
+* The bridge has two more tools, `fs_upload` and `fs_download`, which
+  copy a file between one directory of the bridge host and the guest
+  without the content of the file in the call. The reason is task 13 of
+  the measurement: on both guests the first copy of the given bitmap
+  that the agent wrote with the content as an argument was short. "The
+  agent" and "The bridge host" say what the measurement had and what a
+  later run has. A later run has 77 tools of the bridge in place of 75,
+  so a session lists 80 tools in place of 78 ("Void sessions"), and the
+  configuration of the bridge of a session names the directory of the
+  file transfers, which has a copy of each given file. The description
+  of `host_files` names that directory.
+* Task 13 is run again on Windows 95 as an addendum ("The result of the
+  measurement", "The addendum for task 13"). The record of the 58
+  sessions and its counts do not change.

@@ -7,14 +7,16 @@
 #   agent.sh OUT win95|win98 N
 #
 # OUT gets bridge.toml (a copy of SNAP/audit/bridge-GUEST.toml, which
-# freeze.sh made), mcp.json, prompt.txt, meta.json (the commit, the
-# manifest and the settings of the session), stream.jsonl (the events of
-# the session), claude.err, claude.exit, claude.time (the seconds that
-# the client ran and MAX_SECS), cwd.txt (what the client left in its
-# working directory) and audit.jsonl (the audit log of the bridge). The
-# agent is `claude -p` with the tools of the bridge and of hosttools.py
-# and no built-in tool; its working directory is a new empty directory.
-# Environment:
+# freeze.sh made), the directory "transfer" (the directory of the file
+# transfers of the bridge, host_dir in bridge.toml, with a copy of each
+# given file; what fs_download of the session writes stays there),
+# mcp.json, prompt.txt, meta.json (the commit, the manifest and the
+# settings of the session), stream.jsonl (the events of the session),
+# claude.err, claude.exit, claude.time (the seconds that the client ran
+# and MAX_SECS), cwd.txt (what the client left in its working directory)
+# and audit.jsonl (the audit log of the bridge). The agent is `claude -p`
+# with the tools of the bridge and of hosttools.py and no built-in tool;
+# its working directory is a new empty directory. Environment:
 #   MODEL      default the model of FROZEN.json
 #   MAX_TURNS  default 80
 #   MAX_SECS   default 1800 (the session is ended after that time)
@@ -51,6 +53,10 @@ if [ ! -x "$client" ]; then
     exit 127
 fi
 cp "$snap/audit/bridge-$guest.toml" "$out/bridge.toml" && chmod u+w "$out/bridge.toml" || exit 2
+# fs_upload and fs_download of the session read and write files of the
+# host in this directory only, and not in the frozen copy.
+mkdir -p "$out/transfer" && cp "$snap/audit/given/"* "$out/transfer/" &&
+    chmod u+w "$out/transfer/"* || exit 2
 cat > "$out/mcp.json" <<JSON
 {"mcpServers": {
   "mcp9x": {"command": "${BOX86_HOME:-$HOME/sw/86box}/tools/vmnet.sh",

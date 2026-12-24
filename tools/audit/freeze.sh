@@ -5,6 +5,9 @@
 # in the directory "audit" of the copy: the configuration of the bridge
 # for each guest, the given files (given.py) and the lists of the saved
 # states of the guests.
+# The configuration names the directory of the file transfers as
+# "transfer", a path relative to the configuration file that agent.sh
+# copies into the directory of a session.
 # The Python environment of the bridge is built once in the copy. Nothing
 # of a session comes from the working tree of the repository.
 #
@@ -73,6 +76,7 @@ procmem = false
 
 [bridge]
 audit_log = "audit.jsonl"
+host_dir = "transfer"
 TOML
 done
 uv sync --quiet --frozen --no-dev --compile-bytecode --project "$snap/bridge" || exit 2

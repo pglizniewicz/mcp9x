@@ -67,7 +67,7 @@ on the guest, and are not published.
 | `quickcheck.sh` | The controls of a copy before a run: `verify.sh`, `promptcheck.py`, `hostcheck.py`, `sentences.py`. |
 | `queue.sh` | Runs tasks on one guest in their order; tries a task with a void session once more. |
 | `task.sh` | One task: restores the saved state, starts the VM, makes the starting state (`pre.py`), runs the session (`agent.sh`), reads the guest (`post.py`), stops the VM, digests the session (`digest.py`). |
-| `agent.sh` | Runs `claude -p` for one task with two MCP servers, the bridge and `host`, and no built-in tool. |
+| `agent.sh` | Runs `claude -p` for one task with two MCP servers, the bridge and `host`, and no built-in tool. The directory of the file transfers of that bridge (`host_dir`) is `transfer` in the directory of the session, with a copy of each given file. |
 | `tasks.py`, `prompt.py` | Read the text of a task from `docs/AUDIT.md` and build the prompt of its session. |
 | `promptcheck.py` | Compares the 30 prompts with a second reading of the document. |
 | `hosttools.py` | The MCP server `host`: the clock of the bridge host and the given files. |
