@@ -13,6 +13,7 @@
  *   MaxRestarts=20      supervisor: restarts one after another before
  *                       it gives up; a worker that has served for 60 s
  *                       starts the count again
+ *   Driver=0            1 = load the driver MCP9X.VXD (driver.c)
  *
  *   [write]             write classes (PLAN.md 6); the first four are off by
  *   Port=0  PhysMem=0   default
@@ -129,6 +130,7 @@ int config_load(void)
         g_cfg.hang_seconds = 2;
     }
     g_cfg.max_restarts = ini_get_u32(text, got, "mcp9x", "MaxRestarts", 20);
+    g_cfg.driver = ini_get_u32(text, got, "mcp9x", "Driver", 0);
 
     if (ini_get_u32(text, got, "write", "Port", 0)) {
         g_cfg.write_classes |= MCP9X_W_PORT;

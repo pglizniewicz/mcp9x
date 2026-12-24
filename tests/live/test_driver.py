@@ -1,22 +1,25 @@
 """The daemon with and without its driver MCP9X.VXD (PLAN.md 4.2.1).
 
 The worker looks for the driver once, when it starts. A test therefore
-puts a file beside MCP9X.EXE, or removes it, and ends the worker with
-DBG_EXIT; the supervisor starts the next one. This needs a debug build of
-the daemon on Windows 9x and the driver in build/ (make vxd); without them
-the tests are skipped. After the tests MCP9X.VXD in that directory is as
-it was before them (the same file or no file), and one more worker has
-started.
+puts files beside MCP9X.EXE, or removes them, and ends the worker with
+DBG_EXIT; the supervisor starts the next one. The files are MCP9X.VXD,
+MCP9X.INI with or without Driver=1 and Log=1, and MCP9XVXD.TRY, the marker
+of a load that did not end. This needs a debug build of the daemon on
+Windows 9x and the driver in build/ (make vxd); without them the tests are
+skipped. After the tests the three files are as they were before them, and
+one more worker has started.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
+import struct
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 import pytest
 from conftest import FIXTURES, seen_in_this_run
@@ -29,10 +32,25 @@ from mcp9x_bridge.client import (
 )
 from mcp9x_bridge.errors import GuestError
 
+if TYPE_CHECKING:
+    from conftest import Guest, GuestRun
+
 ROOT = Path(__file__).resolve().parents[2]
 VXD = ROOT / "build" / "MCP9X.VXD"
 INTERFACE = ROOT / "obj" / "vxdid.h"
 CHUNK = 0x4000
+MARKER = "MCP9XVXD.TRY"
+SUM_SIZE = 40
+NO_SUM = (
+    "not loaded, MCP9X.VXD has no checksum at its end: "
+    "it is damaged or cut off, or its build wrote none"
+)
+WRONG_LENGTH = "not loaded, MCP9X.VXD does not have the length that its checksum names"
+DAMAGED = "not loaded, MCP9X.VXD is damaged: its SHA-256 is not the one at its end"
+# How long a test waits for the lines of a worker in MCP9X.LOG, and how long
+# it waits with Log=0 before it concludes that the log has not changed.
+LOG_WAIT_S = 20.0
+NO_LOG_WAIT_S = 4.0
 # On two systems the driver refused 29 and 47 calls in 20 s.
 RACE_SECONDS = 20
 DRIVER_CAPS = (
@@ -42,6 +60,12 @@ DRIVER_CAPS = (
     | proto.CAP_HW_DISK
     | proto.CAP_HW_IO_SEQ
     | proto.CAP_HARD_RESET
+)
+# At most one of these flags is set.
+DRIVER_HEALTH = (
+    proto.HEALTH_DRIVER_SKIPPED
+    | proto.HEALTH_DRIVER_DAMAGED
+    | proto.HEALTH_DRIVER_FAILED
 )
 
 _T = TypeVar("_T")
@@ -55,6 +79,7 @@ class Daemon:
         self.secret = secret
         self.directory = ""
         self.codec = "cp1252"
+        self.ini = b""
 
     def run(self, step: Callable[[GuestClient], Awaitable[_T]]) -> _T:
         async def main() -> _T:
@@ -66,26 +91,38 @@ class Daemon:
 
         return asyncio.run(main())
 
-    async def read(self, client: GuestClient, name: str) -> bytes | None:
-        """The content of a file in the directory of the daemon, None when it is missing."""
+    async def part(
+        self, client: GuestClient, name: str, offset: int, length: int
+    ) -> tuple[int, bytes] | None:
+        """The size of a file in the directory of the daemon and the bytes from
+        this offset on, None when the file is missing."""
+        payload = fsmsg.pack_fs_read(
+            f"{self.directory}\\{name}", offset, length, self.codec
+        )
+        try:
+            return fsmsg.parse_fs_read(await client.request(proto.FS_READ, payload))
+        except GuestError as error:
+            assert error.status == proto.E_WIN32, error
+            return None
+
+    async def read(
+        self, client: GuestClient, name: str, start: int = 0
+    ) -> bytes | None:
+        """The content of a file in the directory of the daemon from this offset
+        on, None when the file is missing."""
         data = b""
         while True:
-            payload = fsmsg.pack_fs_read(
-                f"{self.directory}\\{name}", len(data), CHUNK, self.codec
-            )
-            try:
-                answer = await client.request(proto.FS_READ, payload)
-            except GuestError as error:
-                assert error.status == proto.E_WIN32, error
+            answer = await self.part(client, name, start + len(data), CHUNK)
+            if answer is None:
                 return None
-            size, part = fsmsg.parse_fs_read(answer)
+            size, part = answer
             data += part
-            if not part or len(data) >= size:
+            if not part or start + len(data) >= size:
                 return data
 
     async def write(self, client: GuestClient, name: str, data: bytes) -> None:
         flags = proto.FS_WRITE_CREATE
-        for offset in range(0, len(data), CHUNK):
+        for offset in range(0, max(len(data), 1), CHUNK):
             part = data[offset : offset + CHUNK]
             payload = fsmsg.pack_fs_write(
                 f"{self.directory}\\{name}", offset, flags, part, self.codec
@@ -116,29 +153,94 @@ class Daemon:
                     pytest.fail(f"no session with the next worker in 60 s: {exc}")
             await asyncio.sleep(0.25)
 
-    def start_with(self, driver: bytes | None) -> tuple[int, list[str]]:
-        """Starts a worker beside this driver file. Returns the capabilities
-        of its hello and what it wrote to the log about the driver."""
+    async def put(self, client: GuestClient, name: str, data: bytes | None) -> None:
+        """Writes a file in the directory of the daemon; None deletes it."""
+        if data is not None:
+            await self.write(client, name, data)
+        elif await self.read(client, name) is not None:
+            await self.delete(client, name)
+        assert await self.read(client, name) == data
+
+    def ini_with(self, line: bytes, log: bool = True) -> bytes:
+        """Returns MCP9X.INI of the guest with this line for the driver, and
+        with or without the log file."""
+        text = re.sub(rb"(?im)^(Driver|Log)=.*\r?\n", b"", self.ini)
+        text, count = re.subn(
+            rb"(?im)^(\[mcp9x\][^\r\n]*\r?\n)",
+            lambda match: match[1] + line + (b"Log=1\r\n" if log else b"Log=0\r\n"),
+            text,
+            count=1,
+        )
+        assert count == 1, "MCP9X.INI has no section [mcp9x]"
+        return text
+
+    def start_with(
+        self,
+        driver: bytes | None,
+        line: bytes = b"Driver=1\r\n",
+        marker: bytes | None = None,
+        log: bool = True,
+    ) -> tuple[int, list[str]]:
+        """Starts a worker beside this driver file, with this line in
+        MCP9X.INI, with or without a marker, and with or without the log.
+        Returns the capabilities of its hello and what it wrote to the log
+        about the driver."""
 
         async def step(client: GuestClient) -> tuple[int, list[str]]:
             await client.connect()
-            if driver is not None:
-                await self.write(client, "MCP9X.VXD", driver)
-            elif await self.read(client, "MCP9X.VXD") is not None:
-                await self.delete(client, "MCP9X.VXD")
-            assert await self.read(client, "MCP9X.VXD") == driver
-            await self.next_worker(client)
-            assert client.session is not None
-            # The io worker writes the lines to the file a moment later.
-            await asyncio.sleep(1.0)
-            log = await self.read(client, "MCP9X.LOG")
-            assert log is not None, "the daemon has no MCP9X.LOG"
-            text = log.decode(self.codec, "replace")
-            last = text[text.rindex("worker: start") :]
-            assert await client.ping(b"back") == b"back"
-            return client.session.caps, re.findall(r"driver: (.*?)\r?\n", last)
+            await self.put(client, "MCP9X.VXD", driver)
+            await self.put(client, "MCP9X.INI", self.ini_with(line, log))
+            await self.put(client, MARKER, marker)
+            return await self.start(client, log)
 
         return self.run(step)
+
+    def start_again(self) -> tuple[int, list[str]]:
+        """Starts a worker without changing the files."""
+
+        async def step(client: GuestClient) -> tuple[int, list[str]]:
+            await client.connect()
+            return await self.start(client)
+
+        return self.run(step)
+
+    def look(self) -> tuple[bytes | None, int]:
+        """Returns the marker and what SYS_HEALTH reports about the driver."""
+
+        async def step(client: GuestClient) -> tuple[bytes | None, int]:
+            await client.connect()
+            flags = (await client.health())["flags"]
+            assert isinstance(flags, int)
+            marker = await self.read(client, MARKER)
+            return marker, flags & DRIVER_HEALTH
+
+        return self.run(step)
+
+    async def start(
+        self, client: GuestClient, log: bool = True
+    ) -> tuple[int, list[str]]:
+        # The log of a guest can have megabytes, so only its new part is read.
+        before = await self.part(client, "MCP9X.LOG", 0, 1) or (0, b"")
+        await self.next_worker(client)
+        assert client.session is not None
+        # The io worker writes the lines later; on Windows 98 SE that took more
+        # than 1 s. They are complete when two reads return the same.
+        text = ""
+        deadline = time.monotonic() + (LOG_WAIT_S if log else NO_LOG_WAIT_S)
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+            new = await self.read(client, "MCP9X.LOG", before[0]) or b""
+            last, text = text, new.decode(self.codec, "replace")
+            if log and text == last and re.search(r"(?s)worker: start.*driver: ", text):
+                break
+        assert await client.ping(b"back") == b"back"
+        if not log:
+            # The supervisor and the worker before this one can still write.
+            assert "worker: start" not in text, "a worker wrote to MCP9X.LOG with Log=0"
+            return client.session.caps, []
+        assert "worker: start" in text, "the new worker wrote nothing to MCP9X.LOG"
+        last = text[text.rindex("worker: start") :]
+        return client.session.caps, re.findall(r"driver: (.*?)\r?\n", last)
 
 
 @pytest.fixture(scope="module")
@@ -147,7 +249,7 @@ def daemon(guest_address: tuple[str, int], secret: bytes) -> Iterator[Daemon]:
         pytest.skip("build/ has no MCP9X.VXD (make vxd)")
     daemon = Daemon(guest_address, secret)
 
-    async def look(client: GuestClient) -> bytes | None | str:
+    async def look(client: GuestClient) -> list[bytes | None] | str:
         session = await client.connect()
         if not session.caps & proto.CAP_WIN9X:
             return "the guest is not Windows 9x (no CAP_WIN9X)"
@@ -155,15 +257,30 @@ def daemon(guest_address: tuple[str, int], secret: bytes) -> Iterator[Daemon]:
             return "the daemon is not a debug build (no CAP_DEBUG)"
         daemon.codec = session.ansi_codec
         daemon.directory = str((await client.sysinfo())["exe_path"]).rpartition("\\")[0]
-        return await daemon.read(client, "MCP9X.VXD")
+        return [await daemon.read(client, name) for name in names]
 
+    names = ("MCP9X.VXD", "MCP9X.INI", MARKER)
     found = daemon.run(look)
     if isinstance(found, str):
         pytest.skip(found)
+    assert found[1] is not None, "the daemon has no MCP9X.INI"
+    daemon.ini = found[1]
+
+    async def restore(client: GuestClient) -> None:
+        await client.connect()
+        for name, data in zip(names, found, strict=True):
+            await daemon.put(client, name, data)
+        await daemon.next_worker(client)
+
     try:
         yield daemon
     finally:
-        daemon.start_with(found)
+        daemon.run(restore)
+
+
+def signed(body: bytes) -> bytes:
+    """A file with the checksum that tools/vxdfix.py appends to a driver."""
+    return body + b"M9XS" + struct.pack("<I", len(body)) + hashlib.sha256(body).digest()
 
 
 def interface() -> bytes:
@@ -173,10 +290,39 @@ def interface() -> bytes:
     return int(match[1], 16).to_bytes(4, "little")
 
 
-def test_without_the_file_the_daemon_has_the_minimal_profile(daemon: Daemon) -> None:
+def explained(guest_run: GuestRun, *words: str) -> None:
+    """sys_health of the bridge has these words, and the state is ok."""
+
+    async def scenario(guest: Guest) -> None:
+        health = await guest.call("sys_health")
+        assert health["state"] == "ok"
+        assert [word for word in words if word not in health["detail"]] == []
+
+    guest_run(scenario)
+
+
+@pytest.mark.parametrize("line", [b"", b"Driver=0\r\n"])
+def test_without_the_setting_the_driver_is_not_loaded(
+    daemon: Daemon, line: bytes
+) -> None:
+    """The daemon does not load a driver only because its file is there."""
+    caps, log = daemon.start_with(VXD.read_bytes(), line)
+    assert not caps & DRIVER_CAPS
+    assert log == ["none, MCP9X.INI does not have Driver=1"]
+    assert daemon.look() == (None, 0)
+
+
+def test_without_the_file_the_daemon_has_the_minimal_profile(
+    daemon: Daemon, guest_run: GuestRun
+) -> None:
     caps, log = daemon.start_with(None)
     assert not caps & DRIVER_CAPS
     assert log == ["none, the directory of the daemon has no MCP9X.VXD"]
+    assert daemon.look() == (None, proto.HEALTH_DRIVER_FAILED)
+    caps, _ = daemon.start_with(None, log=False)
+    assert not caps & DRIVER_CAPS
+    assert daemon.look() == (None, proto.HEALTH_DRIVER_FAILED)
+    explained(guest_run, "MCP9X.INI has Driver=1", "of the same build", "Log=1")
 
 
 def test_the_worker_loads_the_driver_beside_the_program(daemon: Daemon) -> None:
@@ -187,32 +333,107 @@ def test_the_worker_loads_the_driver_beside_the_program(daemon: Daemon) -> None:
     assert log == [
         f"loaded by the daemon, interface 0x{interface()[::-1].hex().upper()}"
     ]
+    assert daemon.look() == (None, 0), "the marker of the load is still there"
+
+
+def test_after_a_load_that_did_not_end_the_driver_is_not_loaded(
+    daemon: Daemon,
+) -> None:
+    """A marker beside MCP9X.EXE means that an earlier load did not end.
+    The driver of the test is a good one, so only the marker keeps the
+    daemon from loading it. The daemon does not load the driver at this
+    start and at the next one, until the marker is deleted."""
+    marker = b"MCP9X.VXD is being loaded.\r\n"
+    for again in (False, True):
+        if again:
+            caps, log = daemon.start_again()
+        else:
+            caps, log = daemon.start_with(VXD.read_bytes(), marker=marker)
+        assert not caps & DRIVER_CAPS
+        assert log == [
+            "not loaded, MCP9XVXD.TRY exists: an earlier load of MCP9X.VXD did not end",
+            "to load it at the next start, delete MCP9XVXD.TRY",
+        ]
+        assert daemon.look() == (marker, proto.HEALTH_DRIVER_SKIPPED)
+    caps, _ = daemon.start_with(VXD.read_bytes())
+    assert caps & DRIVER_CAPS == proto.CAP_VXD_DYNAMIC
+    assert daemon.look() == (None, 0)
+
+
+def test_an_empty_marker_does_not_stop_a_load(daemon: Daemon) -> None:
+    """The daemon empties the marker before it deletes it. When the power
+    fails between the two, the disk has an empty marker of a load that ended."""
+    caps, log = daemon.start_with(VXD.read_bytes(), marker=b"")
+    assert caps & DRIVER_CAPS == proto.CAP_VXD_DYNAMIC
+    assert len(log) == 1
+    assert daemon.look() == (None, 0)
 
 
 def test_a_driver_of_another_build_is_not_used(daemon: Daemon) -> None:
     """The daemon loads a driver with another interface, requests its version
     and closes it. The next worker loads the right one, so the wrong one did
-    not stay in memory."""
+    not stay in memory. No marker stays: Windows did not stop."""
     data = VXD.read_bytes()
     own = interface()
     other = bytes(b ^ 0xFF for b in own)
-    assert data.count(own) >= 1
-    caps, log = daemon.start_with(data.replace(own, other))
+    body = data[:-SUM_SIZE]
+    assert signed(body) == data
+    assert body.count(own) >= 1
+    caps, log = daemon.start_with(signed(body.replace(own, other)))
     assert not caps & DRIVER_CAPS
     number, right = (value[::-1].hex().upper() for value in (other, own))
     assert log == [
         f"not used, it is of another build, with the interface 0x{number}",
         f"the interface of this daemon is 0x{right}",
     ]
+    assert daemon.look() == (None, proto.HEALTH_DRIVER_FAILED)
     caps, _ = daemon.start_with(data)
     assert caps & DRIVER_CAPS == proto.CAP_VXD_DYNAMIC
+    assert daemon.look() == (None, 0)
+
+
+@pytest.mark.parametrize("change", ["no checksum", "cut off", "shorter", "one bit"])
+def test_a_damaged_driver_file_is_not_loaded(
+    daemon: Daemon, guest_run: GuestRun, change: str
+) -> None:
+    """The daemon compares the file with the checksum at its end before it
+    writes the marker and before Windows opens the file. Three of the changes
+    do not keep Windows from loading the driver: a control build without the
+    comparison loaded these files. "cut off" takes away a part of the driver
+    and was not tried with that build.
+    With Log=0 the flag of SYS_HEALTH is the only sign, and sys_health of the
+    bridge explains it."""
+    data = VXD.read_bytes()
+    body, end = data[:-SUM_SIZE], data[-SUM_SIZE:]
+    if change == "no checksum":
+        file, reason = body, NO_SUM
+    elif change == "cut off":
+        file, reason = data[: len(data) // 2], NO_SUM
+    elif change == "shorter":
+        file, reason = body[:-8] + end, WRONG_LENGTH
+    else:
+        at = body.index(bytes(64)) + 32  # in the zeros that fill a page
+        file, reason = body[:at] + b"\x01" + body[at + 1 :] + end, DAMAGED
+    caps, log = daemon.start_with(file)
+    assert not caps & DRIVER_CAPS
+    assert log == [reason]
+    assert daemon.look() == (None, proto.HEALTH_DRIVER_DAMAGED)
+    caps, _ = daemon.start_with(file, log=False)
+    assert not caps & DRIVER_CAPS
+    assert daemon.look() == (None, proto.HEALTH_DRIVER_DAMAGED)
+    explained(guest_run, "does not match the checksum", "copy MCP9X.VXD")
 
 
 def test_a_file_that_is_no_driver_is_not_loaded(daemon: Daemon) -> None:
-    caps, log = daemon.start_with(b"This is no driver.\r\n" * 20)
+    """The file has a correct checksum, so Windows is asked to load it."""
+    caps, log = daemon.start_with(signed(b"This is no driver.\r\n" * 20))
     assert not caps & DRIVER_CAPS
     assert len(log) == 1
     assert log[0].startswith("none, Windows did not load MCP9X.VXD, error ")
+    assert daemon.look() == (None, proto.HEALTH_DRIVER_FAILED)
+    # The next worker tries again.
+    assert daemon.start_again() == (caps, log)
+    assert daemon.look() == (None, proto.HEALTH_DRIVER_FAILED)
     seen_in_this_run(log[0])
 
 

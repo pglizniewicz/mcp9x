@@ -182,6 +182,26 @@ Request: empty. Response, 36 bytes:
 | `tick` | `u32` | `GetTickCount()` |
 | `last_exit` | `u32` | exit code of the previous worker process, 0 when there was none |
 
+A daemon on Windows 9x whose `MCP9X.INI` has `Driver=1` and that works
+without the driver has one of three flags. The flag stays set until the
+worker ends; the next worker checks everything again.
+
+* `HEALTH_DRIVER_SKIPPED`: the worker found the file `MCP9XVXD.TRY` with
+  contents beside `MCP9X.EXE`, or could not open that file, and therefore
+  did not load the driver. A file with contents shows that an earlier load
+  did not end: Windows stopped, the machine lost power, or the worker was
+  ended during the load. The next workers do not load the driver either,
+  until the file has been deleted.
+* `HEALTH_DRIVER_DAMAGED`: `MCP9X.VXD` does not match the checksum at its
+  end, or has none. The worker did not load it.
+* `HEALTH_DRIVER_FAILED`: the worker has no driver for any other reason.
+  `MCP9X.VXD` is missing or cannot be read, Windows did not load it, the
+  driver did not return its version or is of another build, or
+  `MCP9XVXD.TRY` could not be written.
+
+With `Log=1` the log has the exact reason, with the Win32 error code when a
+call of Windows failed.
+
 ### `SYS_SYSINFO` (0x0005)
 
 Request: empty. Response: values read once when the worker started.

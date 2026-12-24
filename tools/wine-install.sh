@@ -20,7 +20,8 @@
 #      the box does not say "not running".
 #   3. /install, /install again while that daemon runs (the daemon that
 #      listens afterwards is a new one), /stop, a start of the program,
-#      /uninstall
+#      /uninstall. /install and /uninstall delete MCP9XVXD.TRY, the marker
+#      of a load of the driver that did not end; /stop does not
 #   4. /stop and a new start while the box of /install is still open
 #
 # The windows need a display: run the script through tools/headless.sh.
@@ -373,8 +374,10 @@ end_all
 echo "wine-install: 3. /install, /install again, /stop, a start, /uninstall"
 ini "Log=1"
 rm -f "$RUN/MCP9X.LOG"
+echo "left by a test" > "$RUN/MCP9XVXD.TRY"
 run /install /quiet
 is "exit status 0" [ "$code" -eq 0 ]
+is "/install has deleted MCP9XVXD.TRY" [ ! -e "$RUN/MCP9XVXD.TRY" ]
 is "the RunServices value is written" value_set
 is "the daemon listens when /install returns" port_open
 is "two processes of MCP9X.EXE run: the supervisor and the worker" [ "$(daemons)" -eq 2 ]
@@ -385,7 +388,9 @@ is "the daemon listens when the second /install returns" port_open
 is "the second /install started a daemon: MCP9X.LOG has two starts of a worker" starts 2
 sleep 3
 is "the daemon still listens 3 s later" port_open
+echo "left by a test" > "$RUN/MCP9XVXD.TRY"
 run /stop
+is "/stop has not deleted MCP9XVXD.TRY" [ -e "$RUN/MCP9XVXD.TRY" ]
 is "/stop: exit status 0" [ "$code" -eq 0 ]
 is "nothing listens when /stop returns" port_closed
 is "the RunServices value is still there" value_set
@@ -393,6 +398,7 @@ wine "$RUN/MCP9X.EXE" &
 is "the program started again listens" port_comes
 run /uninstall /quiet
 is "/uninstall: exit status 0" [ "$code" -eq 0 ]
+is "/uninstall has deleted MCP9XVXD.TRY" [ ! -e "$RUN/MCP9XVXD.TRY" ]
 is "no RunServices value" no_value
 is "nothing listens when /uninstall returns" port_closed
 wait

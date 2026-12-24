@@ -495,6 +495,7 @@ int cmd_install(int quiet)
         tell(quiet, "The RunServices value could not be written.", MB_ICONSTOP);
         return 1;
     }
+    driver_marker_delete();     /* the next worker loads the driver again */
     /* A daemon that runs is this program from an earlier start or a copy
        in another directory. It is stopped, so that the program that runs
        after /install is the program that the RunServices value names. */
@@ -554,12 +555,14 @@ int cmd_uninstall(int quiet)
     HWND status;
     int stopped;
 
+    config_load();              /* sets g_exe_dir; the settings are not used */
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, s_run_key, 0, KEY_WRITE, &key) == ERROR_SUCCESS) {
         RegDeleteValueA(key, s_run_value);
         RegCloseKey(key);
     }
     status = daemon_exists() ? status_open(quiet, "Stopping MCP9X...") : NULL;
     stopped = stop_daemon(status) == 0;
+    driver_marker_delete();
     status_close(status);
     tell(quiet, stopped ? "MCP9X is stopped and will not start with Windows."
                         : "MCP9X will not start with Windows, but it is still running. "

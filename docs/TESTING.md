@@ -8564,8 +8564,11 @@ unloaded like one with a single object.
 The driver has one control code, `MCP9X_IOCTL_GET_VERSION`. The worker
 opens `\\.\MCP9X` when it starts, loads the file beside `MCP9X.EXE` when
 that fails, asks for the version, and sets `CAP_VXD_DYNAMIC` or
-`CAP_VXD_STATIC`. `tests/live/test_driver.py` runs these cases on a guest;
-it ends the worker with `DBG_EXIT` before each of them:
+`CAP_VXD_STATIC`. The build of this section (`fe1931a`) loads the file
+whenever it is there; later builds do that only with `Driver=1` in `MCP9X.INI`
+("Phase 4, step 3: the guard against a driver that stops Windows").
+`tests/live/test_driver.py` ran these cases on a guest; it ended the
+worker with `DBG_EXIT` before each of them:
 
 | File beside `MCP9X.EXE` | Hello | Log line, after "driver: " |
 | :--- | :--- | :--- |
@@ -8624,3 +8627,192 @@ them, and with each of them both guests stopped responding:
   Windows 95 retail had restarted when the screen was captured; Windows 98
   SE still showed the desktop. The report of `VXDCALL.EXE` could not be
   read, so it is not known which call caused it.
+
+## Phase 4, step 3: the guard against a driver that stops Windows (2026-12-24)
+
+The daemon starts with Windows. A driver that stops Windows while it is
+loaded would therefore stop every start, and nobody could remove it over
+the network. `PLAN.md` 4.2.1 describes the guard: the worker writes
+`MCP9XVXD.TRY` (the marker) to the disk before the load, and empties and
+deletes it when Windows has returned from the load. A worker that finds the
+marker with contents when it starts loads no driver and sets
+`HEALTH_DRIVER_SKIPPED`.
+
+`tests/live/test_driver.py` has the cases in which Windows keeps running.
+`tools/loadguard_run.py` has the cases in which Windows stops. Three
+drivers for them are built from `src/fixtures/vxdhang.asm`:
+
+* `hang` loops with the interrupts disabled at `SYS_DYNAMIC_DEVICE_INIT`.
+  The picture of the desktop stays, and the guest does not respond.
+* `fault` reads the address FFFFFFF0h at the same message. The guests show
+  the blue screen "A fatal exception 0E has occurred ... in VXD MCP9X(01)",
+  and the Polish one shows the same text in Polish. Windows then waits for a
+  key.
+* `exit` can be opened and returns error 50 to the request for its version.
+  The daemon then closes it, and the driver loops with the interrupts
+  disabled at `SYS_DYNAMIC_DEVICE_EXIT`.
+
+The tool writes the driver and `Driver=1`, waits 10 s, and ends the
+worker, so that the next worker loads the driver. When no daemon has
+answered for 30 s, the VM is power cycled, and later a second time:
+
+    ~/sw/86box/tools/start-auto.sh win98se-p55t2p4-mcp9x
+    ~/sw/86box/tools/vmnet.sh exec uv run --project bridge python \
+        tools/loadguard_run.py --guest 10.0.9.98 --vm win98se-p55t2p4-mcp9x \
+        build/fixtures/hang/MCP9X.VXD
+
+Without the last argument the tool loads the right driver. Three times it
+ends the worker and power cycles the VM as soon as the next worker has
+answered.
+
+The tool measures how long it waits for an answer in emulated time, which
+the emulator reports, and prints the time of the host beside it. Its fixed
+pauses, for example the 10 s before the load, are time of the host. On a
+busy host the emulator is slower than the machine that it emulates: samples
+of three guests that ran at the same time were between 22 and 100 % of the
+full speed. The first series of trials used the clock of the host: all
+trials with the three bad drivers and with the first three control builds,
+and 8 of the 31 power cycles with the right driver. The daemon of that
+series had another text in one log line; the code of the guard was the same.
+
+Results on Windows 95 retail and on the English and the Polish Windows
+98 SE:
+
+* With each of the three drivers no daemon answered in the 30 s after the
+  load. After each of the two power cycles the daemon answered, without a
+  driver, with `HEALTH_DRIVER_SKIPPED`, and with the marker, the bad driver
+  and `Driver=1` still in place. The daemon answered 23 to 56 s after the
+  power cycle.
+* After the marker was deleted and the bad driver was replaced by the right
+  one, the next worker loaded it in seven of the nine trials. In the other
+  two, both on the Polish Windows 98 SE, the file differed from what the
+  tool had written, and the daemon did not load it (next section).
+* With the right driver the VM was power cycled 31 times: 6 times each on
+  Windows 95 retail and the English Windows 98 SE, and 19 times on the
+  Polish one. After each of them the daemon loaded the driver again. In 29
+  of the 31 starts it answered, after 22 to 64 s. 18 of the power cycles
+  came 1.1 to 1.3 s after the previous worker had ended (3, 3 and 12 on the
+  three guests), and the other 13 after 1.9 to 3.3 s. The table of the
+  deletion below shows why this time matters.
+* In the other two starts, both on the Polish Windows 98 SE, no daemon
+  answered in 180 s. `MCP9X.LOG`, read from the image afterwards, shows that
+  the daemon had loaded the driver and listened. In these two starts the
+  worker had started at the ticks 21727 and 22813. After the other 17 power
+  cycles of that guest it started between the ticks 10763 and 12247. In one
+  of the two starts the state of the network was saved with
+  `tools/noanswer.sh`: the guest had an address from the DHCP server, but it
+  sent no frame during `ping` and `ipconfig /renew_all`. The cause is not
+  known (`PLAN.md` section 10, item 26).
+
+For each part of the guard, a control build without that part was tried. The
+first three builds ran once on each of the three guests, with the same
+result:
+
+| Control build | Driver | After the power cycle |
+| :--- | :--- | :--- |
+| no marker is written | `hang` | no daemon answers in 100 s |
+| the marker is written without `FlushFileBuffers` | `hang` | no daemon answers in 100 s, and the marker is not in the directory |
+| the marker is deleted before the handle of the driver is closed | `exit` | no daemon answers in 100 s |
+
+So closing the file does not write the marker to the disk.
+
+Two more builds leave out a part of the deletion. They were tried with the
+right driver. The daemon must then have the driver after the power cycle.
+When the old marker with its 28 bytes is still on the disk, the daemon does
+not load the driver and sets `HEALTH_DRIVER_SKIPPED`:
+
+| Control build | Power cycle after the previous worker had ended | The old marker was still on the disk |
+| :--- | :--- | :--- |
+| the marker is deleted without being emptied first | 1.1 to 1.3 s | in 6 of 6 trials, 2 on each guest |
+| the marker is emptied and deleted without `FlushFileBuffers` | 1.1 to 1.3 s | in 7 of 7 trials, at least 2 on each guest |
+| the marker is emptied and deleted without `FlushFileBuffers` | 2.1 and 2.2 s | in 0 of 2 trials, on the Polish Windows 98 SE |
+
+In six earlier trials of the first of these builds the power cycle came 2 to
+5 s after the worker had ended, by the clock of the host. The old marker was
+still on the disk in five of them, and not in one of the two on the English
+Windows 98 SE.
+
+Windows writes a deletion to the disk by itself after a while, so the result
+depends on the time between the load and the power cycle. The tool therefore
+pauses only 0.05 s between two attempts to reach the next worker, and power
+cycles the VM as soon as it answers. A guard that deletes the marker without
+emptying it can therefore disable the driver when the power fails soon after
+a good load. With the build that empties the marker first, a marker of 0
+bytes was in the directory after the `fault` trial on the Polish Windows 98
+SE; such a marker does not prevent a load.
+
+`tests/live/test_driver.py` ran against two more control builds on Windows
+95 retail and Windows 98 SE. In the build that keeps the marker after a
+failure from which Windows has returned, the tests of a driver of another
+build and of a file that is no driver failed. In the build in which an empty
+marker prevents a load, the test of the empty marker failed.
+
+### A damaged driver file after resets without ScanDisk
+
+In one of the first trials on the Polish Windows 98 SE the right driver was
+loaded at the end, but the request for its version failed with error 50,
+"unknown control code". Three of the next trials on that guest gave the
+same result, and in them the file that was read back from the guest
+differed from the written one. In the first of the three the difference was
+in the second cluster of the file, and on the image of that guest
+`mshowfat` showed the same cluster for `C:\MCP9X\MCP9X.VXD` and
+`C:\WINDOWS\APPLOG\APPLOG.ind`. The differing bytes begin with the text
+`APPLOG1.1`. The table of control codes is at the offset 4556 of the driver
+file, in its second cluster of 4096 bytes. Thirty loads one after the other
+on a guest that had not been reset all succeeded.
+
+The test guests start without ScanDisk (`AutoScan=0`), so nothing repaired
+the file system after the resets of the trial. Probably a cluster of
+`APPLOG.ind` was marked as free then, and Windows allocated it to the
+driver file. A guest that has been reset in such a trial is therefore
+restored from its saved state before it is used again, or its image is
+checked with `fsck.vfat -n` while the VM is stopped. Otherwise the next run
+starts with the damaged file system.
+
+### The checksum of the driver file
+
+Windows loaded the damaged file into Ring 0. In that file only the table of
+control codes was wrong. A file with a damaged page of code can stop Windows.
+`tools/vxdfix.py` therefore appends 40 bytes to every driver of the build:
+`M9XS`, the length of the file before them and the SHA-256 of that part. The
+worker compares them with the file before it writes the marker and before
+Windows opens the file (`src/daemon/vxdsum.c`).
+
+Windows loads a file with these 40 bytes. `tests/live/test_driver.py`
+passes with such a driver on Windows 95 retail and Windows 98 SE, including
+the calls and the race of "Wrong calls of the driver". The drivers of
+`tools/loadguard_run.py` also have the 40 bytes, and they still stop the
+three guests.
+
+`test_a_damaged_driver_file_is_not_loaded` writes four damaged files. The
+table has the log line, after "driver: not loaded, MCP9X.VXD ":
+
+| File | Log line |
+| :--- | :--- |
+| without the 40 bytes | `has no checksum at its end: it is damaged or cut off, or its build wrote none` |
+| the first half | the same |
+| 8 bytes before the checksum left out | `does not have the length that its checksum names` |
+| one bit changed in the zeros after the code | `is damaged: its SHA-256 is not the one at its end` |
+
+The 40 bytes are in the last cluster. A file whose last cluster has other
+contents therefore gives the first line too, as in the two trials above in
+which the daemon did not load the damaged file.
+
+A control build of the daemon that ignores the result of the comparison
+loads the first, the third and the fourth file, and the test fails. The
+first half was not tried with it, because Windows could then run a part of
+a driver.
+
+### A missing driver without a log
+
+`MCP9X.INI` has `Log=0` by default, so no log records why a daemon with
+`Driver=1` works without the driver. `SYS_HEALTH` then has one of three
+flags (`docs/PROTOCOL.md`), and `sys_health` of the bridge explains it.
+`tests/live/test_driver.py` checks the flag in each of its cases except the
+two that run `VXDCALL.EXE`. With each
+of the four damaged files, and without a driver file, it starts a worker a
+second time with `Log=0` and checks the flag and the text of
+`sys_health`. A control build of the daemon that does not set
+`HEALTH_DRIVER_DAMAGED` and `HEALTH_DRIVER_FAILED` fails seven tests: the
+four damaged files, the missing file, the driver of another build and the
+file that is no driver.

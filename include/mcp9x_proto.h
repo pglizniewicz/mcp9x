@@ -79,6 +79,9 @@
 #define MCP9X_HEALTH_EXEC_FULL     0x0008        /* every exec thread is occupied */
 #define MCP9X_HEALTH_COM_BUSY      0x0010        /* a COM call still runs after its request was answered E_TIMEOUT or its session ended, or objects of an ended session are being released */
 #define MCP9X_HEALTH_COM_RESULT    0x0020        /* a late result that no COM_RESULT has returned yet */
+#define MCP9X_HEALTH_DRIVER_SKIPPED 0x0040       /* the driver was not loaded, because an earlier load of it did not end */
+#define MCP9X_HEALTH_DRIVER_DAMAGED 0x0080       /* the driver was not loaded, because its file has no checksum or does not match it */
+#define MCP9X_HEALTH_DRIVER_FAILED 0x0100        /* MCP9X.INI has Driver=1, and the daemon has no driver for another reason */
 
 #define MCP9X_UI_TREE_VISIBLE_ONLY 0x0001        /* skip windows that are not visible */
 #define MCP9X_UI_TREE_NO_TEXT      0x0002        /* do not read window text */

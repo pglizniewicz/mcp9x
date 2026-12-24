@@ -1,6 +1,7 @@
 /*
  * test_core.c - host tests of the plain C modules of the daemon:
- * sha256.c, auth.c, frame.c, ini.c, buf.c, comwire.c.
+ * sha256.c, auth.c, frame.c, ini.c, buf.c, comwire.c, instwait.c,
+ * vxdsum.c, and of ioctl.c of the driver.
  *
  * Usage: test_core VECTOR_DIR      (tests/vectors)
  * Built with gcc -fsanitize=address,undefined by "make hosttest".
@@ -18,6 +19,7 @@
 #include "instwait.h"
 #include "ioctl.h"
 #include "sha256.h"
+#include "vxdsum.h"
 
 static int s_checks;
 static int s_failed;
@@ -613,6 +615,35 @@ static void test_instwait(void)
     CHECK(inst_seconds_left(40000, 30000) == 0);
 }
 
+/* The checksum of a file that holds "abc" (the hash is the example of
+   FIPS 180-4), then the same with each byte changed in turn. */
+static void test_vxdsum(void)
+{
+    static const u8 end[VXDSUM_SIZE] = {
+        'M',  '9',  'X',  'S',  3,    0,    0,    0,    0xBA, 0x78, 0x16, 0xBF, 0x8F, 0x01,
+        0xCF, 0xEA, 0x41, 0x41, 0x40, 0xDE, 0x5D, 0xAE, 0x22, 0x23, 0xB0, 0x03, 0x61, 0xA3,
+        0x96, 0x17, 0x7A, 0x9C, 0xB4, 0x10, 0xFF, 0x61, 0xF2, 0x00, 0x15, 0xAD
+    };
+    u8 bad[VXDSUM_SIZE], hash[SHA256_SIZE];
+    Sha256 sum;
+    u32 i;
+
+    sha256_init(&sum);
+    sha256_update(&sum, "abc", 3);
+    sha256_final(&sum, hash);
+    CHECK(vxdsum_check(end, 3, hash) == VXDSUM_OK);
+    CHECK(vxdsum_check(end, 2, hash) == VXDSUM_LENGTH);
+    CHECK(vxdsum_check(end, 4, hash) == VXDSUM_LENGTH);
+    for (i = 0; i < VXDSUM_SIZE; i++) {
+        memcpy(bad, end, sizeof(bad));
+        bad[i] ^= 0x01;
+        CHECK(vxdsum_check(bad, 3, hash) ==
+              (i < 4 ? VXDSUM_NONE : i < 8 ? VXDSUM_LENGTH : VXDSUM_DAMAGED));
+    }
+    hash[31] ^= 0x80;
+    CHECK(vxdsum_check(end, 3, hash) == VXDSUM_DAMAGED);
+}
+
 /* The checks of a device control call in the driver (src/vxd/ioctl.c). */
 static void test_ioctl(void)
 {
@@ -716,6 +747,7 @@ int main(int argc, char **argv)
     test_comvalues(dir);
     test_comwire();
     test_instwait();
+    test_vxdsum();
     test_ioctl();
     printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;

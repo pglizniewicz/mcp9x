@@ -73,6 +73,9 @@ health IO_BUSY      0x0004 -- an abandoned io job is still running
 health EXEC_FULL    0x0008 -- every exec thread is occupied
 health COM_BUSY     0x0010 -- a COM call still runs after its request was answered E_TIMEOUT or its session ended, or objects of an ended session are being released
 health COM_RESULT   0x0020 -- a late result that no COM_RESULT has returned yet
+health DRIVER_SKIPPED 0x0040 -- the driver was not loaded, because an earlier load of it did not end
+health DRIVER_DAMAGED 0x0080 -- the driver was not loaded, because its file has no checksum or does not match it
+health DRIVER_FAILED  0x0100 -- MCP9X.INI has Driver=1, and the daemon has no driver for another reason
 
 # UI_WINDOW_TREE: request flags and node flags.
 const UI_TREE_VISIBLE_ONLY 0x0001 -- skip windows that are not visible

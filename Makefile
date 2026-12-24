@@ -19,7 +19,8 @@
 #   make fixtures    HANG16.EXE, HANG32.EXE, NETPROBE.EXE, MODALSRV.EXE,
 #                    TESTSRV.DLL, MODALCLI.EXE, COMPROBE.EXE,
 #                    PORTHOLD.EXE, VXDCALL.EXE, VXDLOAD.EXE and
-#                    MCPPROBE.VXD in build/fixtures
+#                    MCPPROBE.VXD in build/fixtures, and three drivers that
+#                    stop Windows in build/fixtures/hang, /fault and /exit
 #   make guestkit    build/mcp9x-kit.iso: the daemon, the driver, the
 #                    fixtures and the files of tests/guest, to mount as a
 #                    CD in a Windows 9x guest
@@ -78,6 +79,9 @@ FIXTURES = $(FIX)/HANG16.EXE $(FIX)/HANG32.EXE $(FIX)/NETPROBE.EXE \
            $(FIX)/MODALSRV.EXE $(FIX)/TESTSRV.DLL $(FIX)/MODALCLI.EXE \
            $(FIX)/COMPROBE.EXE $(FIX)/PORTHOLD.EXE $(FIX)/MCPPROBE.VXD \
            $(FIX)/VXDCALL.EXE $(FIX)/VXDLOAD.EXE
+# Drivers that stop Windows while they are loaded or unloaded. They have the
+# file name of the driver itself, so they are not in the guest kit.
+BADVXDS  = $(FIX)/hang/MCP9X.VXD $(FIX)/fault/MCP9X.VXD $(FIX)/exit/MCP9X.VXD
 
 # The flags for a VxD build 32-bit code for Ring 0 without the C runtime
 # (-zl) and without stack probes (-s).
@@ -95,7 +99,7 @@ KIT      = build/mcp9x-kit.iso
 # OTHER_MODS.
 NET_MODS   = net transport_tcp frame auth sha256 nonce buf mem jobs log sys \
              dbg_net globals hw_port
-OTHER_MODS = main super worker config ini sysinfo driver threads routes dbg \
+OTHER_MODS = main super worker config ini sysinfo driver vxdsum threads routes dbg \
              fs reg proc ui uiinput hw_vol com comvar comwire instwait
 MODS       = $(NET_MODS) $(OTHER_MODS)
 
@@ -199,6 +203,19 @@ $(VXD): $(VXD_OBJS) tools/vxdfix.py Makefile | build
 	    file { $(VXD_OBJS) }
 	$(PYTHON) -I tools/vxdfix.py $@
 
+# tools/loadguard_run.py: does a driver that stops Windows during its load
+# or its unload stop the next start of Windows too?
+$(FIX)/hang/MCP9X.VXD: AFLAGS_BAD =
+$(FIX)/fault/MCP9X.VXD: AFLAGS_BAD = -dFAULT
+$(FIX)/exit/MCP9X.VXD: AFLAGS_BAD = -dEXITHANG
+$(BADVXDS): src/fixtures/vxdhang.asm tools/vxdfix.py | obj/fix $(FIX)
+	@test -x $(WATCOM)/binl64/wasm || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
+	mkdir -p $(@D)
+	$(AS) -q $(AFLAGS_BAD) -fo=obj/fix/vxd$(notdir $(@D)).obj $<
+	$(LD) option quiet format windows vxd dynamic name $@ option nodefaultlibs \
+	    export MCP9X_DDB.1 file obj/fix/vxd$(notdir $(@D)).obj
+	$(PYTHON) -I tools/vxdfix.py $@
+
 # $(call linkfile,EXE,MAP,OBJECTS,RES)
 define linkfile
 { echo "system nt_win"; \
@@ -292,7 +309,7 @@ HOSTSAN    ?= -fsanitize=address,undefined -fno-sanitize-recover=all \
               -fno-omit-frame-pointer
 HOSTINCS    = -Iinclude -Isrc/daemon -Isrc/vxd
 HOSTCFLAGS  = -std=c99 -Wall -Wextra -Werror -g $(HOSTSAN) $(HOSTINCS)
-HOSTMODS    = sha256 auth frame ini buf comwire instwait
+HOSTMODS    = sha256 auth frame ini buf comwire instwait vxdsum
 HOSTSRCS    = $(HOSTMODS:%=src/daemon/%.c) $(VXD_PURE:%=src/vxd/%.c)
 export ASAN_OPTIONS ?= fast_unwind_on_malloc=0
 
@@ -327,7 +344,7 @@ obj/fix/%.obj: src/fixtures/%.c | obj/fix
 	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
 	$(CC) $(CFLAGS) $(DEFS) $(INCS) -ad=obj/fix/$*.d -adt=$@ -add=$< -fo=$@ $<
 
-fixtures: $(FIXTURES)
+fixtures: $(FIXTURES) $(BADVXDS)
 
 # The fixtures are test programs: not shipped and not import-gated.
 $(FIX)/HANG16.EXE: src/fixtures/hang16.c | obj/fix $(FIX)
@@ -356,7 +373,8 @@ $(FIX)/PORTHOLD.EXE: obj/fix/porthold.obj | $(FIX)
 # close of its last handle (docs/TESTING.md, "The probe driver").
 # tools/vxdfix.py then sets the page count, the entry flags and the length
 # of the module name in which the output of wlink differs from the VxDs of
-# Windows, and checks the flags of the objects.
+# Windows, checks the flags of the objects, and appends the checksum of
+# src/daemon/vxdsum.h.
 $(FIX)/MCPPROBE.VXD: src/fixtures/mcpprobe.c src/fixtures/mcpprobe.asm src/fixtures/mcpprobe.h \
                      tools/vxdfix.py | obj/fix $(FIX)
 	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }

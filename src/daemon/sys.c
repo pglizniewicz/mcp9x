@@ -50,6 +50,7 @@ void sys_health_payload(Buf *out, const NetCounters *nc)
     if (jobs_com_has_result()) {
         flags |= MCP9X_HEALTH_COM_RESULT;
     }
+    flags |= g_sys.driver_health;
     buf_u32(out, now - g_sys.start_tick);
     buf_u32(out, age > UI_STALL_MS ? age : 0);
     buf_u32(out, nc->pending);

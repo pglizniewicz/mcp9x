@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sets three fields of a VxD that wlink has linked: a page count, the flags of the first entry, the module name.
+"""Sets three fields of a VxD that wlink has linked (a page count, the flags of the first entry, the module name) and appends a checksum.
 
     python3 -I tools/vxdfix.py FILE [--check]
 
@@ -15,7 +15,11 @@ does not unload a driver with such a module name when its last handle is
 closed; with the name without the spaces it does (docs/TESTING.md, "Phase
 4, step 3: the file of the driver"). The tool removes the spaces.
 
-The tool writes these values into the file; with --check it writes
+The tool also appends 40 bytes: "M9XS", the length of the file before
+them (32-bit) and the SHA-256 of that part. The daemon compares them with
+the file before it loads the driver (src/daemon/vxdsum.h).
+
+The tool writes the three fields and the checksum into the file; with --check it writes
 nothing and fails when the file has other values. In both cases it fails
 when an object is neither executable nor shared: Windows does not load
 such a driver (the same chapter).
@@ -31,6 +35,7 @@ ends the table.
 
 from __future__ import annotations
 
+import hashlib
 import struct
 import sys
 
@@ -43,6 +48,20 @@ OBJECT_SHARED = 0x0020
 OBJECT_PRELOAD = 0x0040
 ENTRY_32BIT = 3
 ENTRY_EXPORTED_SHARED = 0x03
+SUM_MAGIC = b"M9XS"
+SUM_SIZE = 40
+
+
+def checksum(body: bytes) -> bytes:
+    """The 40 bytes that follow `body` in the file."""
+    return SUM_MAGIC + struct.pack("<I", len(body)) + hashlib.sha256(body).digest()
+
+
+def split(data: bytes) -> tuple[bytes, bytes]:
+    """The file before its checksum, and the checksum (empty when there is none)."""
+    if data[-SUM_SIZE:-SUM_SIZE + len(SUM_MAGIC)] == SUM_MAGIC:
+        return data[:-SUM_SIZE], data[-SUM_SIZE:]
+    return data, b""
 
 
 def fix(data: bytearray) -> list[tuple[str, str, str]]:
@@ -95,8 +114,10 @@ def main() -> int:
     path = args[0]
     try:
         with open(path, "rb") as f:
-            data = bytearray(f.read())
+            body, old_sum = split(f.read())
+        data = bytearray(body)
         fields = fix(data)
+        fields.append(("checksum", old_sum.hex() or "none", checksum(data).hex()))
     except (OSError, ValueError, IndexError, struct.error) as exc:
         print(f"vxdfix: {path}: {exc}", file=sys.stderr)
         return 1
@@ -106,8 +127,8 @@ def main() -> int:
             print(f"vxdfix: {path}: {'; '.join(wrong)}", file=sys.stderr)
         return 1 if wrong else 0
     with open(path, "wb") as f:
-        f.write(data)
-    print(f"vxdfix: {path}: " + ", ".join(f"{name} {old} -> {new}" for name, old, new in fields))
+        f.write(data + checksum(data))
+    print(f"vxdfix: {path}: " + ", ".join(f"{name} {old} -> {new}" for name, old, new in fields[:-1]) + ", checksum appended")
     return 0
 
 

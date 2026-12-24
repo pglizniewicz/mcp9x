@@ -420,6 +420,9 @@ def test_health_response_has_sane_fields(session: Link) -> None:
         | proto.HEALTH_UI_BUSY
         | proto.HEALTH_IO_BUSY
         | proto.HEALTH_EXEC_FULL
+        | proto.HEALTH_DRIVER_SKIPPED
+        | proto.HEALTH_DRIVER_DAMAGED
+        | proto.HEALTH_DRIVER_FAILED
     )
     assert flags & ~known_flags == 0
     # The three reports of a ui stall agree with each other.

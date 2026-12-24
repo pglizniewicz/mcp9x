@@ -50,6 +50,7 @@ typedef struct {
     u32  log;
     u32  hang_seconds;          /* supervisor: net counter stale for this long */
     u32  max_restarts;          /* supervisor: restarts one after another */
+    u32  driver;                /* use the driver MCP9X.VXD */
 } Config;
 
 extern Config g_cfg;
@@ -98,6 +99,7 @@ typedef struct {
     u32   oem_cp;
     u32   caps;
     DWORD start_tick;
+    u32   driver_health;        /* the MCP9X_HEALTH_DRIVER_* flag that driver_open() set, or 0 */
     Buf   sysinfo;              /* the SYS_SYSINFO response payload */
     u8    seed[32];             /* state of the nonce generator */
 } SysInfo;
@@ -113,11 +115,15 @@ void sysinfo_gather(void);
 /* Makes a nonce; mix is extra input (the client nonce). Net thread only. */
 void nonce_make(u8 out[MCP9X_NONCE_SIZE], const u8 *mix, u32 mix_len);
 
-/* driver.c: loads MCP9X.VXD when it is beside the program, and sets
-   MCP9X_CAP_VXD_DYNAMIC or MCP9X_CAP_VXD_STATIC in g_sys.caps when the
-   daemon can use it. Called once, after sysinfo_gather() and before the
-   threads start. */
+/* driver.c: with Driver=1 in MCP9X.INI, loads MCP9X.VXD when it is beside
+   the program, and sets MCP9X_CAP_VXD_DYNAMIC or MCP9X_CAP_VXD_STATIC in
+   g_sys.caps when the daemon can use it. With Driver=1 on Windows 9x and
+   no such driver it sets g_sys.driver_health. Called once, after
+   sysinfo_gather() and before the threads start. */
 void driver_open(void);
+/* Deletes the marker of a load that did not end, so that the next worker
+   loads the driver again. Needs g_exe_dir. */
+void driver_marker_delete(void);
 
 /* ---- log.c -------------------------------------------------------- */
 

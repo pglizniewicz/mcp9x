@@ -95,6 +95,34 @@ the installed one, and start the daemon again:
 
 After /stop the daemon still starts with Windows.
 
+The driver MCP9X.VXD
+--------------------
+
+The daemon works without a driver. This package does not contain the
+driver: "make vxd" in the sources builds it, and it must be of the
+same build as MCP9X.EXE. To use the driver, stop the daemon,
+copy MCP9X.VXD into the directory of MCP9X.EXE, change the line
+;Driver=0 of MCP9X.INI to Driver=1, and start the daemon again.
+
+A driver with an error can stop Windows while it is loaded, and the
+daemon starts with Windows. To keep Windows from stopping at every
+start, the daemon writes the file MCP9XVXD.TRY into its directory
+before it loads the driver, and deletes the file when Windows still
+runs after the load. If Windows stops, reset the machine. The daemon
+then finds the file, does not load the driver and works without it.
+After you have replaced the driver, delete MCP9XVXD.TRY and start the
+daemon again, or run /install again, which deletes the file.
+
+MCP9X.VXD has a checksum at its end. The daemon does not load a driver
+that is damaged, cut off or without a checksum. It then works without a
+driver. In that case copy the driver again. When this happens after a
+reset without a shutdown, run ScanDisk first.
+
+When Driver=1 is set and the daemon works without the driver, the
+bridge reports it and says what to do (sys_health). To learn the exact
+reason, set Log=1 and start the daemon again: it writes the reason to
+MCP9X.LOG, with the error code when Windows reported an error.
+
 After a reset without a shutdown
 --------------------------------
 

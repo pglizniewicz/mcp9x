@@ -82,13 +82,13 @@ cable to the bridge host (`PLAN.md` sections 2 and 6):
 | `proto/mcp9x.def` | the constants of the protocol; `tools/genproto.py` writes `include/mcp9x_proto.h` and `bridge/src/mcp9x_bridge/proto.py` from it |
 | `src/daemon/` | `MCP9X.EXE` |
 | `src/vxd/` | `MCP9X.VXD`, the driver of the Full profile; `include/mcp9x_vxd.h` is its interface to the daemon |
-| `src/fixtures/` | test programs for the guest (`HANG16`, `HANG32`, `NETPROBE`, `MODALSRV`, `TESTSRV`, `MODALCLI`, `COMPROBE`), test programs for the driver (`VXDCALL`, `VXDLOAD`) and the probe driver `MCPPROBE.VXD` |
+| `src/fixtures/` | test programs for the guest (`HANG16`, `HANG32`, `NETPROBE`, `MODALSRV`, `TESTSRV`, `MODALCLI`, `COMPROBE`), test programs for the driver (`VXDCALL`, `VXDLOAD`), the probe driver `MCPPROBE.VXD` and three drivers that stop Windows while they are loaded or unloaded (`vxdhang.asm`) |
 | `bridge/` | the MCP server and its unit tests (a fake daemon stands in for the guest) |
 | `tests/host/` | host tests of the plain C modules |
 | `tests/live/` | tests against a running daemon: under Wine, or on a test VM |
 | `tests/guest/` | files for the test VMs: daemon settings, bridge settings, batch files |
 | `pkg/` | what goes onto a Windows 9x machine beside `MCP9X.EXE`: the sample `MCP9X.INI` and `README.TXT` with the installation steps; `make dist` puts them into `build/dist` with the release build and `LICENSE.TXT` |
-| `tools/` | build gates, the deploy tool, the VM control script, the checks of `/install`, `/stop` and `/uninstall` under Wine (`wine-install.sh`) and on a test VM (`install_check.py`), a restart of Windows through the daemon (`restart_check.py`), the state of the network of a guest that does not answer after a start (`noanswer.sh`), the host end of the kernel debugger's serial line (`dbgserial.py`) and a script that copies a VM for the debugger (`dbgvm.sh`) |
+| `tools/` | build gates, the deploy tool, the VM control script, the checks of `/install`, `/stop` and `/uninstall` under Wine (`wine-install.sh`) and on a test VM (`install_check.py`), a restart of Windows through the daemon (`restart_check.py`), a trial with a driver that stops Windows while the daemon loads or closes it (`loadguard_run.py`), the state of the network of a guest that does not answer after a start (`noanswer.sh`), the host end of the kernel debugger's serial line (`dbgserial.py`) and a script that copies a VM for the debugger (`dbgvm.sh`) |
 | `tools/audit/` | the bench of the audit measurement of `docs/AUDIT.md`: the frozen copy of a commit, the agent sessions on two test VMs and the checks of a run (`tools/audit/README.md`) |
 
 ## Build and checks
@@ -122,8 +122,8 @@ that open windows need a display (`docs/TESTING.md`, "Under Wine").
 ## On a guest
 
 The daemon reads `MCP9X.INI` beside its executable; `pkg/MCP9X.INI` is
-a sample with the keys of the Minimal profile, and all keys are listed
-at the top of `src/daemon/config.c`. `MCP9X.EXE /install` adds the
+a sample with most of the keys that a user of the daemon can set. All keys
+are listed at the top of `src/daemon/config.c`. `MCP9X.EXE /install` adds the
 daemon to `RunServices`, stops a running daemon and starts the daemon
 from this executable. It reports in a box and in its exit status
 whether that daemon listens (`PLAN.md` 3.2). When that daemon does not

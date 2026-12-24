@@ -284,6 +284,26 @@ async def test_check_of_a_healthy_daemon_is_ok(
     assert report.hint == health.HINTS[health.STATE_OK]
 
 
+@pytest.mark.parametrize(
+    ("flag", "words"),
+    [
+        (proto.HEALTH_DRIVER_SKIPPED, ["MCP9XVXD.TRY", "fs_delete"]),
+        (proto.HEALTH_DRIVER_DAMAGED, ["checksum", "ScanDisk", "copy MCP9X.VXD"]),
+        (proto.HEALTH_DRIVER_FAILED, ["Driver=1", "of the same build", "Log=1"]),
+    ],
+)
+def test_a_missing_driver_is_explained(flag: int, words: list[str]) -> None:
+    """The state stays ok, and the detail says why the driver is missing."""
+    data: dict[str, object] = {"ui_stall_ms": 0, "flags": flag}
+    assert (
+        health.derive_state(health.PROBE_ANSWERED, data, False) == health.STATE_OK
+    )
+    detail = health._busy_detail(data)
+    assert [word for word in words if word not in detail] == []
+    data["flags"] = 0
+    assert health._busy_detail(data) == ""
+
+
 async def test_check_during_a_ui_stall_is_ui_stalled(
     client: GuestClient, guest: FakeGuest
 ) -> None:

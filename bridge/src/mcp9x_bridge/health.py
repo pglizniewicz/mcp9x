@@ -26,9 +26,10 @@ States, as the agent reads them:
   tell the two apart. A worker that is busy with a request that timed out
   (HEALTH_UI_BUSY, HEALTH_IO_BUSY, HEALTH_EXEC_FULL, HEALTH_COM_BUSY) is not
   a stall: the state stays ok and the detail of the report names the worker.
-  The detail also says what to do about an occupied com worker and about a
+  The detail also says what to do about an occupied com worker, about a
   late result of a COM call that no com_result has returned
-  (HEALTH_COM_RESULT)
+  (HEALTH_COM_RESULT), and about a daemon that works without its driver
+  (HEALTH_DRIVER_SKIPPED, HEALTH_DRIVER_DAMAGED, HEALTH_DRIVER_FAILED)
 * worker_down    - refused: the guest system is alive, the daemon does not listen
 * worker_hung    - silent: the net thread of the daemon is stuck
 * unreachable    - no TCP answer at all
@@ -58,6 +59,9 @@ from .proto import (
     HEADER_SIZE,
     HEALTH_COM_BUSY,
     HEALTH_COM_RESULT,
+    HEALTH_DRIVER_DAMAGED,
+    HEALTH_DRIVER_FAILED,
+    HEALTH_DRIVER_SKIPPED,
     HEALTH_EXEC_FULL,
     HEALTH_IO_BUSY,
     HEALTH_UI_BUSY,
@@ -355,10 +359,45 @@ _COM_RESULT_ADVICE = (
 )
 
 
+# The daemon has Driver=1 and works without the driver (PLAN.md 4.2.1). It
+# sets one of the three flags.
+_DRIVER_ADVICE = {
+    HEALTH_DRIVER_SKIPPED: (
+        "The daemon has not loaded the driver MCP9X.VXD, because an earlier load "
+        "did not end; probably the driver stopped Windows. The file MCP9XVXD.TRY "
+        "beside MCP9X.EXE is from that load. The guest works without the driver "
+        "(Minimal profile). When the driver has been replaced, delete that file "
+        "with fs_delete; the daemon then loads the driver at its next start"
+    ),
+    HEALTH_DRIVER_DAMAGED: (
+        "The daemon has not loaded the driver MCP9X.VXD, because the file does "
+        "not match the checksum at its end or has none: it is damaged, cut off, "
+        "or from a build that wrote no checksum. The guest works without the "
+        "driver (Minimal profile). A reset without ScanDisk can damage the file "
+        "system, so check the disk of the guest with ScanDisk first, then copy "
+        "MCP9X.VXD beside MCP9X.EXE again; the daemon loads it at its next start. "
+        "With Log=1 in MCP9X.INI the daemon writes to MCP9X.LOG at that start "
+        "what is wrong with the file"
+    ),
+    HEALTH_DRIVER_FAILED: (
+        "MCP9X.INI has Driver=1, but the daemon works without the driver "
+        "(Minimal profile). Possible reasons: MCP9X.VXD is not beside MCP9X.EXE "
+        "or cannot be read, Windows did not load it, it did not return its "
+        "version, it is of another build than MCP9X.EXE, or the daemon could not "
+        "write MCP9XVXD.TRY to its directory (disk full or write-protected). "
+        "Copy the MCP9X.VXD of the same build beside MCP9X.EXE; the daemon tries "
+        "again at its next start. To get the exact reason, with the Win32 error "
+        "code when a call of Windows failed, set Log=1 in MCP9X.INI; at its next "
+        "start the daemon then writes the reason to MCP9X.LOG"
+    ),
+}
+
+
 def _busy_detail(health: dict[str, object]) -> str:
     """Names the occupied workers of a SYS_HEALTH response.
 
-    For the two COM flags the text also says what to do.
+    For the two COM flags and for the three flags of a driver that the
+    daemon does not have, the text also says what to do.
     """
     flags = health.get("flags", 0)
     if not isinstance(flags, int):
@@ -376,6 +415,7 @@ def _busy_detail(health: dict[str, object]) -> str:
         parts.append(_COM_BUSY_ADVICE)
     if flags & HEALTH_COM_RESULT:
         parts.append(_COM_RESULT_ADVICE)
+    parts += [text for flag, text in _DRIVER_ADVICE.items() if flags & flag]
     return ". ".join(parts)
 
 
