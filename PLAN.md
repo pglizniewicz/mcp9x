@@ -508,6 +508,7 @@ Not scheduled. Items are collected here so that nothing is forgotten; one is pro
 * Section 6 recommends the default `AutoScan=1` for a target machine, no longer `AutoScan=0`; `BootWarn=0` stays. The test VMs keep `AutoScan=0`.
 * The driver reset uses `Set_Async_Time_Out` with 30 s for each drive (4.2.3); the earlier text had 2 to 3 s for all of them. The driver flushes the units 2 to 25 in a loop and takes no list of drives from the daemon. The heartbeat of the serial channel (4.2.5) is no longer tied to `Set_Global_Time_Out`; its service is chosen in Phase 5.
 * Section 10, item 19 is split: `FlushFileBuffers` after each written block of the log is decided, the reaction to a refused write is open.
+* The default `wait_s` of `sys_reset` with the mode `hard` is 240 s. It takes effect when the mode gets its command.
 * Phase 4: the box for the premises of the driver is ticked. The flush of the volumes during a stall and the state of the disks after the reset are measured (4.2.3).
 
 ### Revision 2.24

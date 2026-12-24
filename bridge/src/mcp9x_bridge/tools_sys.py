@@ -30,6 +30,10 @@ MODES = {"restart": 0, "shutdown": 1, "logoff": 2}
 MODE_HARD = "hard"
 # Longest wait of one sys_reset call for the guest to answer again.
 WAIT_MAX_S = 900
+# The wait of the mode 'hard' when the call names none. After such a reset
+# Windows can run ScanDisk before it starts, and Windows 95 OSR2 waits
+# about a minute for a key before it runs ScanDisk (docs/TESTING.md).
+WAIT_HARD_S = 240
 # Pause between two attempts to reach the guest while it restarts.
 POLL_S = 1.0
 # No attempt is started with less than this much of the wait left: it
@@ -149,6 +153,53 @@ async def wait_for_restart(
     return result
 
 
+def late_note(mode: str, wait_s: int, result: Mapping[str, object]) -> str:
+    """The note of a sys_reset whose wait ended without a restart.
+
+    `result` is the return value of wait_for_restart.
+    """
+    if not result["answers"]:
+        if mode == MODE_HARD:
+            return (
+                f"No daemon answered at the end of the {wait_s} s. The machine "
+                "may still be running ScanDisk in DOS before Windows starts, or "
+                "it may be waiting for a key at a question of ScanDisk or at "
+                "the start menu of Windows. Call sys_health to see the state of "
+                "the machine."
+            )
+        return (
+            f"No daemon answered at the end of the {wait_s} s. The "
+            "guest may still be restarting, or it stopped on the way. "
+            "Call sys_health for its state."
+        )
+    if mode == MODE_HARD:
+        return (
+            f"The machine was not reset within {wait_s} s: the tick count of "
+            "Windows continued to rise. The driver may still be writing the "
+            "cached data to disk, which can take up to 30 s for each drive. If "
+            "the reset failed, the log of the daemon (MCP9X.LOG, when Log=1 "
+            "is set in MCP9X.INI) has the error that the driver returned."
+        )
+    if result["daemon"] == NEW_WORKER:
+        return (
+            f"Windows did not restart within {wait_s} s: its tick "
+            "count went on. The supervisor of the daemon started the "
+            "worker again in that time, so Windows ended the worker "
+            "and then stopped on the way, or the worker ended for "
+            "another reason. sys_health and ui_get_window_tree show "
+            "the state of the guest."
+        )
+    return (
+        f"Windows did not restart within {wait_s} s: the daemon of "
+        "before the call still answers, and its tick count went "
+        "on. The likely cause is a question dialog of a program, "
+        "such as whether to save a document: ui_get_window_tree "
+        "shows it and ui_click answers it. Until the dialog is "
+        "closed, another sys_reset with the mode restart, shutdown "
+        "or logoff fails with E_BUSY."
+    )
+
+
 def register(server: MCPServer, bridge: Bridge) -> None:
     """Adds sys_reset to the server."""
 
@@ -175,31 +226,42 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "dialog, and 'new worker' when its supervisor started the "
             "worker again while Windows went on. A "
             "restart takes about 30 to 40 seconds, so 90 is a usual value. "
-            "With `wait_s` 0 call sys_health later to see the guest come "
-            "back. After a shutdown the guest does not answer until someone "
+            "With `wait_s` 0 (the default, except in the mode 'hard') call "
+            "sys_health later to see when the guest answers again. After a shutdown the guest does not answer until someone "
             "starts it again. `mode` 'hard' resets the machine through the "
             "driver and does not ask Windows: the driver writes the cached "
             "data of the volumes to disk where it can and then resets the "
-            "machine. Use it when the desktop is blocked (sys_health reports "
-            "ui_stalled) and the other modes fail with E_UI_STALLED. No "
-            "program is closed, unsaved data is lost, `force` has no "
-            "meaning, and `wait_s` is used as with the mode 'restart'. The "
+            "machine. Use it "
+            "when the desktop is blocked (sys_health reports ui_stalled) and "
+            "the other modes fail with E_UI_STALLED, or when an earlier "
+            "restart has not finished (E_BUSY). No program is closed: "
+            "unsaved data is lost, and a file that is open during the reset "
+            "can keep an old size, so that the data written to it last is "
+            "missing. `force` "
+            "has no meaning. `wait_s` is used as with the mode 'restart', "
+            f"but a call without it waits up to {WAIT_HARD_S} seconds, "
+            "because Windows can check the drives with ScanDisk before it "
+            "starts; with `wait_s` 0 the call returns at once. Windows Me "
+            "checks the drives after its start, so the daemon can answer "
+            "before that check has finished. The "
             "mode 'hard' needs the Full profile (the driver MCP9X.VXD on the "
             "guest). Needs the write class general."
         ),
         annotations=DESTRUCTIVE,
     )
     async def sys_reset(
-        mode: str = "restart", force: bool = False, wait_s: int = 0
+        mode: str = "restart", force: bool = False, wait_s: int | None = None
     ) -> dict[str, Any]:
+        wait = wait_s if wait_s is not None else WAIT_HARD_S if mode == MODE_HARD else 0
+
         async def body(guest: Guest) -> dict[str, Any]:
             if mode != MODE_HARD and mode not in MODES:
                 raise Refusal("mode must be 'restart', 'shutdown', 'logoff' or 'hard'.")
-            in_range(wait_s, 0, WAIT_MAX_S, "wait_s")
+            in_range(wait, 0, WAIT_MAX_S, "wait_s")
             if mode == MODE_HARD:
                 raise ToolFailure(NO_COMMAND_YET)
             # The mode 'hard' gets this wait too when it gets its command.
-            waits = wait_s > 0 and mode == "restart"
+            waits = wait > 0 and mode == "restart"
             before: Mapping[str, object] = {}
             if waits:
                 before = await bridge.client.health()
@@ -215,39 +277,14 @@ def register(server: MCPServer, bridge: Bridge) -> None:
                     "second later. Call sys_health to follow the guest."
                 )
                 return result
-            result.update(await wait_for_restart(bridge.client, before, wait_s))
-            if result["restarted"]:
-                return result
-            if result["answers"] and result["daemon"] == NEW_WORKER:
-                result["note"] = (
-                    f"Windows did not restart within {wait_s} s: its tick "
-                    "count went on. The supervisor of the daemon started the "
-                    "worker again in that time, so Windows ended the worker "
-                    "and then stopped on the way, or the worker ended for "
-                    "another reason. sys_health and ui_get_window_tree show "
-                    "the state of the guest."
-                )
-            elif result["answers"]:
-                result["note"] = (
-                    f"Windows did not restart within {wait_s} s: the daemon of "
-                    "before the call still answers, and its tick count went "
-                    "on. The likely cause is a question dialog of a program, "
-                    "such as whether to save a document: ui_get_window_tree "
-                    "shows it and ui_click answers it. Another sys_reset is "
-                    "answered with E_BUSY while this one waits for that "
-                    "answer."
-                )
-            else:
-                result["note"] = (
-                    f"No daemon answered at the end of the {wait_s} s. The "
-                    "guest may still be restarting, or it stopped on the way. "
-                    "Call sys_health for its state."
-                )
+            result.update(await wait_for_restart(bridge.client, before, wait))
+            if not result["restarted"]:
+                result["note"] = late_note(mode, wait, result)
             return result
 
         return await bridge.run(
             "sys_reset",
-            {"mode": mode, "force": force, "wait_s": wait_s},
+            {"mode": mode, "force": force, "wait_s": wait},
             body,
             changes=True,
             write_class=proto.W_GENERAL,

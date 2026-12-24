@@ -13,7 +13,9 @@ from mcp9x_bridge.tools_sys import (
     NEW_WINDOWS,
     NEW_WORKER,
     SAME_WORKER,
+    WAIT_HARD_S,
     daemon_after_reset,
+    late_note,
 )
 from support import audit_lines, sent, tools_for, wait_until
 
@@ -243,3 +245,36 @@ async def test_sys_reset_during_a_ui_stall(guest: FakeGuest) -> None:
         stalled = await tools.error("sys_reset")
     assert "E_UI_STALLED" in stalled
     assert guest.resets == []
+
+
+async def test_the_default_of_wait_s_is_240_for_the_hard_mode_and_0_for_the_others(
+    guest: FakeGuest, tmp_path: Path
+) -> None:
+    log = tmp_path / "audit.jsonl"
+    async with tools_for(guest, audit=AuditLog(log)) as tools:
+        for mode in ("restart", "shutdown", "logoff"):
+            await tools.call("sys_reset", mode=mode)
+        await tools.error("sys_reset", mode="hard")
+        await tools.error("sys_reset", mode="hard", wait_s=0)
+    waits = [line["arguments"]["wait_s"] for line in audit_lines(log)]
+    assert waits == [0, 0, 0, 240, 0]
+    assert WAIT_HARD_S == 240
+
+
+def test_the_note_after_a_hard_reset_without_an_answer_names_scandisk() -> None:
+    silent = {"restarted": False, "answers": False}
+    hard = late_note("hard", 240, silent)
+    assert "at the end of the 240 s" in hard
+    assert "may still be running ScanDisk in DOS" in hard
+    assert "waiting for a key" in hard
+    # A requested restart begins with a shutdown of Windows, so its note
+    # does not name ScanDisk.
+    assert "ScanDisk" not in late_note("restart", 90, silent)
+
+
+def test_the_note_after_a_hard_reset_that_did_not_happen() -> None:
+    for daemon in (SAME_WORKER, NEW_WORKER):
+        note = late_note("hard", 240, {"answers": True, "daemon": daemon})
+        assert "The machine was not reset within 240 s" in note
+        assert "may still be writing" in note
+        assert "question dialog" not in note

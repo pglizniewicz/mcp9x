@@ -18,6 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp9x_bridge import proto, tools_drv
 from mcp9x_bridge.audit import AuditLog
 from mcp9x_bridge.runtime import FULL_PROFILE_CAPS, NO_COMMAND_YET
+from mcp9x_bridge.tools_sys import WAIT_HARD_S
 from support import Tools, audit_lines, audit_summaries, tool_commands, tools_for
 
 if TYPE_CHECKING:
@@ -174,7 +175,7 @@ async def test_the_argument_that_needs_the_driver_is_in_the_audit_line(
     assert tool_commands(guest) == [proto.HW_PORT_READ]
     assert [(line["tool"], line["arguments"]) for line in audit_lines(log)] == [
         ("hw_port_read", {"port": 0x80, "width": 1, "ring0": True}),
-        ("sys_reset", {"mode": "hard", "force": False, "wait_s": 0}),
+        ("sys_reset", {"mode": "hard", "force": False, "wait_s": WAIT_HARD_S}),
     ]
     (summary,) = audit_summaries(log)
     assert summary["by_status"] == {"OK": 1, "profile": 2}
