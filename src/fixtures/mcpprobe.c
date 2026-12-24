@@ -1,6 +1,6 @@
 /*
- * MCPPROBE.VXD - probe driver for the measurements of Phase 4, step 1
- * (docs/TESTING.md). Not part of the product.
+ * MCPPROBE.VXD - probe driver for the measurements of Phase 4, steps
+ * 1 and 2 (docs/TESTING.md). Not part of the product.
  *
  * A virtual device for dynamic loading: a Win32 program opens the file
  * with CreateFileA("\\\\.\\<path>\\MCPPROBE.VXD") and
@@ -14,7 +14,9 @@
  *     (MCPPROBE_GET);
  *   - whether command FEh of the keyboard controller, written from
  *     Ring 0, resets the processor (MCPPROBE_PULSE_RESET), with command
- *     FFh, which pulses no line, as the control (MCPPROBE_PULSE_NONE).
+ *     FFh, which pulses no line, as the control (MCPPROBE_PULSE_NONE);
+ *   - what the kernel debugger shows at a page fault in Ring 0
+ *     (MCPPROBE_FAULT).
  *
  * It calls no service of the virtual machine manager and installs
  * nothing, so it has nothing to release when Windows unloads it.
@@ -74,6 +76,8 @@ extern DWORD probe_msgs[MCPPROBE_MSGS];
 extern DWORD probe_kbc[2];
 
 DWORD __cdecl probe_pulse(DWORD command);
+void __cdecl probe_fault(DWORD address);
+extern char probe_fault_at[];
 
 static DWORD get_state(const DiocParams *p)
 {
@@ -86,6 +90,7 @@ static DWORD get_state(const DiocParams *p)
     s->magic = MCPPROBE_MAGIC;
     s->version = MCPPROBE_VERSION;
     s->ddb = (DWORD)probe_ddb;
+    s->fault = (DWORD)probe_fault_at;
     s->opens = probe_opens;
     s->closes = probe_closes;
     s->calls = probe_calls;
@@ -124,6 +129,17 @@ static DWORD pulse(const DiocParams *p, DWORD command)
     return how == 1 ? ERROR_BUSY : ERROR_GEN_FAILURE;
 }
 
+static DWORD fault(const DiocParams *p)
+{
+    const DWORD *key = (const DWORD *)p->in_buf;
+
+    if (key == 0 || p->in_size < sizeof(DWORD) || *key != MCPPROBE_KEY) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    probe_fault(MCPPROBE_FAULT_AT);
+    return 0;
+}
+
 DWORD __cdecl probe_dioc(const DiocParams *p)
 {
     DWORD code = p->code;
@@ -145,6 +161,9 @@ DWORD __cdecl probe_dioc(const DiocParams *p)
     }
     if (code == MCPPROBE_PULSE_RESET) {
         return pulse(p, KBC_PULSE_RESET);
+    }
+    if (code == MCPPROBE_FAULT) {
+        return fault(p);
     }
     return ERROR_NOT_SUPPORTED;
 }

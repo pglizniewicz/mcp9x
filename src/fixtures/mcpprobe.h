@@ -10,25 +10,38 @@
  *                         pulses no line of its output port
  *   MCPPROBE_PULSE_RESET  command FEh, which pulses the reset line of the
  *                         processor
+ *   MCPPROBE_FAULT        a read of the linear address MCPPROBE_FAULT_AT in
+ *                         Ring 0. No memory is expected there, so the read
+ *                         should cause a page fault that Windows cannot
+ *                         resolve
  *
  * The two pulse codes run the same code of the driver and differ only in
- * the command byte. Their input buffer holds MCPPROBE_KEY and their
- * output buffer gets a McpProbePulse. A pulse call that returns has
- * failed. It returns ERROR_BUSY when the input buffer of the controller
- * did not become empty, and no command was written then. It returns
- * ERROR_GEN_FAILURE when the command was written and the processor still
- * runs after the wait.
+ * the command byte. The input buffer of all three codes that act on the
+ * machine holds MCPPROBE_KEY; without it the call does nothing and returns
+ * ERROR_INVALID_PARAMETER. The output buffer of the pulse codes gets a
+ * McpProbePulse.
+ *
+ * When a pulse call with the key returns, it has failed. It returns
+ * ERROR_INSUFFICIENT_BUFFER when the output buffer is too small, and
+ * ERROR_BUSY when the input buffer of the controller did not become empty;
+ * no command was written in these two cases. It returns ERROR_GEN_FAILURE
+ * when the command was written and the processor still runs after the wait.
+ * A fault call that returns 0 has read the address without a fault, or a
+ * debugger has continued it after the fault.
  */
 #ifndef MCPPROBE_H
 #define MCPPROBE_H
 
 #define MCPPROBE_MAGIC       0x5050434DUL   /* "MCPP" */
-#define MCPPROBE_VERSION     1UL
+#define MCPPROBE_VERSION     2UL
 #define MCPPROBE_KEY         0x54534552UL   /* "REST" */
 
 #define MCPPROBE_GET         1UL
 #define MCPPROBE_PULSE_NONE  2UL
 #define MCPPROBE_PULSE_RESET 3UL
+#define MCPPROBE_FAULT       4UL
+
+#define MCPPROBE_FAULT_AT    0xFFFFF000UL
 
 /* Each system control message with a number below this one has a counter
  * of its own. The Windows 95 DDK numbers them up to 32h. */
@@ -39,6 +52,7 @@ typedef struct {
     unsigned long magic;
     unsigned long version;
     unsigned long ddb;          /* linear address of the DDB */
+    unsigned long fault;        /* linear address of the instruction that MCPPROBE_FAULT runs */
     unsigned long opens;        /* device control calls with the code 0 */
     unsigned long closes;       /* device control calls with the code -1 */
     unsigned long calls;        /* device control calls with another code */

@@ -87,7 +87,7 @@ cable to the bridge host (`PLAN.md` sections 2 and 6):
 | `tests/live/` | tests against a running daemon: under Wine, or on a test VM |
 | `tests/guest/` | files for the test VMs: daemon settings, bridge settings, batch files |
 | `pkg/` | what goes onto a Windows 9x machine beside `MCP9X.EXE`: the sample `MCP9X.INI` and `README.TXT` with the installation steps; `make dist` puts them into `build/dist` with the release build and `LICENSE.TXT` |
-| `tools/` | build gates, the deploy tool, the VM control script, the checks of `/install`, `/stop` and `/uninstall` under Wine (`wine-install.sh`) and on a test VM (`install_check.py`), a restart of Windows through the daemon (`restart_check.py`) |
+| `tools/` | build gates, the deploy tool, the VM control script, the checks of `/install`, `/stop` and `/uninstall` under Wine (`wine-install.sh`) and on a test VM (`install_check.py`), a restart of Windows through the daemon (`restart_check.py`), the host end of the kernel debugger's serial line (`dbgserial.py`) and a script that copies a VM for the debugger (`dbgvm.sh`) |
 | `tools/audit/` | the bench of the audit measurement of `docs/AUDIT.md`: the frozen copy of a commit, the agent sessions on two test VMs and the checks of a run (`tools/audit/README.md`) |
 
 ## Build and checks

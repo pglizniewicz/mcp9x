@@ -4,17 +4,17 @@
 ; MCPPROBE_DDB: the descriptor block of a Windows 95 virtual device, in
 ; the field order that the Windows 95 DDK declares for it. The device
 ; has no identifier of its own (0), offers no services and no API for
-; 16-bit code, and has no fixed initialization order (80000000h). The last five fields hold the values that the VxDs of
-; Windows have there.
+; 16-bit code, and has no fixed initialization order (80000000h). The last
+; five fields hold the values that the VxDs of Windows have there.
 ;
 ; probe_control: Windows calls the control procedure with the number of
 ; a system control message in EAX and takes a clear carry flag for
 ; success. The procedure counts every message, in probe_msgs or, from
 ; number MSGS on, in probe_other. The device installs nothing, so every
 ; message succeeds, the two that Windows sends when it loads the device
-; (1Bh) and when it unloads it (1Ch) among them. Message 23h is a device control call of a Win32 program:
-; ESI holds the address of its parameters, and the value returned in EAX
-; is 0 or a Win32 error code.
+; (1Bh) and when it unloads it (1Ch) among them. Message 23h is a device
+; control call of a Win32 program: ESI holds the address of its
+; parameters, and the value returned in EAX is 0 or a Win32 error code.
 ;
 ; _probe_pulse: with the interrupts disabled, waits until the input
 ; buffer of the keyboard controller is empty (bit 1 of the status at
@@ -24,6 +24,9 @@
 ; processor was not reset. It stores the last status byte and the
 ; number of the reads of the first wait in probe_kbc; it does not touch
 ; memory of the caller, which may be paged out.
+;
+; _probe_fault: reads four bytes at the given linear address. The read is
+; the instruction at _probe_fault_at.
 ;
 ; Everything is in the segment _LTEXT of class LCODE, the data too: the
 ; linker then makes one object, which has the preload flag.
@@ -42,6 +45,8 @@
         public _probe_msgs
         public _probe_kbc
         public _probe_pulse
+        public _probe_fault
+        public _probe_fault_at
 
 MSGS            equ 64              ; MCPPROBE_MSGS of mcpprobe.h
 MSG_DEVICE_CTL  equ 23h
@@ -136,6 +141,14 @@ kbc_spin:
         pop ebx
         ret
 _probe_pulse endp
+
+; void __cdecl probe_fault(unsigned long address);
+_probe_fault proc near
+        mov eax, [esp + 4]
+_probe_fault_at label near
+        mov eax, [eax]
+        ret
+_probe_fault endp
 
 _LTEXT  ends
 

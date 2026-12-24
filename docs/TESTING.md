@@ -8014,3 +8014,122 @@ The following was not measured:
 * the state of the file systems after a reset. Nothing flushed them
   before it;
 * a physical machine.
+
+## Phase 4, step 2: the kernel debugger (2026-12-24)
+
+WDEB386, the debugger of the Windows device driver kits, runs in the
+guest as a VxD and communicates with a terminal over COM2. In the
+emulator COM2 is a pair of FIFOs on the host.
+
+### The rig
+
+The debugger runs only on a copy of a guest of the test bench:
+
+```
+tools/dbgvm.sh win95en-rtm-thor-mcp9x win95en-rtm-thor-dbg DIR/com2
+python3 -I tools/dbgserial.py serve DIR/com2 records/dbg/com2.log
+```
+
+`dbgvm.sh` makes a reflink copy of a stopped VM and puts COM2 of the copy
+on the device "Named Pipe (COM)" of 86Box. The copy has the MAC address
+and the IP address of its source, so the two must never run at the same
+time.
+
+Start `dbgserial.py serve` before the VM and keep it running until the VM
+has ended. The code of 86Box 9470f979 (`src/char/char_pipe.c`) shows
+three cases:
+
+* When nothing has opened the FIFO for reading, the emulator drops the
+  bytes of COM2.
+* When the reader has stopped reading, the emulator waits in its write as
+  soon as the FIFO is full.
+* When the reader ends while the VM runs, the next byte from the guest
+  raises SIGPIPE in the emulator. The running emulator neither ignores nor
+  catches that signal (`/proc/PID/status`), so the signal should end it.
+  This was not tried.
+
+The debugger is a file of the device driver kits of Microsoft, which are
+not part of this repository:
+
+| System | File | Version that it prints |
+| :--- | :--- | :--- |
+| Windows 95 (4.00.950) | `DEBUG/WDEB386.EXE` of the Windows 95 DDK | 4.0.4 06/29/95 |
+| Windows 98 SE | `BIN_WDEB386.EXE` in `BINS_DDK.CAB` of the Windows 98 DDK (the setup of the DDK installs this file as `WDEB386.EXE`) | 4.0.6 04/28/98 |
+
+Copy the file to `C:\DBG\WDEB386.EXE` on the copy of the guest and add
+these lines to the section `[386Enh]` of `SYSTEM.INI`:
+
+```
+device=C:\DBG\WDEB386.EXE
+DebugCom=2
+DebugBaud=19200
+DebugCmd=y /n
+```
+
+The debugger is then used from the host, one command per call:
+
+```
+python3 -I tools/dbgserial.py cmd DIR/com2 records/dbg/com2.log '\x03'
+python3 -I tools/dbgserial.py cmd DIR/com2 records/dbg/com2.log 'r\r'
+python3 -I tools/dbgserial.py cmd DIR/com2 records/dbg/com2.log 'g\r' --wait 1
+```
+
+The first call sends Ctrl+C. The debugger then stops Windows and prints
+the registers. The second call prints them again. The third one lets
+Windows run again; no prompt follows, so its exit status is 1. While the debugger
+waits for a command, Windows does not run, and the daemon and the network
+of the guest do not respond. When the guest on such a copy does not
+respond, read the log of the serial line first.
+
+The line has no handshake. Of the command `.vmm` and Enter, sent all at
+once, only `.v` and Enter arrived. `cmd` therefore sends one character at
+a time and waits for its echo.
+
+### The checks
+
+The checks were first made by hand, without a complete record. The
+results here are from a repetition on both systems. Its expectations were
+written down before it started, and its output was saved. The host gates
+of the repository do not include these checks.
+
+**The line without a debugger.** A file of 20000 random bytes, copied to
+COM2 at 19200 baud by a batch file on the guest, arrived in the log
+identical to the original on both systems. In the other direction 27
+bytes, among them 00h, 03h, 1Ah and FFh, were written to the FIFO one by
+one and read from the UART at 2F8h through the daemon. All of them were
+identical to the bytes written, on both systems.
+
+**A page fault in Ring 0.** `MCPPROBE.VXD` has the control code
+`MCPPROBE_FAULT`, which reads the linear address FFFFF000h, and
+`MCPPROBE_GET` returns the address of the instruction that does so. The
+expectation: without the debugger Windows shows its blue screen with that
+address. With the debugger there is no blue screen, and the debugger
+stops with that address in `eip` and FFFFF000h in `cr2`.
+
+| System | Debugger | Address of the instruction | Result |
+| :--- | :--- | :--- | :--- |
+| Windows 95 (4.00.950) | none | C106226Eh | blue screen: exception 0E at 0028:C106226E in VxD MCPPROBE |
+| Windows 95 (4.00.950) | WDEB386 | C10636D2h | trap 14 with `eip=c10636d2`, `eax=fffff000`, `cr2=fffff000`; no blue screen |
+| Windows 98 SE | none | C1532FEEh | blue screen: exception 0E at 0028:C1532FEE in VxD MCPPROBE |
+| Windows 98 SE | WDEB386 | C1544B4Eh | trap 14 with `eip=c1544b4e`, `eax=fffff000`, `cr2=fffff000`; no blue screen |
+
+On both systems the command `r eip=` with the address of the next
+instruction and then `g` let the call return with the result 0. After the
+return the daemon ran `COMMAND.COM /C VER` twice, 10 s apart.
+
+### Limits
+
+* `WDEB98.EXE` of the Windows 98 DDK is not used. It starts, and it too
+  stops at the fault. The line of the trap and the instruction arrived as
+  text. Between them and after them `WDEB98.EXE` sent one packet of 22
+  bytes repeatedly, and neither the registers nor a prompt arrived. The program file contains the text
+  "WDeb98 requires Rterm98"; `RTERM98.EXE` is in the same kit.
+* The debugger ran on Windows 95 (4.00.950) and Windows 98 SE only.
+* No symbol file was loaded, and the guests ran the VMM of their Windows
+  installation. The debug VxDs on the disc of the Windows 95 DDK are for
+  the first release of Windows 95; the directories for later releases are
+  empty there.
+* COM1 of every guest of the bench has the serial mouse. This matters for
+  the serial add-on of `PLAN.md` 4.2.5, not for the debugger.
+* The log of the serial line can contain disassembled code of Windows. It
+  stays in `records/`, which is not in the repository.

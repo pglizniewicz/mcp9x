@@ -21,9 +21,9 @@
  *   s   state of every probe: NAME=STATE,MS,ERROR,DETAIL
  *       STATE 0 = not run, 1 = running (MS so far), 2 = done
  *   i   what the last I or J probe that succeeded read from
- *       MCPPROBE.VXD: "i none", or
- *       "i KEY ddb=HEX opens=N closes=N calls=N other=N msgs=HEX:N,..."
- *       with the key of that probe and the system control messages that
+ *       MCPPROBE.VXD: "i none", or "i KEY" with the key of that probe and
+ *       then, on the same line, ddb=HEX fault=HEX opens=N closes=N calls=N
+ *       other=N msgs=HEX:N,...; msgs has the system control messages that
  *       the driver has counted, by their number
  *   x   end the program
  *
@@ -64,8 +64,8 @@
  *   4   GetTempPathA              5   GetModuleFileNameA
  *   6   GetVersionExA and GetLocalTime
  *
- * and the probes of Phase 4, step 1, for MCPPROBE.VXD (mcpprobe.h), which
- * is in the same directory as NETPROBE.EXE:
+ * and the probes of Phase 4, steps 1 and 2, for MCPPROBE.VXD (mcpprobe.h),
+ * which is in the same directory as NETPROBE.EXE:
  *
  *   V   CreateFileA of "\\.\<directory>\MCPPROBE.VXD" with
  *       FILE_FLAG_DELETE_ON_CLOSE: Windows loads the driver. The handle,
@@ -82,6 +82,8 @@
  *       (ERROR_GEN_FAILURE); DETAIL is the status byte of the keyboard
  *       controller plus 256 times the number of status reads
  *   Z   MCPPROBE_PULSE_RESET through A: resets the processor
+ *   D   MCPPROBE_FAULT through A: a page fault in Ring 0. The field
+ *       "fault" of the i line is the address of that instruction.
  *
  * Every probe has a thread of its own that exists from the start and
  * waits for an event: the select() loop only sets the event. (The first
@@ -1015,6 +1017,21 @@ static DWORD probe_vxd_pulse_reset(DWORD *detail)
     return vxd_pulse(MCPPROBE_PULSE_RESET, detail);
 }
 
+static DWORD probe_vxd_fault(DWORD *detail)
+{
+    DWORD key = MCPPROBE_KEY;
+    DWORD got = 0;
+
+    *detail = 0;
+    if (s_vxd == INVALID_HANDLE_VALUE) {
+        return ERROR_INVALID_HANDLE;
+    }
+    if (!DeviceIoControl(s_vxd, MCPPROBE_FAULT, &key, sizeof(key), NULL, 0, &got, NULL)) {
+        return GetLastError();
+    }
+    return 0;
+}
+
 /* The /vxdhold child: opens the driver as the V probe does, tells the
  * parent, and sleeps until the parent ends it. Without a handle it ends
  * with the error of CreateFileA, or with 1 when that error is 0. */
@@ -1155,7 +1172,8 @@ static Probe s_probes[] = {
     { 'H', "vxdchild", probe_vxd_child,    NULL, 0, 0, 0, 0, 0 },
     { 'h', "vxdkill", probe_vxd_kill,      NULL, 0, 0, 0, 0, 0 },
     { 'Y', "vxdnone", probe_vxd_pulse_none, NULL, 0, 0, 0, 0, 0 },
-    { 'Z', "vxdreset", probe_vxd_pulse_reset, NULL, 0, 0, 0, 0, 0 }
+    { 'Z', "vxdreset", probe_vxd_pulse_reset, NULL, 0, 0, 0, 0, 0 },
+    { 'D', "vxdfault", probe_vxd_fault,    NULL, 0, 0, 0, 0, 0 }
 };
 #define PROBE_COUNT ((int)(sizeof(s_probes) / sizeof(s_probes[0])))
 
@@ -1277,6 +1295,8 @@ static void command(Client *c, char key)
         *p++ = s_vxd_state_key;
         p = put_s(p, " ddb=");
         p = put_x(p, s_vxd_state.ddb);
+        p = put_s(p, " fault=");
+        p = put_x(p, s_vxd_state.fault);
         p = put_s(p, " opens=");
         p = put_u(p, s_vxd_state.opens);
         p = put_s(p, " closes=");
