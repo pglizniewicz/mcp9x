@@ -186,12 +186,14 @@ class Netprobe:
     def start(self, key: str) -> str | None:
         return self.ask(key)
 
-    async def run(self, key: str, seconds: float = 10.0) -> Result:
+    async def run(self, key: str, seconds: float = 10.0, patient: bool = False) -> Result:
         """Starts a probe and waits until it is done, at most the given time.
 
         A probe whose last run has not returned is not started again: the
         result is then "still running", or no result when that run ends
-        meanwhile.
+        meanwhile. A question about the state that gets no answer within 5 s
+        ends the wait, except with `patient`: then the question is repeated
+        until the time is over.
         """
         answer = self.start(key)
         if answer != f"ok {key}":
@@ -201,7 +203,8 @@ class Netprobe:
         limit = time.monotonic() + seconds
         while True:
             result = self.state(key)
-            if result.state in (2, -1) or time.monotonic() >= limit:
+            silent = result.state == -1 and not patient
+            if result.state == 2 or silent or time.monotonic() >= limit:
                 return result
             await asyncio.sleep(0.1)
 
@@ -354,8 +357,8 @@ class Run:
 
     # -- NETPROBE ------------------------------------------------------
 
-    async def probe(self, key: str, seconds: float = 10.0) -> Result:
-        result = await self.np.run(key, seconds)
+    async def probe(self, key: str, seconds: float = 10.0, patient: bool = False) -> Result:
+        result = await self.np.run(key, seconds, patient)
         say(f"  {key} ({PROBES[key]}): {result}")
         return result
 

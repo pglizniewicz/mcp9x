@@ -198,6 +198,7 @@ NO_DAEMON = 4                       # exit statuses of PORTHOLD.EXE /names: neit
 A_DAEMON = 7                        # a daemon exists; the mutex and the stop event exist
 RUN_DIALOG_WIDTH = 250              # the Run dialog is wider, the Start menu is not
 
+BOX_TEXT_MAX = 640        # the size of the text buffer of cmd_install() in super.c
 BOX_INSTALLED = "MCP9X is installed and running."
 # The last paragraph of the box of an /install whose daemon does not run.
 BOX_VALUE_STAYS = (
@@ -1137,7 +1138,7 @@ class Guest:
         """The box of MCP9X.EXE: window, text, id and window of its button."""
         proto, uimsg = self.proto, self.uimsg
         payload = uimsg.pack_window_tree(
-            0, 1, proto.UI_TREE_VISIBLE_ONLY, 500, 400, 300, "#32770", "", CODEC
+            0, 1, proto.UI_TREE_VISIBLE_ONLY, 500, BOX_TEXT_MAX, 300, "#32770", "", CODEC
         )
         answer = await client.request(proto.UI_WINDOW_TREE, payload)
         box, text, button_id, button = 0, "", 0, 0

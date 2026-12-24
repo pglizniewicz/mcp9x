@@ -292,11 +292,15 @@ async def step_bulk(run: FlushRun) -> None:
             name = f"{'stall' if stalled else 'run'}{number}"
             say(f"=== bulk, {'HANG16 holds Win16Mutex' if stalled else 'Windows runs'}, round {number}")
             run.set(C_AND_D, 0, bulk=run.args.bulk)
-            result = await run.probe("R", BULK_LIMIT_S)
+            run.np.ask("p")  # the next p has the longest pause of the loop from here on
+            result = await run.probe("R", BULK_LIMIT_S, patient=True)
             if not run.expect(f"the write and the flush return within {BULK_LIMIT_S} s", result.ok):
                 say(f"  {result}; no reading of this round, the step ends")
                 return
             user = run.np.state("u") if stalled else None
+            pause = (run.np.ask("p") or "").split()
+            longest = f"{pause[3]} ms" if len(pause) == 5 else "not known"
+            say(f"  RESULT loop {name}: the longest pause of the network loop of NETPROBE was {longest}")
             run.copy_disk(f"{name}-bulk")
             got = run.flushed()
             ms, size, marks = run.written()
