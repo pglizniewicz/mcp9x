@@ -40,9 +40,9 @@ Steps, run in the order given:
     guardreset  the pulse from the callback of the time-out (--async,
              --hang wait|spin), while HANG16 holds Win16Mutex
     bulk     _VolFlush after the write of a file of --bulk megabytes and of
-             64 small files on each drive, in one thread, without a reset:
-             --rounds with Windows running and --rounds while HANG16 holds
-             Win16Mutex
+             64 small files on each drive, and of the test files, in one
+             thread, without a reset: --rounds with Windows running and
+             --rounds while HANG16 holds Win16Mutex
 
 With --bulk the step reset writes these files as well.
 """
@@ -79,6 +79,7 @@ C_AND_D = 0b1100
 FLUSH_LIMIT_MS = 2000
 BULK_BLOCK, BULK_SMALL = 16384, 64  # as in netprobe.c
 BULK_LETTERS = {"C": "A", "D": "B"}
+BULK_LIMIT_S = 300
 
 
 class FlushRun(Run):
@@ -91,7 +92,7 @@ class FlushRun(Run):
         self.work = ROOT / ".cache/bench/p4/flush/images" / args.label
         self.work.mkdir(parents=True, exist_ok=True)
         self.tick_before = 0
-        self.old_marks: set[str] = set()  # the marks that were on the disks before the write of a reset
+        self.old_marks: set[str] = set()  # the marks of writes that are older than that of the reset step
         self.sent = 0.0  # when the command of the reset was sent
 
     def copy_disk(self, name: str) -> None:
@@ -117,7 +118,7 @@ class FlushRun(Run):
             say(
                 f"  disk {name} {letter}: size {got.get('size')} (needs {got.get('need')} clusters), chain "
                 f"{got.get('chain')}, ends {got.get('chain_ends')}, FAT differences {got['fat_differences']}, "
-                f"clean {got['clean']}{free}; last write {last if last[0] else 'none'}"
+                f"clean {got['clean']}{free}; write with the highest tick count {last if last[0] else 'none'}"
             )
         return out
 
@@ -190,8 +191,15 @@ class FlushRun(Run):
 
     def written(self) -> tuple[int, int, dict[str, str]]:
         """What NETPROBE reports about its last writes: the time and the bytes of the bulk files, the marks by letter."""
-        _, ms, size, bulk, test = (self.np.ask("b") or "b 0 0 - -").split()
+        answer = self.np.ask("b")
+        if answer is None:
+            raise SystemExit("NETPROBE does not answer b")
+        _, ms, size, bulk, test = answer.split()
         return int(ms), int(size), {letter: letter + (bulk if letter in "AB" else test) for letter in "ABCD"}
+
+    async def free(self) -> bool:
+        """A step that measures with Windows running starts with this check: a HANG16 of an earlier step still runs."""
+        return self.expect("a USER call of NETPROBE returns: Windows runs", (await self.probe("u", 10)).ok)
 
     async def hold(self) -> bool:
         await self.exec(f"{self.path('HANG16.EXE')} 3")
@@ -224,7 +232,8 @@ async def step_setup(run: FlushRun) -> None:
 
 
 async def flush_round(run: FlushRun, name: str, stalled: bool) -> None:
-    run.expect("S writes to both files", (await run.probe("S")).ok)
+    if not run.expect("S writes to both files", (await run.probe("S")).ok):
+        return
     run.copy_disk(f"{name}-written")
     result = await run.probe("B", 20)
     user = run.np.state("u") if stalled else None
@@ -251,6 +260,8 @@ async def flush_round(run: FlushRun, name: str, stalled: bool) -> None:
 
 
 async def step_calls(run: FlushRun) -> None:
+    if not await run.free():
+        return
     say("=== units without changed data")
     run.set(C_AND_D, 0)
     await run.probe("B", 20)
@@ -271,7 +282,9 @@ async def step_calls(run: FlushRun) -> None:
 
 
 async def step_bulk(run: FlushRun) -> None:
-    """The time of _VolFlush directly after a write of several megabytes."""
+    """The time of _VolFlush after a write of several megabytes and the write to the test files."""
+    if not await run.free():
+        return
     for stalled in (False, True):
         if stalled and not await run.hold():
             return
@@ -279,7 +292,10 @@ async def step_bulk(run: FlushRun) -> None:
             name = f"{'stall' if stalled else 'run'}{number}"
             say(f"=== bulk, {'HANG16 holds Win16Mutex' if stalled else 'Windows runs'}, round {number}")
             run.set(C_AND_D, 0, bulk=run.args.bulk)
-            result = await run.probe("R", 120)
+            result = await run.probe("R", BULK_LIMIT_S)
+            if not run.expect(f"the write and the flush return within {BULK_LIMIT_S} s", result.ok):
+                say(f"  {result}; no reading of this round, the step ends")
+                return
             user = run.np.state("u") if stalled else None
             run.copy_disk(f"{name}-bulk")
             got = run.flushed()
@@ -291,13 +307,15 @@ async def step_bulk(run: FlushRun) -> None:
             )
             run.expect(
                 "_VolFlush of C and D returns 0" + (" while the USER call still waits" if stalled else ""),
-                result.ok
-                and set(units) == {2, 3}
+                set(units) == {2, 3}
                 and all(error == 0 for error, _ in units.values())
                 and (user is None or user.state == 1),
             )
             whole = run.examine_bulk(f"{name}-bulk", marks)
-            run.expect("after the flush every bulk file is complete on the disk", whole)
+            same = all(state["fat_differences"] == 0 for state in run.examine(f"{name}-bulk").values())
+            run.expect(
+                "after the flush every bulk file is complete on the disk, and the FATs are equal", whole and same
+            )
             await asyncio.sleep(10)
 
 
@@ -306,6 +324,8 @@ COMMIT_PROBES = {"own": "q", "second": "7", "lock": "8", "hold": "9"}
 
 
 async def step_commit(run: FlushRun) -> None:
+    if not run.args.stalled_only and not await run.free():
+        return
     run.set(C_AND_D, 0)
     for stalled in (True,) if run.args.stalled_only else (False, True):
         when = "stall" if stalled else "run"
@@ -369,6 +389,8 @@ async def step_guard(run: FlushRun) -> None:
 
 async def step_locked(run: FlushRun) -> None:
     """Level 0 needs a volume without open files; level 1 is offered by the daemon on Windows 98 SE only."""
+    if not await run.free():
+        return
     d = hwmsg.drive_number("D")
     run.set(1 << d, 0, 3000)
     for stalled in (False, True):
@@ -545,9 +567,10 @@ async def step_reset(run: FlushRun) -> None:
     units = int(args.units, 16)
     run.set(units, PULSE_AFTER, 0, args.delay, COMMITS[args.commit], args.bulk)
     say(f"  units {units:X}h, delay {args.delay} ms, commit {args.commit}, bulk {args.bulk} MB")
-    counted = await watched_reset(run, "R", (120 if args.bulk else 30) + args.delay / 1000)
+    counted = await watched_reset(run, "R", (BULK_LIMIT_S if args.bulk else 30) + args.delay / 1000)
     if not run.expect("the emulator counts a reset", counted is not None):
         return
+    run.old_marks |= {mark for mark in run.marks("reset") if int(mark[1:], 16) < run.tick_before}
     await after_restart(run)
     flushed = bool(units) or args.commit not in ("none", "close")
     control = not flushed and args.delay == 0 and args.commit == "none"
@@ -646,7 +669,10 @@ def main() -> int:
     parser.add_argument("--async", dest="use_async", action="store_true", help="guardreset: asynchronous time-out")
     parser.add_argument("--hang", choices=("wait", "spin"), default="wait", help="guardreset: what does not return")
     logging.getLogger("mcp9x_bridge").setLevel(logging.ERROR)
-    asyncio.run(main_async(parser.parse_args()))
+    args = parser.parse_args()
+    if "bulk" in args.steps and not args.bulk:
+        parser.error("the step bulk needs --bulk")
+    asyncio.run(main_async(args))
     return 0
 
 

@@ -34,10 +34,11 @@
  *       what COMMIT selects: 0 does nothing, 1 runs the q probe, 2 the 7
  *       probe, 3 the 8 probe, 4 the 9 probe, 5 the m probe. With a BULK
  *       that is not 0, R writes the bulk files before the test files
- *   b   "b MS BYTES BULK TEST": how long the last R took for the bulk
- *       files, their size, and the tick counts (hexadecimal) in the
- *       sectors of the last bulk files and of the last write of S or R to
- *       the test files
+ *   b   "b MS BYTES BULK TEST": how long the last R with a BULK that is
+ *       not 0 took for the bulk files, the bytes that it wrote to them on
+ *       both drives, and the tick counts (hexadecimal) in the sectors of
+ *       the last bulk files and of the last write of S or R to the test
+ *       files. The answer is valid when R has ended
  *   x   end the program
  *
  * and the probes ("ok X", or "busy X" while the last run of X has not
