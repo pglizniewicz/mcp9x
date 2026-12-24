@@ -5,8 +5,14 @@ Usage:
     python3 -I tools/vmctl.py VM COMMAND [ARG...]
 
 VM is the name given to start-auto.sh of 86box-vm-tools; the socket is
-$XDG_RUNTIME_DIR/86box-VM.sock. The socket takes one client at a time, so
-this fails while the 86box MCP server is attached to the same VM.
+$XDG_RUNTIME_DIR/86box-VM.sock. The socket takes one client at a time. A
+client that disconnects before it has its reply ends an emulator that does
+not ignore SIGPIPE (start-auto.sh makes it ignore the signal). The tools of
+this directory therefore take a lock beside the socket before they connect.
+When the lock is not free within 60 s, the command fails before it sends
+anything; "wait" takes the lock again for each poll and can fail later. The
+86box MCP server does not take the lock: while it is attached to
+the VM, a command waits up to 10 minutes for its reply.
 
 Commands:
     status                 state of the emulator, as JSON
@@ -36,6 +42,7 @@ $BOX86_HOME/src/86box-mcp/server, where BOX86_HOME defaults to
 nothing beyond the standard library.
 """
 import argparse
+import fcntl
 import json
 import os
 import sys
@@ -140,6 +147,40 @@ def screen_words(auto):
         return classify(path)
 
 
+class Client(Automation):
+    """A client of the automation socket of a VM. Before it connects it
+    waits for the lock beside the socket, and it waits up to 10 minutes for
+    a reply."""
+
+    def __init__(self, sock, turn=60.0):
+        super().__init__("unix:" + sock, timeout=600.0)
+        self.turn = turn
+        self.lock = None
+
+    def connect(self, wait=30.0):
+        if self.lock is None:
+            lock = os.open(self.path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+            limit = time.monotonic() + self.turn
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= limit:
+                        os.close(lock)
+                        raise AutomationError(
+                            "another tool uses the automation socket") from None
+                    time.sleep(0.1)
+            self.lock = lock
+        super().connect(wait)
+
+    def close(self):
+        super().close()
+        if self.lock is not None:
+            os.close(self.lock)
+            self.lock = None
+
+
 def main():
     ap = argparse.ArgumentParser(usage="vmctl.py VM COMMAND [ARG...]")
     ap.add_argument("vm")
@@ -152,7 +193,7 @@ def main():
 
     run_dir = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
     sock = os.path.join(run_dir, f"86box-{a.vm}.sock")
-    auto = Automation("unix:" + sock, timeout=60.0)
+    auto = Client(sock)
     try:
         auto.connect(wait=5.0)
         if a.command == "status":
@@ -199,6 +240,7 @@ def main():
                 if time.monotonic() >= limit:
                     print(" ".join(words))
                     return 1
+                auto.close()  # other tools can use the socket meanwhile
                 time.sleep(2.0)
         elif a.command == "shutdown":
             press(auto, ["ctrl+esc"])

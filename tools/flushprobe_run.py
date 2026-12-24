@@ -437,7 +437,7 @@ def watch(run: FlushRun, key: str, limit: float) -> tuple[float, str]:
     of the counter, or -1 when it did not change, and the text to print.
     """
     before = run.counters()
-    auto = vmctl.Automation("unix:" + run.sock, timeout=60.0)
+    auto = vmctl.Client(run.sock)
     auto.connect(wait=30.0)
     try:
         sent = run.sent = time.monotonic()

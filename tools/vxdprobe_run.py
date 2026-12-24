@@ -309,7 +309,7 @@ class Run:
 
     def machine(self, call):
         """One short connection to the emulator: its socket takes one client."""
-        auto = vmctl.Automation("unix:" + self.sock, timeout=60.0)
+        auto = vmctl.Client(self.sock)
         auto.connect(wait=30.0)
         try:
             return call(auto)
