@@ -43,6 +43,7 @@ kernel32!CreateFileA OK
 kernel32!CreateFileMappingA OK
 kernel32!CreateMutexA OK
 kernel32!CreateProcessA OK
+kernel32!FlushFileBuffers OK
 kernel32!GetComputerNameA OK
 kernel32!GetCurrentProcess OK
 kernel32!GetCurrentProcessId OK

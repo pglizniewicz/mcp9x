@@ -3,9 +3,10 @@
  * when Log=1 in MCP9X.INI).
  *
  * Any thread appends a line to a ring in memory; the io thread writes the
- * ring to the file, which stays open. WriteFile through an open handle
- * was measured to return while Win16Mutex is held (docs/STALL.md). A
- * thread that ends the process writes the ring itself first.
+ * ring to the file, which stays open. WriteFile and FlushFileBuffers
+ * through an open handle were measured to return while Win16Mutex is held
+ * (docs/STALL.md). A thread that ends the process writes the ring itself
+ * first.
  */
 #include "mcp9x.h"
 
@@ -103,8 +104,13 @@ void log_flush(void)
     mem_copy(copy, s_ring, n);
     s_used = 0;
     LeaveCriticalSection(&s_lock);
-    if (n) {
-        WriteFile(s_file, copy, n, &put, NULL);
+    /* While a file is open, Windows writes its clusters to the disk by
+       itself, but it does not write the changed size of the file. After a
+       reset without a shutdown the size in the directory entry would then
+       be too small for the clusters (PLAN.md section 10, item 19).
+       FlushFileBuffers writes the size too. */
+    if (n && WriteFile(s_file, copy, n, &put, NULL) && put) {
+        FlushFileBuffers(s_file);
     }
     LeaveCriticalSection(&s_flush_lock);
 }

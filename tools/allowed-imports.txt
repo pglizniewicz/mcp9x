@@ -61,6 +61,7 @@ kernel32!CreateFileA                   ?  # MCP9X.INI (GENERIC_READ), MCP9X.LOG
 kernel32!CreateFileMappingA            ?  # supervisor: the mapping MCP9X.Shared (paging file)
 kernel32!CreateMutexA                  ?  # supervisor: MCP9X.Running, one supervisor at a time
 kernel32!CreateProcessA                ?  # supervisor starts the worker; /install starts the supervisor
+kernel32!FlushFileBuffers              ?  # MCP9X.LOG (log.c)
 kernel32!GetComputerNameA              ?  # SYS_SYSINFO
 kernel32!GetCurrentProcess             ?  # fault filter of the worker
 kernel32!GetCurrentProcessId           ?  # nonce seed; worker PID in MCP9X.Shared

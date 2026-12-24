@@ -41,10 +41,11 @@ kernel32!HeapAlloc                  # probe alloc
 kernel32!HeapFree                   # probe alloc
 kernel32!HeapReAlloc                # daemon
 
-# --- log file (log.c): opened at startup, written by the io worker ---
+# --- log file (log.c): opened at startup, written by the io worker and by a thread that ends the process ---
 kernel32!CreateFileA                # probe open; called at startup only
 kernel32!SetFilePointer             # probe read; called at startup only
-kernel32!WriteFile                  # probe append; called by the io worker
+kernel32!WriteFile                  # probe append
+kernel32!FlushFileBuffers           # probe append
 
 # --- Winsock 1.1 ---
 wsock32!WSAStartup                  # called at startup only
