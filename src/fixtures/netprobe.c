@@ -3,7 +3,8 @@
  * section 10, items 1, 9 and 11). Not part of the product.
  *
  * Usage: NETPROBE.EXE [port] [/poll] [/service]
- *        (/child, /sleep and /exitwait are the children it starts itself)
+ *        (/child, /sleep, /exitwait and /vxdhold are the children it
+ *        starts itself)
  *
  *   port      TCP port to listen on (default 9801)
  *   /poll     select() with a zero timeout plus Sleep(50) instead of
@@ -19,6 +20,11 @@
  *   v   Windows version and the loop mode
  *   s   state of every probe: NAME=STATE,MS,ERROR,DETAIL
  *       STATE 0 = not run, 1 = running (MS so far), 2 = done
+ *   i   what the last I or J probe that succeeded read from
+ *       MCPPROBE.VXD: "i none", or
+ *       "i KEY ddb=HEX opens=N closes=N calls=N other=N msgs=HEX:N,..."
+ *       with the key of that probe and the system control messages that
+ *       the driver has counted, by their number
  *   x   end the program
  *
  * and the probes ("ok X", or "busy X" while the last run of X has not
@@ -58,6 +64,25 @@
  *   4   GetTempPathA              5   GetModuleFileNameA
  *   6   GetVersionExA and GetLocalTime
  *
+ * and the probes of Phase 4, step 1, for MCPPROBE.VXD (mcpprobe.h), which
+ * is in the same directory as NETPROBE.EXE:
+ *
+ *   V   CreateFileA of "\\.\<directory>\MCPPROBE.VXD" with
+ *       FILE_FLAG_DELETE_ON_CLOSE: Windows loads the driver. The handle,
+ *       called A below, stays open.
+ *   I   DeviceIoControl MCPPROBE_GET through A      C   CloseHandle of A
+ *   N   CreateFileA of "\\.\MCPPROBE", without the flag: the name of a
+ *       driver that is loaded. The handle, B, stays open.
+ *   J   DeviceIoControl MCPPROBE_GET through B      n   CloseHandle of B
+ *   H   start a child that opens the driver as V does and then sleeps;
+ *       wait until it has the handle (ERROR is the error of its
+ *       CreateFileA when it has none)
+ *   h   TerminateProcess of that child
+ *   Y   MCPPROBE_PULSE_NONE through A: returns with error 31
+ *       (ERROR_GEN_FAILURE); DETAIL is the status byte of the keyboard
+ *       controller plus 256 times the number of status reads
+ *   Z   MCPPROBE_PULSE_RESET through A: resets the processor
+ *
  * Every probe has a thread of its own that exists from the start and
  * waits for an event: the select() loop only sets the event. (The first
  * version called CreateThread from the loop for every probe; on Windows
@@ -65,10 +90,17 @@
  *
  * With HANG16.EXE holding Win16Mutex, the p lines show whether the loop
  * still runs, and the s line shows which probes return and which block.
+ *
+ * When select() fails three times in a row, as it does with Winsock
+ * error 10050 after Windows 95 has suspended the machine, the loop
+ * closes its sockets and listens again; the probes and their handles
+ * stay.
  */
 #include <windows.h>
 #include <winsock.h>
 #include <tlhelp32.h>
+
+#include "mcpprobe.h"
 
 #define DEFAULT_PORT 9801
 #define MAX_CLIENTS  4
@@ -116,6 +148,11 @@ static HANDLE s_log_handle = INVALID_HANDLE_VALUE;      /* NETPROBE.LOG */
 static SOCKET s_wake_rx = INVALID_SOCKET;   /* read by the select() loop */
 static SOCKET s_wake_tx = INVALID_SOCKET;   /* written by the W probe */
 static HANDLE s_wake_seen;
+static HANDLE s_vxd = INVALID_HANDLE_VALUE;     /* handle A: opened by path */
+static HANDLE s_vxd2 = INVALID_HANDLE_VALUE;    /* handle B: opened by name */
+static HANDLE s_vxd_child;                      /* the child that H starts */
+static McpProbeState s_vxd_state;               /* what I or J read last */
+static volatile char s_vxd_state_key;           /* 'I', 'J', or 0 for none */
 
 /* ------------------------------------------------------------------ */
 /* Text output without USER32 (wsprintfA is a USER32 function).        */
@@ -139,6 +176,20 @@ static char *put_u(char *p, DWORD v)
     } while (v);
     while (n) {
         *p++ = tmp[--n];
+    }
+    return p;
+}
+
+static char *put_x(char *p, DWORD v)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    int shift = 28;
+
+    while (shift > 0 && ((v >> shift) & 0xF) == 0) {
+        shift -= 4;
+    }
+    for (; shift >= 0; shift -= 4) {
+        *p++ = digits[(v >> shift) & 0xF];
     }
     return p;
 }
@@ -813,6 +864,256 @@ static DWORD probe_version_time(DWORD *detail)
     return 0;
 }
 
+/* The probes for MCPPROBE.VXD. */
+
+static const char s_vxd_file[] = "MCPPROBE.VXD";
+static const char s_vxd_name[] = "\\\\.\\MCPPROBE";
+static const char s_vxd_held[] = "NETPROBE.VxdHeld";
+
+/* Builds "\\.\" followed by the path of the driver file, which is in the
+ * directory of this program. */
+static void vxd_path(char *path)
+{
+    char *p = put_s(path, "\\\\.\\");
+    char *name;
+
+    lstrcpyA(p, s_self);
+    for (name = p + lstrlenA(p); name > p && name[-1] != '\\'; name--) {
+        /* back to the file name */
+    }
+    lstrcpyA(name, s_vxd_file);
+}
+
+static HANDLE vxd_open_by_path(void)
+{
+    char path[MAX_PATH + 8];
+
+    vxd_path(path);
+    return CreateFileA(path, 0, 0, NULL, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+}
+
+/* The last error of an open that failed, or 1 when that error is 0. */
+static DWORD vxd_open_error(void)
+{
+    DWORD err = GetLastError();
+
+    return err ? err : 1;
+}
+
+/* *detail is 1 when the driver is open. */
+static DWORD probe_vxd_load(DWORD *detail)
+{
+    if (s_vxd != INVALID_HANDLE_VALUE) {
+        return ERROR_ALREADY_EXISTS;
+    }
+    s_vxd = vxd_open_by_path();
+    if (s_vxd == INVALID_HANDLE_VALUE) {
+        return vxd_open_error();
+    }
+    *detail = 1;
+    return 0;
+}
+
+static DWORD probe_vxd_name(DWORD *detail)
+{
+    if (s_vxd2 != INVALID_HANDLE_VALUE) {
+        return ERROR_ALREADY_EXISTS;
+    }
+    s_vxd2 = CreateFileA(s_vxd_name, 0, 0, NULL, 0, 0, NULL);
+    if (s_vxd2 == INVALID_HANDLE_VALUE) {
+        return vxd_open_error();
+    }
+    *detail = 1;
+    return 0;
+}
+
+static DWORD vxd_close(HANDLE *h)
+{
+    DWORD err = 0;
+
+    if (*h == INVALID_HANDLE_VALUE) {
+        return ERROR_INVALID_HANDLE;
+    }
+    if (!CloseHandle(*h)) {
+        err = GetLastError();
+    }
+    *h = INVALID_HANDLE_VALUE;
+    return err;
+}
+
+static DWORD probe_vxd_close(DWORD *detail)
+{
+    (void)detail;
+    return vxd_close(&s_vxd);
+}
+
+static DWORD probe_vxd_close2(DWORD *detail)
+{
+    (void)detail;
+    return vxd_close(&s_vxd2);
+}
+
+/* *detail is the number of bytes that the driver returned. */
+static DWORD vxd_get(HANDLE h, char key, DWORD *detail)
+{
+    McpProbeState st;
+    DWORD got = 0;
+
+    if (h == INVALID_HANDLE_VALUE) {
+        return ERROR_INVALID_HANDLE;
+    }
+    ZeroMemory(&st, sizeof(st));
+    if (!DeviceIoControl(h, MCPPROBE_GET, NULL, 0, &st, sizeof(st), &got, NULL)) {
+        return GetLastError();
+    }
+    *detail = got;
+    if (got != sizeof(st) || st.magic != MCPPROBE_MAGIC || st.version != MCPPROBE_VERSION) {
+        return ERROR_INVALID_DATA;
+    }
+    s_vxd_state_key = 0;
+    s_vxd_state = st;
+    s_vxd_state_key = key;
+    return 0;
+}
+
+static DWORD probe_vxd_get(DWORD *detail)
+{
+    return vxd_get(s_vxd, 'I', detail);
+}
+
+static DWORD probe_vxd_get2(DWORD *detail)
+{
+    return vxd_get(s_vxd2, 'J', detail);
+}
+
+/* *detail is the status byte of the keyboard controller plus 256 times
+ * the number of status reads before the command. */
+static DWORD vxd_pulse(DWORD code, DWORD *detail)
+{
+    DWORD key = MCPPROBE_KEY;
+    McpProbePulse seen;
+    DWORD got = 0, err = 0;
+
+    if (s_vxd == INVALID_HANDLE_VALUE) {
+        return ERROR_INVALID_HANDLE;
+    }
+    ZeroMemory(&seen, sizeof(seen));
+    if (!DeviceIoControl(s_vxd, code, &key, sizeof(key), &seen, sizeof(seen), &got, NULL)) {
+        err = GetLastError();
+    }
+    *detail = (seen.status & 0xFF) | (seen.reads << 8);
+    return err;
+}
+
+static DWORD probe_vxd_pulse_none(DWORD *detail)
+{
+    return vxd_pulse(MCPPROBE_PULSE_NONE, detail);
+}
+
+static DWORD probe_vxd_pulse_reset(DWORD *detail)
+{
+    return vxd_pulse(MCPPROBE_PULSE_RESET, detail);
+}
+
+/* The /vxdhold child: opens the driver as the V probe does, tells the
+ * parent, and sleeps until the parent ends it. Without a handle it ends
+ * with the error of CreateFileA, or with 1 when that error is 0. */
+static int vxd_child_main(void)
+{
+    HANDLE held = OpenEventA(EVENT_MODIFY_STATE, FALSE, s_vxd_held);
+    HANDLE h;
+
+    GetModuleFileNameA(NULL, s_self, sizeof(s_self));
+    h = vxd_open_by_path();
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD err = vxd_open_error();
+
+        if (held) {
+            CloseHandle(held);
+        }
+        return (int)err;
+    }
+    if (held) {
+        SetEvent(held);
+        CloseHandle(held);
+    }
+    Sleep(INFINITE);
+    return 0;
+}
+
+/* *detail is the process id of the child. */
+static DWORD probe_vxd_child(DWORD *detail)
+{
+    char cmd[MAX_PATH + 16];
+    char *p = cmd;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    HANDLE wait[2];
+    DWORD code = 0, err = 0;
+
+    if (s_vxd_child) {
+        return ERROR_ALREADY_EXISTS;
+    }
+    wait[0] = CreateEventA(NULL, TRUE, FALSE, s_vxd_held);
+    if (!wait[0]) {
+        return GetLastError();
+    }
+    ResetEvent(wait[0]);
+    *p++ = '"';
+    p = put_s(p, s_self);
+    p = put_s(p, "\" /vxdhold");
+    *p = '\0';
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        err = GetLastError();
+        CloseHandle(wait[0]);
+        return err;
+    }
+    CloseHandle(pi.hThread);
+    *detail = pi.dwProcessId;
+    wait[1] = pi.hProcess;
+    switch (WaitForMultipleObjects(2, wait, FALSE, WAIT_CHILD)) {
+    case WAIT_OBJECT_0:
+        s_vxd_child = pi.hProcess;
+        break;
+    case WAIT_OBJECT_0 + 1:
+        GetExitCodeProcess(pi.hProcess, &code);
+        err = code ? code : ERROR_GEN_FAILURE;
+        CloseHandle(pi.hProcess);
+        break;
+    default:
+        err = WAIT_TIMEOUT;
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hProcess);
+        break;
+    }
+    CloseHandle(wait[0]);
+    return err;
+}
+
+/* *detail is the time TerminateProcess itself took, in milliseconds. */
+static DWORD probe_vxd_kill(DWORD *detail)
+{
+    DWORD start = GetTickCount();
+    DWORD err = 0;
+
+    if (!s_vxd_child) {
+        return ERROR_INVALID_HANDLE;
+    }
+    if (!TerminateProcess(s_vxd_child, 1)) {
+        *detail = GetTickCount() - start;
+        return GetLastError();
+    }
+    *detail = GetTickCount() - start;
+    if (WaitForSingleObject(s_vxd_child, WAIT_CHILD) != WAIT_OBJECT_0) {
+        err = WAIT_TIMEOUT;
+    }
+    CloseHandle(s_vxd_child);
+    s_vxd_child = NULL;
+    return err;
+}
+
 static Probe s_probes[] = {
     { 'r', "reg",     probe_reg_read,      NULL, 0, 0, 0, 0, 0 },
     { 'w', "regw",    probe_reg_write,     NULL, 0, 0, 0, 0, 0 },
@@ -844,7 +1145,17 @@ static Probe s_probes[] = {
     { '3', "profile", probe_profile,       NULL, 0, 0, 0, 0, 0 },
     { '4', "tmppath", probe_temp_path,     NULL, 0, 0, 0, 0, 0 },
     { '5', "modname", probe_module_name,   NULL, 0, 0, 0, 0, 0 },
-    { '6', "vertime", probe_version_time,  NULL, 0, 0, 0, 0, 0 }
+    { '6', "vertime", probe_version_time,  NULL, 0, 0, 0, 0, 0 },
+    { 'V', "vxdload", probe_vxd_load,      NULL, 0, 0, 0, 0, 0 },
+    { 'I', "vxdget",  probe_vxd_get,       NULL, 0, 0, 0, 0, 0 },
+    { 'C', "vxdclose", probe_vxd_close,    NULL, 0, 0, 0, 0, 0 },
+    { 'N', "vxdname", probe_vxd_name,      NULL, 0, 0, 0, 0, 0 },
+    { 'J', "vxdget2", probe_vxd_get2,      NULL, 0, 0, 0, 0, 0 },
+    { 'n', "vxdclose2", probe_vxd_close2,  NULL, 0, 0, 0, 0, 0 },
+    { 'H', "vxdchild", probe_vxd_child,    NULL, 0, 0, 0, 0, 0 },
+    { 'h', "vxdkill", probe_vxd_kill,      NULL, 0, 0, 0, 0, 0 },
+    { 'Y', "vxdnone", probe_vxd_pulse_none, NULL, 0, 0, 0, 0, 0 },
+    { 'Z', "vxdreset", probe_vxd_pulse_reset, NULL, 0, 0, 0, 0, 0 }
 };
 #define PROBE_COUNT ((int)(sizeof(s_probes) / sizeof(s_probes[0])))
 
@@ -908,7 +1219,7 @@ static void reply(Client *c, char *line, char *end)
 
 static void command(Client *c, char key)
 {
-    char out[2048];
+    char out[4096];
     char *p = out;
     OSVERSIONINFOA vi;
     DWORD now = GetTickCount();
@@ -955,6 +1266,36 @@ static void command(Client *c, char key)
             p = put_u(p, pr->err);
             *p++ = ',';
             p = put_u(p, pr->detail);
+        }
+        break;
+    case 'i':
+        if (!s_vxd_state_key) {
+            p = put_s(p, "i none");
+            break;
+        }
+        p = put_s(p, "i ");
+        *p++ = s_vxd_state_key;
+        p = put_s(p, " ddb=");
+        p = put_x(p, s_vxd_state.ddb);
+        p = put_s(p, " opens=");
+        p = put_u(p, s_vxd_state.opens);
+        p = put_s(p, " closes=");
+        p = put_u(p, s_vxd_state.closes);
+        p = put_s(p, " calls=");
+        p = put_u(p, s_vxd_state.calls);
+        p = put_s(p, " other=");
+        p = put_u(p, s_vxd_state.other);
+        p = put_s(p, " msgs=");
+        for (i = 0; i < MCPPROBE_MSGS; i++) {
+            if (s_vxd_state.msgs[i]) {
+                p = put_x(p, (DWORD)i);
+                *p++ = ':';
+                p = put_u(p, s_vxd_state.msgs[i]);
+                *p++ = ',';
+            }
+        }
+        if (p[-1] == ',') {
+            p--;
         }
         break;
     case 'x':
@@ -1066,6 +1407,18 @@ static SOCKET listen_on(unsigned short port)
     return s;
 }
 
+static void close_wake_sockets(void)
+{
+    if (s_wake_rx != INVALID_SOCKET) {
+        closesocket(s_wake_rx);
+    }
+    if (s_wake_tx != INVALID_SOCKET) {
+        closesocket(s_wake_tx);
+    }
+    s_wake_rx = INVALID_SOCKET;
+    s_wake_tx = INVALID_SOCKET;
+}
+
 /* A UDP socket pair on 127.0.0.1: the W probe writes, the loop reads. */
 static void open_wake_sockets(void)
 {
@@ -1073,7 +1426,9 @@ static void open_wake_sockets(void)
     int len = sizeof(addr);
     u_long on = 1;
 
-    s_wake_seen = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!s_wake_seen) {
+        s_wake_seen = CreateEventA(NULL, TRUE, FALSE, NULL);
+    }
     s_wake_rx = socket(AF_INET, SOCK_DGRAM, 0);
     s_wake_tx = socket(AF_INET, SOCK_DGRAM, 0);
     if (s_wake_rx == INVALID_SOCKET || s_wake_tx == INVALID_SOCKET) {
@@ -1092,19 +1447,37 @@ static void open_wake_sockets(void)
     return;
 
 fail:
-    if (s_wake_rx != INVALID_SOCKET) {
-        closesocket(s_wake_rx);
-    }
-    if (s_wake_tx != INVALID_SOCKET) {
-        closesocket(s_wake_tx);
-    }
-    s_wake_rx = INVALID_SOCKET;
-    s_wake_tx = INVALID_SOCKET;
+    close_wake_sockets();
 }
 
-static void serve(SOCKET ls)
+/* Closes every socket and listens again. The first try starts after 2 s,
+ * each later one 2 s after the end of the one before; listen_on() waits
+ * up to 30 s for the port. */
+static SOCKET listen_again(SOCKET ls, unsigned short port)
+{
+    int i;
+
+    for (i = 0; i < MAX_CLIENTS; i++) {
+        if (s_clients[i].s != INVALID_SOCKET) {
+            drop(&s_clients[i]);
+        }
+    }
+    closesocket(ls);
+    close_wake_sockets();
+    for (;;) {
+        Sleep(2000);
+        ls = listen_on(port);
+        if (ls != INVALID_SOCKET) {
+            open_wake_sockets();
+            return ls;
+        }
+    }
+}
+
+static void serve(SOCKET ls, unsigned short port)
 {
     DWORD last = GetTickCount();
+    int failed = 0;
 
     while (!s_quit) {
         fd_set rd;
@@ -1125,6 +1498,16 @@ static void serve(SOCKET ls)
         tv.tv_sec = 0;
         tv.tv_usec = s_poll ? 0 : 200000;
         n = select(0, &rd, NULL, NULL, &tv);
+        if (n == SOCKET_ERROR) {
+            if (++failed == 3) {
+                ls = listen_again(ls, port);
+                failed = 0;
+            } else {
+                Sleep(200);
+            }
+        } else {
+            failed = 0;
+        }
 
         now = GetTickCount();
         gap = now - last;
@@ -1158,6 +1541,7 @@ static void serve(SOCKET ls)
             Sleep(50);
         }
     }
+    closesocket(ls);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1220,6 +1604,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
     WSADATA wsa;
     SOCKET ls;
+    unsigned short port;
     int i;
 
     (void)inst;
@@ -1236,6 +1621,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (has_switch(cmd, "/exitwait")) {
         return exit_child_main();
     }
+    if (has_switch(cmd, "/vxdhold")) {
+        return vxd_child_main();
+    }
     s_poll = has_switch(cmd, "/poll");
     if (has_switch(cmd, "/service")) {
         register_service();
@@ -1248,7 +1636,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     for (i = 0; i < MAX_CLIENTS; i++) {
         s_clients[i].s = INVALID_SOCKET;
     }
-    ls = listen_on(port_of(cmd));
+    port = port_of(cmd);
+    ls = listen_on(port);
     if (ls == INVALID_SOCKET) {
         WSACleanup();
         return 3;
@@ -1262,15 +1651,18 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         WSACleanup();
         return 4;
     }
-    serve(ls);
+    serve(ls, port);
 
     for (i = 0; i < MAX_CLIENTS; i++) {
         if (s_clients[i].s != INVALID_SOCKET) {
             closesocket(s_clients[i].s);
         }
     }
-    closesocket(ls);
     WSACleanup();
+    if (s_vxd_child) {
+        TerminateProcess(s_vxd_child, 1);
+        CloseHandle(s_vxd_child);
+    }
     if (s_sleeper) {
         TerminateProcess(s_sleeper, 1);
         CloseHandle(s_sleeper);

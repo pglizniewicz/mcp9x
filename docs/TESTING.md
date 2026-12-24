@@ -7786,3 +7786,118 @@ completed.
 
 After the addendum the VM was stopped, and the guest was put back to
 the saved state that it had before the audit.
+
+## Phase 4, step 1: the premises of the driver (2026-12-24)
+
+`PLAN.md` 4.2 describes `MCP9X.VXD`. Four statements that its design
+assumes had not been measured on the systems of the bench. This step
+measures them with a probe driver, before the driver and its commands
+are written:
+
+1. Windows loads a VxD when a Win32 program opens it with
+   `CreateFileA` and `FILE_FLAG_DELETE_ON_CLOSE`, and unloads it when
+   the handle is closed.
+2. The open, a device control call and the close return while a 16-bit
+   program holds `Win16Mutex`. The `net` thread can request the reset of
+   `PLAN.md` 4.2.3 during a stall only if the device control call
+   returns.
+3. The command FEh, written from Ring 0 to port 64h, resets the
+   processor.
+4. Windows unloads the driver when the process that opened it is ended
+   by force, and the handle of the driver works after Windows 95 has
+   suspended the machine.
+
+### The probe driver
+
+`MCPPROBE.VXD` (`src/fixtures/mcpprobe.c`, `mcpprobe.asm`) calls no
+service of Windows and installs nothing. It counts the system control
+messages and the device control calls that Windows sends to it, returns
+the counts (`MCPPROBE_GET`), and writes one of two commands to the
+keyboard controller: FEh, which pulses the reset line of the processor,
+or FFh, which pulses no line. Both commands run the same code of the
+driver, with the interrupts disabled, and differ only in the command
+byte.
+
+`NETPROBE.EXE` opens the driver, calls it and closes it, each in a
+thread of its own that exists from the start. `tools/vxdprobe_run.py`
+starts the probes over TCP, compares each reading with what is expected
+and reads the reset counters, the screen and the registers from the
+emulator.
+
+The file is linked with `format windows vxd dynamic` into one object
+that Windows loads as a whole. In four VxDs of the Windows 98 SE guest
+(`APIX`, `CDFS`, `DISKTSD`, `VOLTRACK`) the LE header has the number of
+pages of the objects with the preload flag, and the entry of the
+descriptor block has the flags 03h. wlink writes 0 and 01h.
+`tools/vxdfix.py` sets both values to those of the four files.
+
+A trial on Windows 95 retail and Windows 98 SE loaded four variants of
+the file:
+
+| Variant | Difference from the file of `make fixtures` | After the close of the last handle |
+| :--- | :--- | :--- |
+| `unfixed` | page count 0 and entry flags 01h | unloaded |
+| `nopages` | page count 0 | unloaded |
+| `noflags` | entry flags 01h | unloaded |
+| `misnamed` | module name `OTHER` in the LE file; the name in the descriptor block stays `MCPPROBE` | still loaded: `\\.\MCPPROBE` opens, and the counters go on |
+
+Each variant was loaded and did respond. The module name that wlink
+writes is the name of its output file. For Windows to unload a driver
+with its last handle, that name must be the name in the descriptor
+block; the two values that `tools/vxdfix.py` sets are not needed for a
+dynamic load and unload on these two systems.
+
+### The rules for the readings
+
+The rules for the pulse were written before the first pulse of FEh. The
+expected values of the other steps were in the tool before its first
+run. After trials on Windows 95 retail and Windows 98 SE the tool was
+changed (it had taken any failure of a pulse for "no reset", for
+example), and the expectation for the two variants of the driver file
+was added. All of it was fixed before the runs for the record.
+
+* **Loaded and unloaded.** The driver counts from 0 in each load. A
+  count of one message 1Bh (`SYS_DYNAMIC_DEVICE_INIT`) shows that the
+  driver has been loaded once. It is unloaded when an open of
+  `\\.\MCPPROBE`, the name without a path, fails with error 2
+  (`ERROR_FILE_NOT_FOUND`) after the close: that open finds only a driver
+  that is loaded.
+* **During a stall.** A USER call that NETPROBE started before the open,
+  the call or the close must still be waiting when that operation
+  returns. A return after the USER call has returned does not meet the
+  expectation.
+* **The pulse.** The emulator counts the resets of the processor (soft)
+  and of the machine (hard). It also counts a triple fault as a soft
+  reset, so a defect of the driver could look like a pulse that worked.
+  Each pulse of FEh is therefore preceded, in the same run of Windows, by
+  a pulse of FFh, which must return with error 31 and leave the counters
+  as they were.
+
+After a pulse of FEh the run has one of these results:
+
+| Result | Reading | Conclusion about the driver |
+| :--- | :--- | :--- |
+| no reset | the pulse call returned with error 31, so the command was written, and the counters stay as they were for 30 s | statement 3 is false on that system |
+| restart completed | a soft reset is counted, and a daemon with a lower tick count answers | statement 3 holds |
+| hung restart | a soft reset is counted, no hard reset follows, `vmctl.py VM screen` describes the screen as before the pulse, no daemon answers in 600 s, and the processor is in real mode with `CS` F000h | statement 3 holds; the state after it is that of "A restart of Windows 98 SE after which the machine did not start" |
+| restart without a daemon | a soft reset is counted, the firmware has started the machine, and no daemon answers in 600 s | statement 3 holds; the run is described on its own |
+| other | any other reading | described on its own |
+
+After a reset the processor does not run the code of the driver. The
+driver therefore has no influence on the events after the counted reset.
+In a hung restart the address of the fault need not be
+F000:3B8F: that address matches a start at the offsets of the last
+instructions of `WIN.COM`, and here the last instructions before the
+reset are those of the driver.
+
+Each of the seven systems loads two of the variants of "The probe
+driver" once. `unfixed` is expected to give the readings of the file of
+`make fixtures`. `misnamed` is expected to give one reading that is not
+as expected in the output of the tool: the driver is still loaded after
+the close.
+
+Each of the seven systems gets two pulses without a stall and two while
+`HANG16.EXE` holds `Win16Mutex`, each from a restored state. With these
+28 pulses the step finds out whether the pulse works on each system. The
+number is too small to show how often a restart hangs: on Windows 98 SE,
+6 of 110 restarts hung.

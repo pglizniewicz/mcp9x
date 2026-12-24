@@ -15,8 +15,8 @@
 #   make apichk      build/apichk.exe and build/ALLOWED.TXT: run on Windows
 #                    95 RTM to verify the import allow-list
 #   make fixtures    HANG16.EXE, HANG32.EXE, NETPROBE.EXE, MODALSRV.EXE,
-#                    TESTSRV.DLL, MODALCLI.EXE, COMPROBE.EXE and
-#                    PORTHOLD.EXE in build/fixtures
+#                    TESTSRV.DLL, MODALCLI.EXE, COMPROBE.EXE,
+#                    PORTHOLD.EXE and MCPPROBE.VXD in build/fixtures
 #   make guestkit    build/mcp9x-kit.iso: the daemon, the fixtures and the
 #                    files of tests/guest, to mount as a CD in a Windows 9x
 #                    guest
@@ -49,6 +49,7 @@ OBJDUMP ?= objdump
 
 CC      = wcc386
 CC16    = wcc
+AS      = wasm
 LD      = wlink
 RC      = wrc
 
@@ -72,7 +73,11 @@ INCS16   = -i=$(WATCOM)/h -i=$(WATCOM)/h/win
 FIX      = build/fixtures
 FIXTURES = $(FIX)/HANG16.EXE $(FIX)/HANG32.EXE $(FIX)/NETPROBE.EXE \
            $(FIX)/MODALSRV.EXE $(FIX)/TESTSRV.DLL $(FIX)/MODALCLI.EXE \
-           $(FIX)/COMPROBE.EXE $(FIX)/PORTHOLD.EXE
+           $(FIX)/COMPROBE.EXE $(FIX)/PORTHOLD.EXE $(FIX)/MCPPROBE.VXD
+
+# The flags for a VxD build 32-bit code for Ring 0 without the C runtime
+# (-zl) and without stack probes (-s).
+VXDCFLAGS = -q -bt=windows -zl -4r -s -os -wx -we -d0
 GUESTBAT = $(wildcard tests/guest/*.BAT tests/guest/*.REG tests/guest/*.ID tests/guest/*.INI)
 KIT      = build/mcp9x-kit.iso
 
@@ -285,6 +290,22 @@ $(FIX)/NETPROBE.EXE: obj/fix/netprobe.obj | $(FIX)
 $(FIX)/PORTHOLD.EXE: obj/fix/porthold.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ library wsock32 file $<
 
+# The probe driver of Phase 4, step 1. The descriptor block is the export
+# with ordinal 1, as in the VxDs of Windows. wlink takes the module name
+# from the name of the output file; it must be the name in the descriptor
+# block, or Windows does not unload the driver (docs/TESTING.md, "The
+# probe driver"). tools/vxdfix.py then sets the page count and the entry
+# flags in which the output of wlink differs from the VxDs of Windows.
+$(FIX)/MCPPROBE.VXD: src/fixtures/mcpprobe.c src/fixtures/mcpprobe.asm src/fixtures/mcpprobe.h \
+                     tools/vxdfix.py | obj/fix $(FIX)
+	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
+	$(CC) $(VXDCFLAGS) -fo=obj/fix/mcpprobe.obj src/fixtures/mcpprobe.c
+	$(AS) -q -fo=obj/fix/mcpprobe_a.obj src/fixtures/mcpprobe.asm
+	$(LD) option quiet format windows vxd dynamic name $@ option nodefaultlibs \
+	    option map=obj/fix/mcpprobe.map export MCPPROBE_DDB.1 \
+	    file obj/fix/mcpprobe.obj file obj/fix/mcpprobe_a.obj
+	$(PYTHON) -I tools/vxdfix.py $@
+
 # testobj.c goes into both servers; the copy of the DLL is compiled with
 # -bd and TESTOBJ_DLL.
 obj/fix/testobj_dll.obj: src/fixtures/testobj.c | obj/fix
@@ -347,7 +368,7 @@ CPPCHECK_SRCS  = $(MODS:%=src/daemon/%.c) src/fixtures/hang32.c \
                  src/fixtures/netprobe.c src/fixtures/modalsrv.c \
                  src/fixtures/testobj.c src/fixtures/testsrv.c \
                  src/fixtures/modalcli.c src/fixtures/comprobe.c \
-                 src/fixtures/porthold.c
+                 src/fixtures/porthold.c src/fixtures/mcpprobe.c
 
 cppcheck:
 	$(CPPCHECK) $(CPPCHECKFLAGS) $(DEFS) -D_WIN32 -DMCP9X_DEBUG \
