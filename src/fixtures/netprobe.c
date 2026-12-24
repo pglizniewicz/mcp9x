@@ -25,6 +25,14 @@
  *       then, on the same line, ddb=HEX fault=HEX opens=N closes=N calls=N
  *       other=N msgs=HEX:N,...; msgs has the system control messages that
  *       the driver has counted, by their number
+ *   j   the McpProbeFlushed that the last B, R or z probe has read:
+ *       "j none", or "j step=N unit=N done=HEX start=N total=N guard=N
+ *       fired=N", followed by UNIT:ERROR,MS for every unit of "done"
+ *   =   "= UNITS FLAGS GUARD DELAY COMMIT": the parameters of B and R. The
+ *       first two are hexadecimal and, with GUARD, go to the driver
+ *       (McpProbeFlush). R waits DELAY ms after its writes and then does
+ *       what COMMIT selects: 0 does nothing, 1 runs the q probe, 2 the 7
+ *       probe, 3 the 8 probe, 4 the 9 probe, 5 the m probe
  *   x   end the program
  *
  * and the probes ("ok X", or "busy X" while the last run of X has not
@@ -85,6 +93,37 @@
  *   D   MCPPROBE_FAULT through A: a page fault in Ring 0. The field
  *       "fault" of the i line is the address of that instruction.
  *
+ * and the probes of Phase 4, step 3, for the flush of the volumes:
+ *
+ *   O   CreateFileA of C:\MCPFLUSH.DAT and D:\MCPFLUSH.DAT, which creates
+ *       a file that does not exist; the handles stay open. DETAIL has bit 0
+ *       for C and bit 1 for D, and bit 4 for C and bit 5 for D when the
+ *       file existed before
+ *   S   WriteFile of FLUSH_SECTORS sectors of 512 bytes, one per call, at
+ *       the end of both test files, which must be open; DETAIL is the
+ *       number of bytes
+ *   q   FlushFileBuffers of the test files     m   CloseHandle of them
+ *   7   CreateFileA of each test file for reading, FlushFileBuffers of this
+ *       second handle, CloseHandle
+ *   8   for C and D: the volume locks of level 1, 2 and 3, one after the
+ *       other, and then an unlock for each level that was taken. DETAIL
+ *       has the number of levels taken for C in bits 0 to 3 and for D in
+ *       bits 4 to 7, each written when the last lock call of that drive
+ *       has returned, and in bits 8 to 15 the call that runs or was the
+ *       last one: 16 * the drive (0, 1) + the level (1 to 3), + 8 for an
+ *       unlock
+ *   9   the locks of the 8 probe for C and then for D, without an unlock;
+ *       the locks stay until the program ends
+ *   B   MCPPROBE_FLUSH through A with the parameters of the = command;
+ *       DETAIL is the "done" of the driver
+ *   R   S, the wait, the probe that COMMIT names, and B in one thread
+ *   z   MCPPROBE_FLUSHED through A             y   MCPPROBE_RELEASE
+ *
+ * A sector of the test data starts with "MCPFLUSH", the letter of the
+ * drive, the tick count of the S or R probe (8 hexadecimal digits) and the
+ * number of the sector in the file (4 digits). Each byte after them, at
+ * position I of the sector, is (number + I) & FFh.
+ *
  * Every probe has a thread of its own that exists from the start and
  * waits for an event: the select() loop only sets the event. (The first
  * version called CreateThread from the loop for every probe; on Windows
@@ -108,6 +147,8 @@
 #define MAX_CLIENTS  4
 #define LINE_MAX     64
 #define WAIT_CHILD   120000UL
+#define FLUSH_SECTORS 79
+#define TEST_FILES   2
 
 typedef DWORD (*ProbeFn)(DWORD *detail);
 
@@ -155,6 +196,12 @@ static HANDLE s_vxd2 = INVALID_HANDLE_VALUE;    /* handle B: opened by name */
 static HANDLE s_vxd_child;                      /* the child that H starts */
 static McpProbeState s_vxd_state;               /* what I or J read last */
 static volatile char s_vxd_state_key;           /* 'I', 'J', or 0 for none */
+static McpProbeFlushed s_flushed;               /* what B, R or z read last */
+static volatile BOOL s_flushed_read;
+static McpProbeFlush s_flush;                   /* set by the = command */
+static DWORD s_flush_delay;
+static DWORD s_flush_commit;
+static HANDLE s_test_file[TEST_FILES] = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE };
 
 /* ------------------------------------------------------------------ */
 /* Text output without USER32 (wsprintfA is a USER32 function).        */
@@ -1032,6 +1079,277 @@ static DWORD probe_vxd_fault(DWORD *detail)
     return 0;
 }
 
+/* The probes for the flush of the volumes. */
+
+static DWORD probe_test_open(DWORD *detail)
+{
+    char path[] = "C:\\MCPFLUSH.DAT";
+    DWORD err = 0;
+    int i;
+
+    *detail = 0;
+    for (i = 0; i < TEST_FILES; i++) {
+        if (s_test_file[i] == INVALID_HANDLE_VALUE) {
+            path[0] = (char)('C' + i);
+            s_test_file[i] = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                                         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (GetLastError() == ERROR_ALREADY_EXISTS) {
+                *detail |= 16UL << i;
+            }
+        }
+        if (s_test_file[i] == INVALID_HANDLE_VALUE) {
+            err = GetLastError();
+        } else {
+            *detail |= 1UL << i;
+        }
+    }
+    return err;
+}
+
+/* The number as hexadecimal digits with leading zeros. */
+static char *put_digits(char *p, DWORD v, int digits)
+{
+    while (digits-- > 0) {
+        *p++ = "0123456789ABCDEF"[(v >> (4 * digits)) & 0xF];
+    }
+    return p;
+}
+
+static DWORD probe_test_write(DWORD *detail)
+{
+    static BYTE sector[512];    /* the client must not run S and R at the same time */
+    DWORD tick = GetTickCount();
+    int i, n;
+
+    *detail = 0;
+    for (i = 0; i < TEST_FILES; i++) {
+        DWORD number;
+
+        if (s_test_file[i] == INVALID_HANDLE_VALUE) {
+            return ERROR_INVALID_HANDLE;
+        }
+        number = SetFilePointer(s_test_file[i], 0, NULL, FILE_END) / sizeof(sector);
+        for (n = 0; n < FLUSH_SECTORS; n++, number++) {
+            char *p = put_s((char *)sector, "MCPFLUSH");
+            DWORD at, done = 0;
+
+            *p++ = (char)('C' + i);
+            p = put_digits(p, tick, 8);
+            p = put_digits(p, number, 4);
+            for (at = (DWORD)(p - (char *)sector); at < sizeof(sector); at++) {
+                sector[at] = (BYTE)(number + at);
+            }
+            if (!WriteFile(s_test_file[i], sector, sizeof(sector), &done, NULL)) {
+                return GetLastError();
+            }
+            *detail += done;
+        }
+    }
+    return 0;
+}
+
+static DWORD probe_test_commit(DWORD *detail)
+{
+    DWORD err = 0;
+    int i;
+
+    (void)detail;
+    for (i = 0; i < TEST_FILES; i++) {
+        if (!FlushFileBuffers(s_test_file[i])) {
+            err = GetLastError();
+        }
+    }
+    return err;
+}
+
+static DWORD probe_test_commit2(DWORD *detail)
+{
+    char path[] = "C:\\MCPFLUSH.DAT";
+    DWORD err = 0;
+    int i;
+
+    *detail = 0;
+    for (i = 0; i < TEST_FILES; i++) {
+        HANDLE h;
+
+        path[0] = (char)('C' + i);
+        h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            err = GetLastError();
+            continue;
+        }
+        if (FlushFileBuffers(h)) {
+            *detail |= 1UL << i;
+        } else {
+            err = GetLastError();
+        }
+        CloseHandle(h);
+    }
+    return err;
+}
+
+/* The registers that VWIN32.VXD takes (DIOC_REGISTERS of the Win32 SDK). */
+typedef struct {
+    DWORD ebx, edx, ecx, eax, edi, esi, flags;
+} DosRegs;
+
+#define VWIN32_DIOC_DOS_IOCTL 1
+
+/* Int 21h 440Dh, category 08h: function 4Ah locks and 6Ah unlocks the
+ * volume. Permission 1: at level 1, other programs may write. */
+static DWORD volume_lock(HANDLE vwin32, DWORD drive, DWORD level, BOOL lock)
+{
+    DosRegs r;
+    DWORD got = 0;
+
+    ZeroMemory(&r, sizeof(r));
+    r.eax = 0x440D;
+    r.ebx = (level << 8) | drive;
+    r.ecx = lock ? 0x084A : 0x086A;
+    r.edx = lock && level == 1 ? 1 : 0;
+    if (!DeviceIoControl(vwin32, VWIN32_DIOC_DOS_IOCTL, &r, sizeof(r), &r, sizeof(r), &got, NULL)) {
+        return GetLastError();
+    }
+    return r.flags & 1 ? (r.eax & 0xFFFF) : 0;
+}
+
+static DWORD lock_volumes(DWORD *detail, BOOL unlock)
+{
+    HANDLE vwin32 = CreateFileA("\\\\.\\VWIN32", 0, 0, NULL, 0, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    DWORD err = 0, one;
+    int i;
+
+    *detail = 0;
+    if (vwin32 == INVALID_HANDLE_VALUE) {
+        return GetLastError();
+    }
+    for (i = 0; i < TEST_FILES; i++) {
+        DWORD drive = (DWORD)i + 3, level;
+
+        for (level = 1; level <= 3; level++) {
+            *detail = (*detail & 0xFF) | ((16 * (DWORD)i + level) << 8);
+            one = volume_lock(vwin32, drive, level, TRUE);
+            if (one) {
+                err = one;
+                break;
+            }
+        }
+        level--;
+        *detail |= level << (4 * i);
+        for (; unlock && level > 0; level--) {
+            *detail = (*detail & 0xFF) | ((16 * (DWORD)i + 8 + level) << 8);
+            one = volume_lock(vwin32, drive, 0, FALSE);
+            if (one) {
+                err = one;
+            }
+        }
+    }
+    if (unlock) {
+        CloseHandle(vwin32);
+    }
+    return err;
+}
+
+static DWORD probe_test_lock(DWORD *detail)
+{
+    return lock_volumes(detail, TRUE);
+}
+
+static DWORD probe_test_hold(DWORD *detail)
+{
+    return lock_volumes(detail, FALSE);
+}
+
+static DWORD probe_test_close(DWORD *detail)
+{
+    DWORD err = 0;
+    int i;
+
+    (void)detail;
+    for (i = 0; i < TEST_FILES; i++) {
+        DWORD one = vxd_close(&s_test_file[i]);
+
+        if (one) {
+            err = one;
+        }
+    }
+    return err;
+}
+
+static DWORD vxd_flush(DWORD code, const McpProbeFlush *in, DWORD *detail)
+{
+    McpProbeFlushed got;
+    DWORD size = 0;
+
+    if (s_vxd == INVALID_HANDLE_VALUE) {
+        return ERROR_INVALID_HANDLE;
+    }
+    ZeroMemory(&got, sizeof(got));
+    if (!DeviceIoControl(s_vxd, code, (void *)in, in ? sizeof(*in) : 0, &got, sizeof(got), &size, NULL)) {
+        return GetLastError();
+    }
+    s_flushed_read = FALSE;
+    s_flushed = got;
+    s_flushed_read = TRUE;
+    *detail = got.done;
+    return 0;
+}
+
+static DWORD probe_vxd_flush(DWORD *detail)
+{
+    McpProbeFlush in = s_flush;
+
+    return vxd_flush(MCPPROBE_FLUSH, &in, detail);
+}
+
+static DWORD probe_vxd_flushed(DWORD *detail)
+{
+    return vxd_flush(MCPPROBE_FLUSHED, NULL, detail);
+}
+
+static DWORD probe_vxd_release(DWORD *detail)
+{
+    DWORD size = 0;
+
+    (void)detail;
+    if (s_vxd == INVALID_HANDLE_VALUE) {
+        return ERROR_INVALID_HANDLE;
+    }
+    return DeviceIoControl(s_vxd, MCPPROBE_RELEASE, NULL, 0, NULL, 0, &size, NULL) ? 0 : GetLastError();
+}
+
+/* The parameters are read before the first write, so that a = command
+ * that arrives later does not change them. */
+static DWORD probe_write_flush(DWORD *detail)
+{
+    McpProbeFlush in = s_flush;
+    DWORD delay = s_flush_delay, commit = s_flush_commit;
+    DWORD err = probe_test_write(detail);
+
+    if (err) {
+        return err;
+    }
+    if (delay) {
+        Sleep(delay);
+    }
+    if (commit == 1) {
+        err = probe_test_commit(detail);
+    } else if (commit == 2) {
+        err = probe_test_commit2(detail);
+    } else if (commit == 3) {
+        err = probe_test_lock(detail);
+    } else if (commit == 4) {
+        err = probe_test_hold(detail);
+    } else if (commit == 5) {
+        err = probe_test_close(detail);
+    }
+    if (err) {
+        return err;
+    }
+    return vxd_flush(MCPPROBE_FLUSH, &in, detail);
+}
+
 /* The /vxdhold child: opens the driver as the V probe does, tells the
  * parent, and sleeps until the parent ends it. Without a handle it ends
  * with the error of CreateFileA, or with 1 when that error is 0. */
@@ -1173,7 +1491,18 @@ static Probe s_probes[] = {
     { 'h', "vxdkill", probe_vxd_kill,      NULL, 0, 0, 0, 0, 0 },
     { 'Y', "vxdnone", probe_vxd_pulse_none, NULL, 0, 0, 0, 0, 0 },
     { 'Z', "vxdreset", probe_vxd_pulse_reset, NULL, 0, 0, 0, 0, 0 },
-    { 'D', "vxdfault", probe_vxd_fault,    NULL, 0, 0, 0, 0, 0 }
+    { 'D', "vxdfault", probe_vxd_fault,    NULL, 0, 0, 0, 0, 0 },
+    { 'O', "topen",   probe_test_open,     NULL, 0, 0, 0, 0, 0 },
+    { 'S', "twrite",  probe_test_write,    NULL, 0, 0, 0, 0, 0 },
+    { 'q', "tcommit", probe_test_commit,   NULL, 0, 0, 0, 0, 0 },
+    { 'm', "tclose",  probe_test_close,    NULL, 0, 0, 0, 0, 0 },
+    { '7', "tcommit2", probe_test_commit2, NULL, 0, 0, 0, 0, 0 },
+    { '8', "tlock",   probe_test_lock,     NULL, 0, 0, 0, 0, 0 },
+    { '9', "thold",   probe_test_hold,     NULL, 0, 0, 0, 0, 0 },
+    { 'B', "vxdflush", probe_vxd_flush,    NULL, 0, 0, 0, 0, 0 },
+    { 'R', "writeflush", probe_write_flush, NULL, 0, 0, 0, 0, 0 },
+    { 'z', "vxdflushed", probe_vxd_flushed, NULL, 0, 0, 0, 0, 0 },
+    { 'y', "vxdrelease", probe_vxd_release, NULL, 0, 0, 0, 0, 0 }
 };
 #define PROBE_COUNT ((int)(sizeof(s_probes) / sizeof(s_probes[0])))
 
@@ -1235,8 +1564,27 @@ static void reply(Client *c, char *line, char *end)
     send(c->s, line, (int)(end - line), 0);
 }
 
-static void command(Client *c, char key)
+/* The next number of a command line; *line is moved past it. */
+static DWORD next_number(const char **line, DWORD base)
 {
+    const char *p = *line;
+    DWORD v = 0;
+
+    while (*p == ' ') {
+        p++;
+    }
+    for (; *p && *p != ' '; p++) {
+        char ch = *p;
+
+        v = v * base + (DWORD)(ch >= 'A' ? (ch & ~0x20) - 'A' + 10 : ch - '0');
+    }
+    *line = p;
+    return v;
+}
+
+static void command(Client *c, const char *line)
+{
+    char key = line[0];
     char out[4096];
     char *p = out;
     OSVERSIONINFOA vi;
@@ -1318,6 +1666,55 @@ static void command(Client *c, char key)
             p--;
         }
         break;
+    case 'j':
+        if (!s_flushed_read) {
+            p = put_s(p, "j none");
+            break;
+        }
+        p = put_s(p, "j step=");
+        p = put_u(p, s_flushed.step);
+        p = put_s(p, " unit=");
+        p = put_u(p, s_flushed.unit);
+        p = put_s(p, " done=");
+        p = put_x(p, s_flushed.done);
+        p = put_s(p, " start=");
+        p = put_u(p, s_flushed.start);
+        p = put_s(p, " total=");
+        p = put_u(p, s_flushed.total);
+        p = put_s(p, " guard=");
+        p = put_u(p, s_flushed.guard);
+        p = put_s(p, " fired=");
+        p = put_u(p, s_flushed.fired);
+        for (i = 0; i < MCPPROBE_UNITS; i++) {
+            if (s_flushed.done & (1UL << i)) {
+                *p++ = ' ';
+                p = put_u(p, (DWORD)i);
+                *p++ = ':';
+                p = put_u(p, s_flushed.error[i]);
+                *p++ = ',';
+                p = put_u(p, s_flushed.ms[i]);
+            }
+        }
+        break;
+    case '=':
+        line++;
+        s_flush.key = MCPPROBE_KEY;
+        s_flush.units = next_number(&line, 16);
+        s_flush.flags = next_number(&line, 16);
+        s_flush.guard_ms = next_number(&line, 10);
+        s_flush_delay = next_number(&line, 10);
+        s_flush_commit = next_number(&line, 10);
+        p = put_s(p, "= ");
+        p = put_x(p, s_flush.units);
+        *p++ = ' ';
+        p = put_x(p, s_flush.flags);
+        *p++ = ' ';
+        p = put_u(p, s_flush.guard_ms);
+        *p++ = ' ';
+        p = put_u(p, s_flush_delay);
+        *p++ = ' ';
+        p = put_u(p, s_flush_commit);
+        break;
     case 'x':
         p = put_s(p, "bye");
         s_quit = TRUE;
@@ -1365,10 +1762,11 @@ static void receive(Client *c)
     for (i = 0; i < n; i++) {
         if (buf[i] == '\n' || buf[i] == '\r') {
             if (c->len > 0) {
-                command(c, c->line[0]);
+                c->line[c->len] = '\0';
+                command(c, c->line);
             }
             c->len = 0;
-        } else if (c->len < LINE_MAX) {
+        } else if (c->len < LINE_MAX - 1) {
             c->line[c->len++] = buf[i];
         }
     }

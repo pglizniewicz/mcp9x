@@ -99,8 +99,10 @@ class Result:
     def __str__(self) -> str:
         if self.state == -1:
             return "no answer from NETPROBE"
+        if self.state == 0:
+            return "not run"
         if self.state == 1:
-            return f"still running after {self.ms} ms"
+            return f"still running after {self.ms} ms, detail {self.detail}"
         return f"done in {self.ms} ms, error {self.err}, detail {self.detail}"
 
 

@@ -10,9 +10,10 @@
 ; probe_control: Windows calls the control procedure with the number of
 ; a system control message in EAX and takes a clear carry flag for
 ; success. The procedure counts every message, in probe_msgs or, from
-; number MSGS on, in probe_other. The device installs nothing, so every
-; message succeeds, the two that Windows sends when it loads the device
-; (1Bh) and when it unloads it (1Ch) among them. Message 23h is a device
+; number MSGS on, in probe_other. Outside a MCPPROBE_FLUSH call the device
+; has nothing installed, so every message succeeds, the two that Windows
+; sends when it loads the device (1Bh) and when it unloads it (1Ch) among
+; them. Message 23h is a device
 ; control call of a Win32 program: ESI holds the address of its
 ; parameters, and the value returned in EAX is 0 or a Win32 error code.
 ;
@@ -27,6 +28,18 @@
 ;
 ; _probe_fault: reads four bytes at the given linear address. The read is
 ; the instruction at _probe_fault_at.
+;
+; The procedures from _probe_time on call services of the virtual machine
+; manager (VMM, device 1) and of the file system manager (IFSMgr, device
+; 40h). Such a call is the instruction INT 20h, followed by the number of
+; the service and the number of the device. When the instruction is
+; executed for the first time, Windows replaces it with a call of the
+; service. The numbers are the ones of the Windows 95 DDK.
+;
+; probe_guard_fire is the callback of the time-out. For an asynchronous
+; time-out Windows calls it while it handles a hardware interrupt, so it
+; calls only Get_System_Time, which is allowed there, and _probe_pulse,
+; which calls no service.
 ;
 ; Everything is in the segment _LTEXT of class LCODE, the data too: the
 ; linker then makes one object, which has the preload flag.
@@ -47,13 +60,48 @@
         public _probe_pulse
         public _probe_fault
         public _probe_fault_at
+        public _probe_guard
+        public _probe_fired
+        public _probe_guard_pulse
+        public _probe_sem
+        public _probe_flushed
+        public _probe_time
+        public _probe_clock
+        public _probe_vol_flush
+        public _probe_guard_set
+        public _probe_guard_cancel
+        public _probe_sem_create
+        public _probe_sem_wait
+        public _probe_sem_signal
+        public _probe_sem_destroy
 
 MSGS            equ 64              ; MCPPROBE_MSGS of mcpprobe.h
+UNITS           equ 26              ; MCPPROBE_UNITS of mcpprobe.h
 MSG_DEVICE_CTL  equ 23h
 KBC_PORT        equ 64h
 KBC_IN_FULL     equ 02h
 PULSE_WAIT      equ 00100000h       ; status reads before the command
 PULSE_SPIN      equ 00100000h       ; status reads after the command
+
+VMM                     equ 0001h
+Create_Semaphore        equ 0025h
+Destroy_Semaphore       equ 0026h
+Wait_Semaphore          equ 0027h
+Signal_Semaphore        equ 0028h
+Set_Global_Time_Out     equ 003Ch
+Cancel_Time_Out         equ 003Eh
+Get_System_Time         equ 003Fh
+Set_Async_Time_Out      equ 00FEh
+Get_System_Time_Address equ 0144h
+IFSMGR                  equ 0040h
+VolFlush                equ 004Ch
+BLOCK_SVC_INTS          equ 1       ; events run while the thread waits
+
+service macro device, number
+        int 20h
+        dw number
+        dw device
+        endm
 
 _LTEXT  segment dword public use32 'LCODE'
 
@@ -83,6 +131,11 @@ _probe_calls    dd 0
 _probe_other    dd 0
 _probe_msgs     dd MSGS dup (0)
 _probe_kbc      dd 0, 0                 ; status, status reads
+_probe_guard    dd 0                    ; handle of the time-out, or 0
+_probe_fired    dd 0                    ; when its callback ran, or 0
+_probe_guard_pulse dd 0                 ; not 0: the callback pulses
+_probe_sem      dd 0                    ; the semaphore of a running wait
+_probe_flushed  dd 7 + 2 * UNITS dup (0)    ; McpProbeFlushed of mcpprobe.h
 
 probe_control proc near
         cmp eax, MSGS
@@ -149,6 +202,125 @@ _probe_fault_at label near
         mov eax, [eax]
         ret
 _probe_fault endp
+
+; unsigned long __cdecl probe_time(void);  milliseconds since the start
+_probe_time proc near
+        service VMM, Get_System_Time
+        ret
+_probe_time endp
+
+; volatile unsigned long *__cdecl probe_clock(void);
+; The address of the clock that Windows updates at timer interrupts.
+_probe_clock proc near
+        service VMM, Get_System_Time_Address
+        ret
+_probe_clock endp
+
+; unsigned long __cdecl probe_vol_flush(unsigned long unit);
+; _VolFlush with the flags 0: write the changed data, discard nothing.
+_probe_vol_flush proc near
+        push ebx
+        push esi
+        push edi
+        push ebp
+        mov eax, [esp + 20]
+        push 0
+        push eax
+        service IFSMGR, VolFlush
+        add esp, 8
+        pop ebp
+        pop edi
+        pop esi
+        pop ebx
+        ret
+_probe_vol_flush endp
+
+; unsigned long __cdecl probe_guard_set(unsigned long ms, unsigned long async);
+; Returns the handle of the time-out, or 0.
+_probe_guard_set proc near
+        push esi
+        mov eax, [esp + 8]
+        mov ecx, [esp + 12]
+        xor edx, edx
+        mov dword ptr [_probe_fired], edx
+        mov esi, offset probe_guard_fire
+        or ecx, ecx
+        jnz short set_async
+        service VMM, Set_Global_Time_Out
+        jmp short set_done
+set_async:
+        service VMM, Set_Async_Time_Out
+set_done:
+        mov dword ptr [_probe_guard], esi
+        mov eax, esi
+        pop esi
+        ret
+_probe_guard_set endp
+
+; void __cdecl probe_guard_cancel(void);
+; The interrupts are off from the read of the handle to the end of the
+; cancellation: the callback cannot run in between.
+_probe_guard_cancel proc near
+        push esi
+        pushfd
+        cli
+        xor esi, esi
+        xchg esi, dword ptr [_probe_guard]
+        or esi, esi
+        jz short cancel_none
+        service VMM, Cancel_Time_Out
+cancel_none:
+        popfd
+        pop esi
+        ret
+_probe_guard_cancel endp
+
+probe_guard_fire proc near
+        pushad
+        mov dword ptr [_probe_guard], 0
+        service VMM, Get_System_Time
+        mov dword ptr [_probe_fired], eax
+        cmp dword ptr [_probe_guard_pulse], 0
+        je short fire_done
+        push 0FEh
+        call _probe_pulse
+        add esp, 4
+fire_done:
+        popad
+        ret
+probe_guard_fire endp
+
+; unsigned long __cdecl probe_sem_create(void);  the handle, or 0
+_probe_sem_create proc near
+        xor ecx, ecx
+        service VMM, Create_Semaphore
+        jnc short sem_made
+        xor eax, eax
+sem_made:
+        ret
+_probe_sem_create endp
+
+; void __cdecl probe_sem_wait(unsigned long handle);
+_probe_sem_wait proc near
+        mov eax, [esp + 4]
+        mov ecx, BLOCK_SVC_INTS
+        service VMM, Wait_Semaphore
+        ret
+_probe_sem_wait endp
+
+; void __cdecl probe_sem_signal(unsigned long handle);
+_probe_sem_signal proc near
+        mov eax, [esp + 4]
+        service VMM, Signal_Semaphore
+        ret
+_probe_sem_signal endp
+
+; void __cdecl probe_sem_destroy(unsigned long handle);
+_probe_sem_destroy proc near
+        mov eax, [esp + 4]
+        service VMM, Destroy_Semaphore
+        ret
+_probe_sem_destroy endp
 
 _LTEXT  ends
 

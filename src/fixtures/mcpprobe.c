@@ -1,6 +1,6 @@
 /*
- * MCPPROBE.VXD - probe driver for the measurements of Phase 4, steps
- * 1 and 2 (docs/TESTING.md). Not part of the product.
+ * MCPPROBE.VXD - probe driver for the measurements of Phase 4
+ * (docs/TESTING.md). Not part of the product.
  *
  * A virtual device for dynamic loading: a Win32 program opens the file
  * with CreateFileA("\\\\.\\<path>\\MCPPROBE.VXD") and
@@ -16,10 +16,15 @@
  *     Ring 0, resets the processor (MCPPROBE_PULSE_RESET), with command
  *     FFh, which pulses no line, as the control (MCPPROBE_PULSE_NONE);
  *   - what the kernel debugger shows at a page fault in Ring 0
- *     (MCPPROBE_FAULT).
+ *     (MCPPROBE_FAULT);
+ *   - whether the service _VolFlush returns while Win16Mutex is held, what
+ *     is on the disks after it, and whether the callback of a time-out
+ *     runs while a call does not return (MCPPROBE_FLUSH).
  *
- * It calls no service of the virtual machine manager and installs
- * nothing, so it has nothing to release when Windows unloads it.
+ * Outside a MCPPROBE_FLUSH call it has no time-out and no semaphore, so it
+ * has nothing to release when Windows unloads it. The program must not
+ * close the handle or end while a MCPPROBE_FLUSH call runs: whether
+ * Windows then unloads the driver was not measured.
  *
  * Windows passes a device control call as message 23h with the address
  * of a parameter block; the layout below is the one that the Windows 95
@@ -49,6 +54,8 @@ typedef unsigned long DWORD;
 #define ERROR_INSUFFICIENT_BUFFER   122UL
 #define ERROR_BUSY                  170UL
 
+#define SPIN_LIMIT  0x40000000UL    /* passes of the loop, in case the clock does not advance */
+
 #define KBC_PULSE_NONE   0xFFUL
 #define KBC_PULSE_RESET  0xFEUL
 
@@ -74,10 +81,24 @@ extern DWORD probe_calls;
 extern DWORD probe_other;
 extern DWORD probe_msgs[MCPPROBE_MSGS];
 extern DWORD probe_kbc[2];
+extern volatile DWORD probe_guard;
+extern volatile DWORD probe_fired;
+extern volatile DWORD probe_guard_pulse;
+extern volatile DWORD probe_sem;
+extern volatile McpProbeFlushed probe_flushed;
 
 DWORD __cdecl probe_pulse(DWORD command);
 void __cdecl probe_fault(DWORD address);
 extern char probe_fault_at[];
+DWORD __cdecl probe_time(void);
+volatile DWORD *__cdecl probe_clock(void);
+DWORD __cdecl probe_vol_flush(DWORD unit);
+DWORD __cdecl probe_guard_set(DWORD ms, DWORD async);
+void __cdecl probe_guard_cancel(void);
+DWORD __cdecl probe_sem_create(void);
+void __cdecl probe_sem_wait(DWORD handle);
+void __cdecl probe_sem_signal(DWORD handle);
+void __cdecl probe_sem_destroy(DWORD handle);
 
 static DWORD get_state(const DiocParams *p)
 {
@@ -140,6 +161,116 @@ static DWORD fault(const DiocParams *p)
     return 0;
 }
 
+/* Copies the result of the last or running flush to the caller. */
+static DWORD get_flushed(const DiocParams *p)
+{
+    DWORD *to = (DWORD *)p->out_buf;
+    DWORD i;
+
+    if (to == 0 || p->out_size < sizeof(McpProbeFlushed)) {
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+    if (probe_fired != 0) {
+        probe_flushed.fired = probe_fired - probe_flushed.start;
+    }
+    for (i = 0; i < sizeof(McpProbeFlushed) / sizeof(DWORD); i++) {
+        to[i] = ((volatile DWORD *)&probe_flushed)[i];
+    }
+    if (p->returned != 0) {
+        *(DWORD *)p->returned = sizeof(McpProbeFlushed);
+    }
+    return 0;
+}
+
+static void hang_wait(void)
+{
+    DWORD sem = probe_sem_create();
+
+    if (sem == 0) {
+        return;
+    }
+    probe_sem = sem;
+    probe_sem_wait(sem);
+    probe_sem = 0;
+    probe_sem_destroy(sem);
+}
+
+static void hang_spin(void)
+{
+    volatile DWORD *clock = probe_clock();
+    DWORD start = *clock;
+    DWORD i;
+
+    for (i = 0; i < SPIN_LIMIT && *clock - start < MCPPROBE_SPIN_MS; i++) {
+        /* no service is called here */
+    }
+}
+
+static DWORD flush(const DiocParams *p)
+{
+    const McpProbeFlush *in = (const McpProbeFlush *)p->in_buf;
+    DWORD units, flags, guard_ms, unit, i;
+
+    if (in == 0 || p->in_size < sizeof(McpProbeFlush) || in->key != MCPPROBE_KEY) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if (p->out_buf == 0 || p->out_size < sizeof(McpProbeFlushed)) {
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+    if (probe_flushed.step != 0 && probe_flushed.step != 3) {
+        return ERROR_BUSY;
+    }
+    units = in->units;
+    flags = in->flags;
+    guard_ms = in->guard_ms;
+    for (i = 0; i < sizeof(McpProbeFlushed) / sizeof(DWORD); i++) {
+        ((volatile DWORD *)&probe_flushed)[i] = 0;
+    }
+    probe_flushed.step = 1;
+    probe_fired = 0;
+    probe_flushed.start = probe_time();
+    if (guard_ms != 0) {
+        probe_guard_pulse = flags & MCPPROBE_GUARD_PULSE;
+        probe_flushed.guard = probe_guard_set(guard_ms, flags & MCPPROBE_GUARD_ASYNC) != 0;
+    }
+    if (flags & MCPPROBE_HANG_WAIT) {
+        hang_wait();
+    }
+    if (flags & MCPPROBE_HANG_SPIN) {
+        hang_spin();
+    }
+    probe_flushed.step = 2;
+    for (unit = 0; unit < MCPPROBE_UNITS; unit++) {
+        if (units & (1UL << unit)) {
+            DWORD from = probe_time();
+
+            probe_flushed.unit = unit;
+            probe_flushed.error[unit] = probe_vol_flush(unit);
+            probe_flushed.ms[unit] = probe_time() - from;
+            probe_flushed.done |= 1UL << unit;
+        }
+    }
+    probe_flushed.total = probe_time() - probe_flushed.start;
+    probe_guard_cancel();
+    probe_flushed.step = 3;
+    if (flags & MCPPROBE_PULSE_AFTER) {
+        probe_pulse(KBC_PULSE_RESET);
+        return ERROR_GEN_FAILURE;
+    }
+    return get_flushed(p);
+}
+
+static DWORD release(void)
+{
+    DWORD sem = probe_sem;
+
+    if (sem == 0) {
+        return ERROR_NOT_SUPPORTED;
+    }
+    probe_sem_signal(sem);
+    return 0;
+}
+
 DWORD __cdecl probe_dioc(const DiocParams *p)
 {
     DWORD code = p->code;
@@ -164,6 +295,15 @@ DWORD __cdecl probe_dioc(const DiocParams *p)
     }
     if (code == MCPPROBE_FAULT) {
         return fault(p);
+    }
+    if (code == MCPPROBE_FLUSH) {
+        return flush(p);
+    }
+    if (code == MCPPROBE_FLUSHED) {
+        return get_flushed(p);
+    }
+    if (code == MCPPROBE_RELEASE) {
+        return release();
     }
     return ERROR_NOT_SUPPORTED;
 }

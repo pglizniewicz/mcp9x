@@ -14,12 +14,21 @@
  *                         Ring 0. No memory is expected there, so the read
  *                         should cause a page fault that Windows cannot
  *                         resolve
+ *   MCPPROBE_FLUSH        writes the changed data of volumes to the disks
+ *                         with the service _VolFlush of the file system
+ *                         manager, on request with a time-out as a guard
+ *                         and with the pulse FEh after it. Input buffer: a
+ *                         McpProbeFlush; output buffer: a McpProbeFlushed
+ *   MCPPROBE_FLUSHED      output buffer: the McpProbeFlushed of the last or
+ *                         running MCPPROBE_FLUSH
+ *   MCPPROBE_RELEASE      ends the wait of a MCPPROBE_FLUSH that runs with
+ *                         MCPPROBE_HANG_WAIT
  *
  * The two pulse codes run the same code of the driver and differ only in
- * the command byte. The input buffer of all three codes that act on the
- * machine holds MCPPROBE_KEY; without it the call does nothing and returns
- * ERROR_INVALID_PARAMETER. The output buffer of the pulse codes gets a
- * McpProbePulse.
+ * the command byte. The input buffer of the pulse codes, of MCPPROBE_FAULT
+ * and of MCPPROBE_FLUSH starts with MCPPROBE_KEY; without it the call does
+ * nothing and returns ERROR_INVALID_PARAMETER. The output buffer of the
+ * pulse codes gets a McpProbePulse.
  *
  * When a pulse call with the key returns, it has failed. It returns
  * ERROR_INSUFFICIENT_BUFFER when the output buffer is too small, and
@@ -28,18 +37,45 @@
  * when the command was written and the processor still runs after the wait.
  * A fault call that returns 0 has read the address without a fault, or a
  * debugger has continued it after the fault.
+ *
+ * MCPPROBE_FLUSH calls _VolFlush for every unit of the mask and returns 0
+ * with the results in the McpProbeFlushed. With MCPPROBE_PULSE_AFTER it
+ * writes the pulse FEh after that; when such a call returns, the pulse has
+ * not reset the processor, the error is ERROR_GEN_FAILURE, and
+ * MCPPROBE_FLUSHED reads the results. ERROR_BUSY: another MCPPROBE_FLUSH
+ * runs. The guard starts before the first _VolFlush and ends after the
+ * last one. A guard with MCPPROBE_GUARD_PULSE writes the pulse FEh when
+ * its time is over; any other guard only stores the time.
+ *
+ * The two hang flags simulate a _VolFlush that hangs. Before the first
+ * _VolFlush the driver waits for a semaphore, until MCPPROBE_RELEASE
+ * signals it, or runs a loop with the interrupts enabled, which ends
+ * after MCPPROBE_SPIN_MS.
  */
 #ifndef MCPPROBE_H
 #define MCPPROBE_H
 
 #define MCPPROBE_MAGIC       0x5050434DUL   /* "MCPP" */
-#define MCPPROBE_VERSION     2UL
+#define MCPPROBE_VERSION     3UL
 #define MCPPROBE_KEY         0x54534552UL   /* "REST" */
 
 #define MCPPROBE_GET         1UL
 #define MCPPROBE_PULSE_NONE  2UL
 #define MCPPROBE_PULSE_RESET 3UL
 #define MCPPROBE_FAULT       4UL
+#define MCPPROBE_FLUSH       5UL
+#define MCPPROBE_FLUSHED     6UL
+#define MCPPROBE_RELEASE     7UL
+
+/* Flags of a McpProbeFlush. */
+#define MCPPROBE_PULSE_AFTER 0x01UL     /* the pulse FEh after the last _VolFlush */
+#define MCPPROBE_GUARD_PULSE 0x02UL     /* the guard writes the pulse FEh */
+#define MCPPROBE_GUARD_ASYNC 0x04UL     /* Set_Async_Time_Out, not Set_Global_Time_Out */
+#define MCPPROBE_HANG_WAIT   0x08UL     /* wait for a semaphore before the first _VolFlush */
+#define MCPPROBE_HANG_SPIN   0x10UL     /* loop before the first _VolFlush */
+
+#define MCPPROBE_SPIN_MS     10000UL
+#define MCPPROBE_UNITS       26
 
 #define MCPPROBE_FAULT_AT    0xFFFFF000UL
 
@@ -65,5 +101,25 @@ typedef struct {
     unsigned long status;       /* the last status byte read before the command */
     unsigned long reads;        /* status reads before the command or before giving up */
 } McpProbePulse;
+
+typedef struct {
+    unsigned long key;          /* MCPPROBE_KEY */
+    unsigned long units;        /* bit N: call _VolFlush for unit N (0 = A:) */
+    unsigned long flags;
+    unsigned long guard_ms;     /* the time of the guard, 0 for no guard */
+} McpProbeFlush;
+
+/* The times are milliseconds of the clock of the virtual machine manager. */
+typedef struct {
+    unsigned long step;         /* 0 = none yet, 1 = hang flag, 2 = _VolFlush, 3 = done */
+    unsigned long unit;         /* the unit of the last _VolFlush that has started */
+    unsigned long done;         /* bit N: _VolFlush of unit N has returned */
+    unsigned long start;        /* when the call started, just before the guard */
+    unsigned long total;        /* from there to the end of the last _VolFlush */
+    unsigned long guard;        /* 1 when the time-out was accepted */
+    unsigned long fired;        /* from there to the callback of the guard, or 0 */
+    unsigned long error[MCPPROBE_UNITS];    /* what _VolFlush returned */
+    unsigned long ms[MCPPROBE_UNITS];       /* how long it took */
+} McpProbeFlushed;
 
 #endif
