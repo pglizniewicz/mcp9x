@@ -58,6 +58,38 @@ def test_defaults(tmp_path: Path) -> None:
     assert config.request_timeout_ms == proto.DEFAULT_TIMEOUT_MS
     assert config.write_classes == proto.W_GENERAL
     assert config.audit_log is None
+    assert config.host_dir is None
+    assert config.describe()["host_dir"] is None
+
+
+def test_host_dir_is_relative_to_the_config_and_must_exist(tmp_path: Path) -> None:
+    transfer = tmp_path.resolve() / "transfer"
+    transfer.mkdir()
+    (tmp_path / "link").symlink_to(transfer)
+    (tmp_path / "file").write_bytes(b"")
+    head = '[guest]\nhost = "h"\nsecret = "s"\n[bridge]\n'
+
+    def load(value: str) -> Config:
+        path = write(tmp_path / "bridge.toml", f"{head}host_dir = {value}\n")
+        return load_config(["--config", str(path)], env={})
+
+    config = load('"transfer"')
+    assert config.host_dir == transfer
+    assert config.describe()["host_dir"] == str(transfer)
+    assert load(f'"{transfer}"').host_dir == transfer
+    # The directory is kept as the path that its symbolic links lead to.
+    assert load('"link"').host_dir == transfer
+    with pytest.raises(
+        ConfigError, match=r"bridge\.host_dir: .*absent: No such file or directory"
+    ):
+        load('"absent"')
+    with pytest.raises(ConfigError, match=r"bridge\.host_dir: .* is not a directory"):
+        load('"file"')
+    # An empty value is not the directory of the configuration file.
+    with pytest.raises(ConfigError, match=r"bridge\.host_dir is empty"):
+        load('""')
+    with pytest.raises(ConfigError, match=r"bridge\.host_dir must be of type str"):
+        load("1")
 
 
 def test_path_from_the_environment_variable(tmp_path: Path) -> None:

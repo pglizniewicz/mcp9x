@@ -759,7 +759,11 @@ REQUEST_TIMEOUT_MS = 20000
 
 class GuestRun(Protocol):
     def __call__(
-        self, scenario: Scenario, *, request_timeout_ms: int = REQUEST_TIMEOUT_MS
+        self,
+        scenario: Scenario,
+        *,
+        request_timeout_ms: int = REQUEST_TIMEOUT_MS,
+        host_dir: Path | None = None,
     ) -> None: ...
 
 
@@ -774,12 +778,17 @@ def guest_run(
     MCP9X.INI. `request_timeout_ms` is the request timeout of that
     bridge: a test of a COM call that outlasts its deadline gives a
     shorter one, because the tool returns `pending` only when that time
-    has passed.
+    has passed. `host_dir` is the directory of the bridge host that
+    fs_upload and fs_download of that bridge work in; without it the
+    bridge refuses both.
     """
     host, port = guest_address
 
     def run(
-        scenario: Scenario, *, request_timeout_ms: int = REQUEST_TIMEOUT_MS
+        scenario: Scenario,
+        *,
+        request_timeout_ms: int = REQUEST_TIMEOUT_MS,
+        host_dir: Path | None = None,
     ) -> None:
         async def main() -> None:
             client = GuestClient(host, port, secret, connect_timeout=answer_timeout)
@@ -793,6 +802,7 @@ def guest_run(
                 | proto.W_PROCMEM
                 | proto.W_PORT
                 | proto.W_SECTOR,
+                host_dir=host_dir,
             )
             # This log writes no file and keeps the counters of this bridge.
             audit = AuditLog()

@@ -27,10 +27,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import struct
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -481,6 +483,8 @@ class Bridge:
         self.client = client if client is not None else make_client(config)
         self.audit = audit if audit is not None else AuditLog(config.audit_log)
         self._running: set[RunningCall] = set()
+        # The unfinished files of the fs_download calls that run.
+        self.part_files: set[Path] = set()
 
     async def close(self) -> None:
         await self.client.close()
@@ -523,11 +527,17 @@ class Bridge:
     def give_up(self) -> None:
         """Ends the audit log of a process that ends at once.
 
-        Each running call is recorded with the status "cancelled", as a
-        call that the MCP client gave up, and then the log gets its
-        summary line. The session with the daemon is not closed: the
-        caller ends the process.
+        The unfinished file of each fs_download call that runs is
+        removed from the bridge host first, so that the file does not
+        stay when the audit log cannot be written. Then each running call
+        is recorded with the status "cancelled", as a call that the MCP
+        client gave up, and the log gets its summary line. The session
+        with the daemon is not closed: the caller ends the process.
         """
+        for part in self.part_files:
+            with suppress(OSError):
+                os.unlink(part)
+        self.part_files.clear()
         for call in self._running:
             self._record_cancelled(call)
         self._running.clear()
@@ -588,11 +598,13 @@ class Bridge:
         write_class: int = 0,
         caps: int = 0,
         hints: dict[int, str] | None = None,
+        first: Callable[[], None] | None = None,
     ) -> _T:
         """Runs the body of a tool call and records its status.
 
-        `changes` marks a tool that changes the guest: its call goes to
-        the audit log. `write_class` and `caps` are checked before the
+        `changes` marks a tool that changes the guest, or that writes a
+        file of the bridge host (fs_download): its call goes to the audit
+        log. `write_class` and `caps` are checked before the
         body runs: the class in the configuration of the bridge and in the
         hello of the daemon, the capabilities in the hello. The class in
         the configuration is checked first, without a session, unless
@@ -600,11 +612,16 @@ class Bridge:
         session first, and on a guest that lacks the capability it gets the
         status "profile" whatever the write classes are. `hints` gives
         a sentence for a status code of the daemon, in place of the
-        general one. The record of a call that returns a result has
-        `audit_status` and `audit_detail` of its `Guest`.
+        general one. `first` is a check that needs neither a write class
+        nor the guest, such as the check for a key of the configuration
+        that the tool cannot work without. It runs before every other
+        check and before a session is opened, and a `Refusal` that it
+        raises is recorded like that of another check. The record of a
+        call that returns a result has `audit_status` and `audit_detail`
+        of its `Guest`.
         """
         with self.running(tool, audit_arguments(arguments), changes) as call:
-            return await self._run(call, body, write_class, caps, hints)
+            return await self._run(call, body, write_class, caps, hints, first)
 
     async def _run(
         self,
@@ -613,6 +630,7 @@ class Bridge:
         write_class: int,
         caps: int,
         hints: dict[int, str] | None,
+        first: Callable[[], None] | None = None,
     ) -> _T:
         tool, logged, changes = call.tool, call.arguments, call.changes
 
@@ -627,6 +645,8 @@ class Bridge:
             return ToolError(text)
 
         try:
+            if first is not None:
+                first()
             if caps & FULL_PROFILE_CAPS:
                 session = await self.client.connect()
                 self.check_profile(session, caps)

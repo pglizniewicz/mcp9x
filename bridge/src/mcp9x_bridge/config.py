@@ -20,9 +20,16 @@ MCP9X_BRIDGE_CONFIG. Layout, every key optional unless noted:
 
     [bridge]
     audit_log = "audit.jsonl"   # relative to the directory of this file
+    host_dir = "transfer"       # relative to the directory of this file
 
 A tool that changes the guest is refused before its request is sent when
 its class is false here or off on the daemon (MCP9X.INI, section [write]).
+
+`host_dir` is the directory of the bridge host that the tools fs_upload
+and fs_download work in: they read and write no file outside it, and a
+relative `host_path` of a call is taken from it. The directory must
+exist. Without the key the bridge refuses every call of the two tools.
+Of its other tools only sys_info uses the key: it reports the directory.
 
 `secret` is encoded as UTF-8. `secret_file` holds the bytes of the secret
 as they are in the `Secret` value of MCP9X.INI; one line end at the end of
@@ -66,7 +73,7 @@ _GUEST_KEYS = {
     "connect_timeout",
     "request_timeout_ms",
 }
-_BRIDGE_KEYS = {"audit_log"}
+_BRIDGE_KEYS = {"audit_log", "host_dir"}
 # Keys of the table [write] and their write classes.
 WRITE_KEYS = {
     "general": W_GENERAL,
@@ -92,6 +99,7 @@ class Config:
     request_timeout_ms: int = DEFAULT_TIMEOUT_MS
     write_classes: int = DEFAULT_WRITE_CLASSES
     audit_log: Path | None = None
+    host_dir: Path | None = None
     source: Path | None = None
 
     @property
@@ -107,6 +115,7 @@ class Config:
             "request_timeout_ms": self.request_timeout_ms,
             "write_classes": self.write_class_names,
             "audit_log": None if self.audit_log is None else str(self.audit_log),
+            "host_dir": None if self.host_dir is None else str(self.host_dir),
             "source": None if self.source is None else str(self.source),
         }
 
@@ -266,6 +275,21 @@ def load_config(
 
     write_classes = parse_write_table(write)
     audit_log = _typed(bridge, "bridge", "audit_log", str)
+    host_dir_text = _typed(bridge, "bridge", "host_dir", str)
+    host_dir: Path | None = None
+    if host_dir_text is not None:
+        if not host_dir_text:
+            raise ConfigError("bridge.host_dir is empty")
+        named = _resolve(base, str(host_dir_text))
+        try:
+            # The transfer tools compare their paths with the directory in
+            # this form.
+            host_dir = named.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            reason = exc.strerror if isinstance(exc, OSError) else str(exc)
+            raise ConfigError(f"bridge.host_dir: {named}: {reason}") from None
+        if not host_dir.is_dir():
+            raise ConfigError(f"bridge.host_dir: {host_dir} is not a directory")
 
     return Config(
         host=str(host),
@@ -275,5 +299,6 @@ def load_config(
         request_timeout_ms=request_timeout_ms,
         write_classes=write_classes,
         audit_log=None if audit_log is None else _resolve(base, str(audit_log)),
+        host_dir=host_dir,
         source=source,
     )

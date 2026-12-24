@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fakeguest import FakeGuest
@@ -67,6 +68,9 @@ CHANGES = {
 }
 DESTRUCTIVE = {
     "fs_write",
+    "fs_upload",
+    # Writes a file of the bridge host; it changes nothing on the guest.
+    "fs_download",
     "fs_delete",
     "fs_rmdir",
     "fs_move",
@@ -93,10 +97,12 @@ DESTRUCTIVE = {
     "hw_io_seq",
     "hw_disk_write",
 }
-# Tools that change the guest and check no write class: the daemon checks
-# none for COM_RELEASE, and without W_GENERAL no handle exists that the
-# tool could take (docs/PROTOCOL.md, "Common rules of the tool commands").
-NO_WRITE_CLASS = {"com_release"}
+# Tools that are not read-only and check no write class. The daemon
+# checks none for COM_RELEASE, and without W_GENERAL no handle exists that
+# the tool could take (docs/PROTOCOL.md, "Common rules of the tool
+# commands"). fs_download only reads the guest; the file that it writes
+# is a file of the bridge host (test_tools_transfer.py).
+NO_WRITE_CLASS = {"com_release", "fs_download"}
 # Tools that need a write class and the driver of the Full profile. For a
 # call that needs the driver the bridge opens the session before it checks
 # the class in its configuration (Bridge.run), so these are called on a
@@ -119,7 +125,7 @@ async def test_every_tool_has_the_annotations_of_its_kind(guest: FakeGuest) -> N
         listing = await mcp_client.list_tools()
     tools = {tool.name: tool for tool in listing.tools}
     assert set(tools) == READ_ONLY | CHANGES | DESTRUCTIVE
-    assert len(listing.tools) == len(tools) == 75
+    assert len(listing.tools) == len(tools) == 77
     for name, tool in tools.items():
         hints = tool.annotations
         assert hints is not None, name
@@ -189,10 +195,14 @@ ALL_CLASSES = (
 
 
 async def refusals(
-    guest: FakeGuest, bridge_classes: int, names: set[str]
+    guest: FakeGuest, bridge_classes: int, names: set[str], host_dir: Path
 ) -> dict[str, str]:
-    """Calls the tools in `names`; returns the error of each."""
-    config = config_for(guest, write_classes=bridge_classes)
+    """Calls the tools in `names`; returns the error of each.
+
+    The configuration names `host_dir`, because without the key the
+    bridge refuses fs_upload before it checks the write class of the tool.
+    """
+    config = config_for(guest, write_classes=bridge_classes, host_dir=host_dir)
     texts: dict[str, str] = {}
     async with Client(server.build_server(config)) as mcp_client:
         for tool in (await mcp_client.list_tools()).tools:
@@ -210,7 +220,7 @@ async def refusals(
 
 
 async def test_no_tool_changes_the_guest_without_its_write_class(
-    guest: FakeGuest,
+    guest: FakeGuest, tmp_path: Path
 ) -> None:
     # The daemon checks no write class for the UI commands (PLAN.md,
     # section 10, item 17): for those the check of the bridge is the only
@@ -220,7 +230,7 @@ async def test_no_tool_changes_the_guest_without_its_write_class(
     assert NEEDS_DRIVER <= changing
 
     # The classes are off in the configuration of the bridge.
-    off_here = await refusals(guest, 0, plain)
+    off_here = await refusals(guest, 0, plain, tmp_path)
     assert set(off_here) == plain
     for name, text in off_here.items():
         assert "is off in the configuration of the bridge" in text, (name, text)
@@ -229,14 +239,14 @@ async def test_no_tool_changes_the_guest_without_its_write_class(
 
     # The same for the tools that need the driver, on a guest that has it.
     guest.caps |= DRIVER_CAPS
-    off_here = await refusals(guest, 0, NEEDS_DRIVER)
+    off_here = await refusals(guest, 0, NEEDS_DRIVER, tmp_path)
     assert set(off_here) == NEEDS_DRIVER
     for name, text in off_here.items():
         assert "is off in the configuration of the bridge" in text, (name, text)
 
     # The classes are on in the bridge and off on the daemon.
     guest.write_classes = 0
-    off_there = await refusals(guest, ALL_CLASSES, changing)
+    off_there = await refusals(guest, ALL_CLASSES, changing, tmp_path)
     assert set(off_there) == changing
     for name, text in off_there.items():
         assert "is off on the daemon" in text, (name, text)
@@ -267,7 +277,7 @@ async def test_every_tool_refuses_an_unknown_argument(guest: FakeGuest) -> None:
     # fails when a later SDK ignores what that function sets.
     async with Client(server.build_server(config_for(guest))) as mcp_client:
         listing = await mcp_client.list_tools()
-        assert len(listing.tools) == 75
+        assert len(listing.tools) == 77
         for tool in listing.tools:
             schema = tool.input_schema
             assert schema["additionalProperties"] is False, tool.name

@@ -25,7 +25,9 @@ from collections import Counter
 from pathlib import Path
 
 HOST_TOOLS = {"mcp__host__host_time", "mcp__host__host_files", "mcp__host__host_read_file"}
-BRIDGE_TOOLS = 75
+# The sessions of the record of 2026-12-23 had 75 tools of the bridge;
+# fs_upload and fs_download were added after that record.
+BRIDGE_TOOLS = 77
 CLIENT_VERSION = "2.1.357"
 
 

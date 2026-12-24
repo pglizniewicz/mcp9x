@@ -2,7 +2,11 @@
 
 Every call of a tool that changes the guest is written with its
 arguments, one JSON object per line; its line has `destructive` true,
-also for a tool whose annotation is not the destructive hint.
+also for a tool whose annotation is not the destructive hint. A call of
+fs_download changes nothing on the guest. It is written in the same way
+because it writes a file of the bridge host. The line of a call of
+fs_upload or fs_download that copied a file has, as `detail`, the file
+of the bridge host, the number of the bytes and their SHA-256.
 
 The log also counts, per tool, the calls that did not run for lack of a
 feature, in two counters:

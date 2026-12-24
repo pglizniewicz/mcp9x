@@ -50,6 +50,25 @@ cable to the bridge host (`PLAN.md` sections 2 and 6):
   the reset control port of the chipset (0xCF9) reset the machine, and
   nothing flushed the disks before the reset (`PLAN.md`, section 10,
   item 12).
+- `fs_upload` and `fs_download` copy a file between the bridge host and
+  the guest. A model that follows text which it read on the guest could
+  use them to send a file of the host to the guest, or to write a file
+  of the host. Both tools therefore work in one directory of the host,
+  which `host_dir` in the `[bridge]` table of the configuration names,
+  and the bridge refuses both when the key is not set. A path that
+  leads out of that directory, through `..` or through a symbolic link,
+  is refused. `fs_download` writes to no symbolic link and replaces a
+  file only when the call passes `overwrite` as true; it needs no write
+  class, because the write classes protect the guest. The paths are
+  checked when a call starts: a program of the host that changes the
+  directory during a copy, for example one that replaces a directory in
+  it with a symbolic link, is not guarded against. When a bridge process
+  is killed while `fs_download` runs, the unfinished copy can remain in
+  the directory, as a file `.NAME.XXXXXXXX.part` beside the target; on a
+  file system without hard links, an empty file under the name of the
+  target can remain too. Keep in that directory only files that the
+  guest may get, and no file that a program of the host runs or reads
+  as its settings.
 - `tests/guest/MCP9X.INI` and `tests/guest/bridge-*.toml` hold a secret
   that is published here (`test-secret`); `tests/guest/MCP9X.INI` also
   switches the write classes for ports, sectors and process memory on.
@@ -142,13 +161,21 @@ claude mcp add mcp9x -- uv run --project /path/to/mcp9x/bridge mcp9x-bridge --co
 `tools/guest-net.sh bridge win98` starts the bridge for a test VM inside
 the network namespace of the VMs.
 
+With `host_dir` in the `[bridge]` table, `fs_upload` copies a file of
+that directory of the bridge host to the guest, and `fs_download`
+copies a file of the guest into it. The content of the file is no
+argument and no result of the call, so it does not pass through the
+model; both tools return the number of bytes and their SHA-256. Without
+the key the bridge refuses both tools ("Security").
+
 With `audit_log` in the `[bridge]` table, the bridge writes a line for
-each call of a tool that changes the guest, for each call that it
-refused for a capability of the Full profile and for each call that the
-daemon answered with `E_UNSUPPORTED`, and a summary line with its
-counters when it ends (`bridge/src/mcp9x_bridge/audit.py`).
-`docs/AUDIT.md` says how those counters measure how large a share of the
-calls the Minimal profile covers.
+each call of a tool that changes the guest or writes a file of the
+bridge host, for each call that it refused for a capability of the Full
+profile and for each call that the daemon answered with
+`E_UNSUPPORTED`, and a summary line with its counters when it ends
+(`bridge/src/mcp9x_bridge/audit.py`). `docs/AUDIT.md` says how those
+counters measure how large a share of the calls the Minimal profile
+covers.
 
 ## License
 

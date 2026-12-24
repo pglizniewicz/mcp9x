@@ -73,7 +73,11 @@ INSTRUCTIONS = (
     "or a result; a com_* tool that returns `pending` leaves its call running, "
     "and com_result returns the result. A tool that changes the guest needs "
     "its write class on the bridge and on the daemon; sys_info lists the "
-    "classes in effect."
+    "classes in effect. fs_upload and fs_download copy a file between the "
+    "bridge host and the guest, and the content of the file is neither an "
+    "argument nor a result of the call. On the bridge host they work only "
+    "in the directory that sys_info names as host_dir, and they are refused "
+    "when it is null."
 )
 
 
@@ -178,7 +182,9 @@ def build_server(
         description=(
             "Describe the guest: Windows version and build, code pages, memory, "
             "processor, directories, daemon version, capabilities and enabled "
-            "write classes."
+            "write classes. `host_dir` is the directory of the bridge host that "
+            "fs_upload and fs_download work in, or null when the configuration "
+            "of the bridge names none: the two tools are then refused."
         ),
         annotations=READ_ONLY,
     )
@@ -196,6 +202,7 @@ def build_server(
                     guest_classes & config.write_classes, WRITE_CLASS_NAMES
                 ),
             },
+            "host_dir": None if config.host_dir is None else str(config.host_dir),
         }
 
     tools_fs.register(server, bridge)
@@ -231,14 +238,15 @@ END_SIGNALS = tuple(
 async def serve_stdio(server: MCPServer, bridge: Bridge) -> None:
     """Runs the server on the standard streams until its input ends.
 
-    A signal of END_SIGNALS ends the process before that. Each call that
-    still runs is recorded with the status "cancelled", as when the input
-    ends: the summary line counts it, and a call that changes the guest
-    also gets a line of its own. Then the audit log gets its summary
-    line and the signal has its default action, so the exit status of
-    the process shows which signal ended it. The process does not wait
-    for the cancelled calls: Claude Code 2.1.357 gave a server that it
-    had started itself about half a second (docs/TESTING.md).
+    A signal of END_SIGNALS ends the process before that. The unfinished
+    file of a running fs_download is removed. Each call that still runs
+    is recorded with the status "cancelled", as when the input ends: the
+    summary line counts it, and a call that changes the guest also gets
+    a line of its own. Then the audit log gets its summary line and the
+    signal has its default action, so the exit status of the process
+    shows which signal ended it. The process does not wait for the
+    cancelled calls: Claude Code 2.1.357 gave a server that it had
+    started itself about half a second (docs/TESTING.md).
 
     The session with the daemon ends with the process. For the daemon
     this is the same as when the bridge closes the session, because the

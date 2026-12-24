@@ -2,20 +2,26 @@
 through the MCP tools (fs_*).
 
 The files of a test are in a directory MCP9XT below the TEMP directory of
-the guest, which the fixture removes after the test.
+the guest, which the fixture removes after the test. The files that
+fs_upload and fs_download use on the host are in the temporary directory
+of the test.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import time
 from typing import TYPE_CHECKING
 
 import pytest
+from conftest import seen_in_this_run
 from mcp9x_bridge import fsmsg, proto
 from mcp9x_bridge.errors import GuestError
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from conftest import Guest, GuestRun
 
 ERROR_FILE_NOT_FOUND = 2
@@ -182,6 +188,113 @@ def test_file_larger_than_one_request(guest_run: GuestRun) -> None:
         )
         assert base64.b64decode(tail["base64"]) == data[-3:]
         assert tail["eof"] is True
+
+    guest_run(scenario)
+
+
+def test_file_copies_between_the_host_and_the_guest(
+    guest_run: GuestRun, tmp_path: Path
+) -> None:
+    # The data has every byte value and is longer than the 262144 bytes
+    # that one FS_READ request of fs_download asks for.
+    data = bytes(range(256)) + hashlib.sha256(b"mcp9x").digest() * 37500
+    digest = hashlib.sha256(data).hexdigest()
+    short = b"\x00\xff\x1a short\r\n"
+    # The directory of the file transfers of this bridge (host_dir).
+    host_dir = tmp_path / "transfer"
+    host_dir.mkdir()
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"outside")
+    (host_dir / "source.bin").write_bytes(data)
+    (host_dir / "small").write_bytes(short)
+    (host_dir / "link-out").symlink_to(outside)
+
+    async def scenario(guest: Guest) -> None:
+        path = await guest.scratch_dir() + "\\COPY.BIN"
+        started = time.monotonic()
+        up = await guest.call("fs_upload", host_path="source.bin", guest_path=path)
+        up_seconds = time.monotonic() - started
+        assert (up["bytes"], up["sha256"]) == (len(data), digest)
+        assert up["requests"] > len(data) // guest.session.max_payload
+        assert (await guest.call("fs_stat", path=path))["size"] == len(data)
+        started = time.monotonic()
+        down = await guest.call("fs_download", guest_path=path, host_path="back.bin")
+        down_seconds = time.monotonic() - started
+        assert (host_dir / "back.bin").read_bytes() == data
+        assert (down["bytes"], down["sha256"]) == (len(data), digest)
+        assert down["requests"] == 5
+        seen_in_this_run(
+            f"{len(data)} bytes: fs_upload {up_seconds:.1f} s in {up['requests']} "
+            f"requests, fs_download {down_seconds:.1f} s in 5 requests"
+        )
+
+        # Without `overwrite` a file that exists stays, on each side.
+        exists = await guest.error("fs_upload", host_path="small", guest_path=path)
+        assert f"E_WIN32 {ERROR_FILE_EXISTS}" in exists
+        assert (await guest.call("fs_stat", path=path))["size"] == len(data)
+        kept = await guest.error("fs_download", guest_path=path, host_path="small")
+        assert "exists on the bridge host" in kept
+        assert (host_dir / "small").read_bytes() == short
+
+        # With `overwrite` the copy replaces the whole file.
+        await guest.call(
+            "fs_upload", host_path="small", guest_path=path, overwrite=True
+        )
+        whole = await guest.call("fs_read", path=path, encoding="base64")
+        assert base64.b64decode(whole["base64"]) == short
+        await guest.call(
+            "fs_download", guest_path=path, host_path="back.bin", overwrite=True
+        )
+        assert (host_dir / "back.bin").read_bytes() == short
+
+        # A path that leaves the directory is refused in both directions.
+        for host_path in (str(outside), "../outside.bin", "link-out"):
+            up_out = await guest.error(
+                "fs_upload", host_path=host_path, guest_path=path + "X"
+            )
+            assert "must be a file in" in up_out
+            down_out = await guest.error(
+                "fs_download", guest_path=path, host_path=host_path, overwrite=True
+            )
+            assert "must be a file in" in down_out or "symbolic link" in down_out
+        assert outside.read_bytes() == b"outside"
+        assert not await guest.exists(path + "X")
+
+        # A file that the guest lacks leaves nothing on the host.
+        missing = await guest.error(
+            "fs_download", guest_path=path + "X", host_path="none.bin"
+        )
+        assert f"E_WIN32 {ERROR_FILE_NOT_FOUND}" in missing
+        left = sorted(entry.name for entry in host_dir.iterdir())
+        assert left == ["back.bin", "link-out", "small", "source.bin"]
+        assert sorted(entry.name for entry in tmp_path.iterdir()) == [
+            "outside.bin",
+            "transfer",
+        ]
+
+    guest_run(scenario, host_dir=host_dir)
+
+
+def test_file_tools_of_a_bridge_without_host_dir(
+    guest_run: GuestRun, tmp_path: Path
+) -> None:
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"of the host")
+
+    async def scenario(guest: Guest) -> None:
+        path = await guest.scratch_dir() + "\\COPY.BIN"
+        await guest.call("fs_write", path=path, content="of the guest")
+        up = await guest.error(
+            "fs_upload", host_path=str(source), guest_path=path + "X"
+        )
+        down = await guest.error(
+            "fs_download", guest_path=path, host_path=str(tmp_path / "back.bin")
+        )
+        for text in (up, down):
+            assert "names no directory for the file transfers" in text
+        assert not await guest.exists(path + "X")
+        assert sorted(entry.name for entry in tmp_path.iterdir()) == ["source.bin"]
+        assert (await guest.call("sys_info"))["host_dir"] is None
 
     guest_run(scenario)
 
