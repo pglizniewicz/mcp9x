@@ -11,6 +11,13 @@ Prints one line with the verdict of the harness:
           disagrees with the events of the session, a failed check of the
           measured code): the session is void
 The verdict says nothing about whether the task was completed.
+
+The calls of the bridge are the calls of the names that the session
+lists as tools of the bridge. Until 2026-12-23 every call of a name with
+the prefix of the bridge was counted, and the first try of task 20 on
+Windows 98 SE in the record of that day was void for it: the model had
+called a name with that prefix that is no tool, the client had refused
+the call, and the count had one call more than the audit log.
 """
 import json
 import sys
@@ -114,7 +121,27 @@ def digest(out: Path) -> dict:
                     call["is_error"] = bool(block.get("is_error"))
                     call["result"] = text_of(block.get("content"))[:400]
 
-    bridge_calls = [calls[i] for i in order if calls[i]["name"].startswith("mcp__mcp9x__")]
+    # A call of a name that the session does not list as a tool reaches no
+    # server: the client answers it by itself ("No such tool available").
+    # Such a call is no call of the bridge, whatever prefix its name has,
+    # and the audit log of the bridge does not have it. The digest names
+    # these calls. A call of an unlisted name that the client did not
+    # refuse is a problem.
+    listed = set(init.get("tools", [])) if init is not None else None
+    unlisted = [calls[i] for i in order if listed is not None and calls[i]["name"] not in listed]
+    for call in unlisted:
+        if "No such tool available" not in call.get("result", ""):
+            problems.append(
+                f"the call of {call['name']}, a name that the session does not list, "
+                "was not refused by the client"
+            )
+    info["calls_of_unlisted_names"] = dict(Counter(c["name"] for c in unlisted))
+    bridge_calls = [
+        calls[i]
+        for i in order
+        if calls[i]["name"].startswith("mcp__mcp9x__")
+        and (listed is None or calls[i]["name"] in listed)
+    ]
     # What the first request of the session cost shows whether the model
     # got the descriptions of the tools at once.
     first = next(

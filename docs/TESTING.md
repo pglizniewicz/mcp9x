@@ -7343,8 +7343,8 @@ change, so the sessions of the addendum ran with the script of the
 record. The changed script counts the calls
 of the names that the session lists, names the calls of other names in
 the digest, and treats a call of an unlisted name as a fault when the
-client did not refuse it. The script is a file of the bench and not of
-the repository.
+client did not refuse it. The script was then a file outside the
+repository; since 2026-12-24 it is `tools/audit/digest.py`.
 
 The script of the record and the changed script were run on copies of
 the files of the 58 sessions and of the void try. The changed script
