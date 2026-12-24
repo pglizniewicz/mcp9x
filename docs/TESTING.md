@@ -181,7 +181,9 @@ them once, with 87 passed). Input of non-ASCII characters through
 1. `tools/mkvm.sh BASE NEW VETH` makes the reflink copy, puts the card on
    the pcap device and adds the scratch disk.
 2. `tools/guest-unattended.sh IMAGE` sets `AutoScan=0`, `BootWarn=0` and
-   `BootMenu=0` in `MSDOS.SYS`.
+   `BootMenu=0` in `MSDOS.SYS`. `AutoScan=0` is for the test VMs only, which
+   have saved states; a target machine keeps `AutoScan=1` (PLAN.md,
+   section 6, "Unattended recovery").
 3. `make guestkit`, then copy the kit into the stopped image:
    `mmd -i IMAGE@@32256 ::/MCP9X` and `mcopy -i IMAGE@@32256 obj/guestkit/* ::/MCP9X/`.
 4. First start, then in the guest (Start > Run):
@@ -4665,6 +4667,10 @@ the time:
 | "failed", another error | 6 | "MCP9X is installed, but it is not running: it cannot listen on port N (Winsock error E)." | "Remove the cause and run /install again." |
 | no result when the supervisor has ended, or when the 35 s are over | 3 | "MCP9X is installed, but it is not running: it did not report that it was ready." | "Set Log=1 in MCP9X.INI, run /install again and read MCP9X.LOG in the directory of MCP9X.EXE." |
 
+(This chapter quotes the texts of the build that its measurements used.
+The first daemon of Phase 4 has other wordings for four of them; they are
+in `PLAN.md`, Phase 4.)
+
 The cause and the next step are two paragraphs of the box. The next step
 for a port in use names the line under `[mcp9x]` because `MCP9X.INI` has
 a second `Port` key under `[write]`, which enables the write class for
@@ -7796,6 +7802,11 @@ assumes had not been measured on the systems of the bench. This step
 measures them with a probe driver, before the driver and its commands
 are written:
 
+(This chapter describes version 1 of the probe driver and the design at
+the time of its runs. Version 3 calls services of Windows; see "Phase 4,
+step 3". In the later design a thread of its own, not the `net` thread,
+calls the driver for the reset: `PLAN.md` 4.2.3.)
+
 1. Windows loads a VxD when a Win32 program opens it with
    `CreateFileA` and `FILE_FLAG_DELETE_ON_CLOSE`, and unloads it when
    the handle is closed.
@@ -8133,3 +8144,319 @@ return the daemon ran `COMMAND.COM /C VER` twice, 10 s apart.
   the serial add-on of `PLAN.md` 4.2.5, not for the debugger.
 * The log of the serial line can contain disassembled code of Windows. It
   stays in `records/`, which is not in the repository.
+
+## Phase 4, step 3: the flush before a hard reset (2026-12-24)
+
+The hard reset of `PLAN.md` 4.2.3 calls the service `_VolFlush` of the
+file system manager (`IFSMgr_VolFlush`) and then pulses the reset line
+of the processor. This step measures, before the driver is written:
+
+1. whether `_VolFlush` returns while a 16-bit program holds
+   `Win16Mutex`, with which result and after what time;
+2. what is on the disks after flush and pulse, above all for a file that
+   a program has open and that has just got new clusters;
+3. which time-out service of the virtual machine manager can pulse the
+   reset line when a flush does not return;
+4. what the next start does with `AutoScan=1` in `MSDOS.SYS`, the
+   default of Windows, and how long it takes.
+
+### The probe and the tools
+
+Version 3 of `MCPPROBE.VXD` calls `_VolFlush` for a mask of units, and
+on request sends the pulse FEh after it. It can also arm a global or an
+asynchronous time-out. (The text about the probe driver in step 1
+describes version 1, which calls no service.) `NETPROBE.EXE` has two
+test files open, `C:\MCPFLUSH.DAT` and `D:\MCPFLUSH.DAT`. It appends 79
+sectors of 512 bytes to each, one `WriteFile` per sector, and calls the
+driver from the same thread. Each sector has a mark, the time of the
+write and its number.
+
+`tools/flushprobe_run.py` runs the steps. In a reset step `HANG16.EXE`
+holds `Win16Mutex` without an end, and a USER call of `NETPROBE` that
+does not return shows that the mutex is held. The emulator writes each
+sector to the disk image when the guest writes it. When the reset
+counter of the emulator changes, the tool makes a copy of both images,
+and a second one 1 s later; the two were equal in every run. The first
+copy was finished 13 to 106 ms after the tool had seen the change of the
+counter. `tools/fatstate.py` reads the copies. `flushprobe_run.py` then
+watches the screen without a key press and measures the time from the
+command to the open port of the daemon.
+
+The test files had 512 bytes before the write, so a complete file has
+40960 bytes: 5 clusters on `C:` of Windows 95 (FAT16, 8 KB), 10 on `C:`
+of Windows 98 SE (FAT32, 4 KB), 40 on `D:` (FAT16, 1 KB). A run
+in this chapter is one start of a guest from the saved state `pre-vxd`
+with the steps after it. The expectations were written
+before the runs for the record, which used the files of `e56d209`.
+
+### The flush itself
+
+| Reading | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| `_VolFlush` of `C:` and `D:`, Windows runs, 3 rounds | 0; about 0.1 s for both drives | the same |
+| The same while `HANG16.EXE` holds `Win16Mutex`, 3 rounds | 0; about 0.1 s for both drives | the same |
+| The CD-ROM drive `E:`; units without a drive | 0; 15 (`ERROR_INVALID_DRIVE`), at once | the same |
+| `D:` while the daemon holds a level 1 lock of `D:` | not offered on this system | 0, in 0 ms, with and without the stall |
+| `D:` while the daemon holds a level 0 lock of `D:` | error 40, at once, with and without the stall | the same |
+
+In each of the six rounds with the stall the USER call still waited when
+the flush had returned. The driver reads the clock with
+`Get_System_Time`. During the stall on Windows 95 its readings after
+this small write were multiples of 55 ms, so times measured there are
+exact only to about 55 ms.
+
+The runs with a lock show what `_VolFlush` returns, but not what it
+writes, because the disk was not read in them. With the level 1 lock the
+call took 0 ms after a write that otherwise took 24 to 40 ms.
+
+### What is on the disks after the reset
+
+One line stands for `C:` and `D:`, whose files gave the same reading.
+"2 + 2" is the number of runs on Windows 95 retail and on Windows 98 SE.
+The copies of the FAT were equal in every run.
+
+| Before the pulse | Runs | On the disk at the reset | The file after the restart (`AutoScan=0`) |
+| :--- | :--- | :--- | :--- |
+| nothing | 2 + 2 | no sector of the write; size, cluster chain and free clusters as before it | 512 bytes |
+| a wait of 5 s, no flush | 2 + 2 | all 79 sectors and the cluster chain; size 512 | 512 bytes |
+| `_VolFlush` | 2 + 2 | all 79 sectors and the cluster chain; size 512 | 512 bytes |
+| `CloseHandle`, no flush | 2 + 2 | no sector of the write | 512 bytes |
+| `CloseHandle`, `_VolFlush` | 2 + 2 | complete, size 40960 | complete |
+| `FlushFileBuffers`, `_VolFlush` | 2 + 2 | complete, size 40960 | complete |
+| `_VolFlush`, the file created in the run | 1 + 1 | all 79 sectors; size 0, no first cluster in the directory entry | 0 bytes |
+| `FlushFileBuffers`, `_VolFlush`, the file created in the run | 1 + 1 | complete, size 40448 | complete |
+
+* **`_VolFlush` writes the data and the FAT, not the size of an open
+  file.** The chain is then longer than the size needs. This is the
+  state of `MCP9X.OLD` ("The daemon log of the Windows 98 SE guest").
+  Windows itself produces the same state on the disk within 5 s of the
+  write, so the flush adds no new kind of damage. It saves the files
+  that were closed before the reset.
+* **A later write to such a file.** After the restart, 8 bytes at the
+  end, which need no cluster after the first one, were accepted on both
+  systems. A second write of 32768 bytes, which needs further clusters,
+  was refused on Windows 98 SE with error 5, although the chain had
+  enough clusters for it. Windows 95 retail and OSR2 accepted it. They
+  put new clusters after the old end of the file; the rest of the old
+  chain, with the data of the write before the reset, became lost
+  clusters (4 on `C:` and 39 on `D:`).
+* **What writes the size.** `FlushFileBuffers` on the handle that wrote,
+  called directly after `_VolFlush`, writes the size. It took 0 ms for
+  both files with Windows running, and 83 ms (Windows 95) and 60 ms
+  (Windows 98 SE) during the stall. A second handle, opened for reading,
+  gets error 5. The volume locks of level 1 to 3 write the sizes of all
+  open files with Windows running (511 ms and 944 ms for both drives),
+  but during the stall the lock call did not return within 10 s. On
+  Windows 95 this was the lock of level 3 of `C:`, and on Windows 98 SE
+  it was the lock of level 2. The hard reset therefore cannot use the
+  locks to write the sizes.
+* **The free-space count of FAT32** (FSInfo). Until a flush, the disk
+  has the number that Windows wrote when it started, and `_VolFlush`
+  writes the current count. In two runs the count was correct before the
+  start of Windows 98 SE. Before the write it differed by 1028 clusters
+  from the FAT. After the flush the difference was 0; without a flush, 5
+  s after the write, it was 1037. The other runs start with a count that
+  is wrong by -1026, which is in the saved state of the guest, and the
+  flush writes the count with that error.
+* **The log of the daemon.** `MCP9X.LOG` is a file that the daemon keeps
+  open. In one run on each system it ended 60 bytes before the end of a
+  cluster when the run started, so the first lines of the daemon needed
+  a new cluster. The copy of the disk before the reset already had a
+  chain that was one cluster longer than the size needs. After the
+  restart the log of Windows 98 SE stopped 4 bytes before the end of the
+  old cluster. Windows 95 continued to write its log, and the new lines
+  replaced those from before the reset. In both runs on Windows 98
+  (4.10.1998) the log had a chain longer than its size needs without
+  such a preparation.
+
+**The log with `FlushFileBuffers`.** `log_flush()` of the daemon calls
+`FlushFileBuffers` after each written block (`PLAN.md`, section 10, item
+19). The run with the prepared log was repeated on both systems with
+this daemon, and with a control build of the same sources without the
+call. The columns of the two systems have the number of clusters that
+the size needs and the length of the chain, both at the reset; the
+readings before the reset gave the same numbers.
+
+| Daemon | Windows 95 retail | Windows 98 SE | The log after the restart |
+| :--- | :--- | :--- | :--- |
+| with `FlushFileBuffers` | 3, chain 3 | 5, chain 5 | has the lines from before the reset and those from after it |
+| control without the call | 2, chain 3 | 4, chain 5 | Windows 95: the new lines replaced those from before the reset; Windows 98 SE: the log stopped 4 bytes before the end of the old cluster |
+
+### The time-out
+
+`_VolFlush` was replaced by a wait for a semaphore or by a loop with the
+interrupts enabled, each of which ends after 10 s, while `HANG16.EXE`
+held `Win16Mutex`. The time-out was 2000 ms. The callback stored the
+time in the first run and pulsed the reset line in the others.
+
+| Time-out | During the wait | During the loop |
+| :--- | :--- | :--- |
+| `Set_Global_Time_Out` | callback after 2.0 s; reset 2.1 to 2.2 s after the command | no callback in 10 s, no reset |
+| `Set_Async_Time_Out` | callback after 2.0 s; reset 2.1 to 2.2 s after the command | callback after 2.0 s; reset 2.1 s after the command |
+
+The readings were the same on both systems. The driver uses the
+asynchronous time-out (decided by the user on 2026-12-24).
+
+### After a write of several megabytes
+
+The time-out must not reset the machine in the middle of a flush that is
+only slow. These runs measure how long a flush can take. `NETPROBE`
+wrote a file of 3 MB and 64 files of 16 KB on each drive (8 MB in all),
+or 12 MB and 64 files (26 MB in all), closed them, wrote the test files
+and called `_VolFlush` from the same thread. Half of the rounds of a run
+were made with Windows running and half during the stall. In the second
+half the write was made during the stall too, and not before it:
+`HANG16.EXE` needs seconds to start, and Windows writes the data to the
+disk by itself in that time. These runs used the files of `e10e986`, the
+repeated ones those of `51a3153` and `233fc80`.
+
+The emulator models the time of a disk. The guests normally have its
+speed `1997_5400rpm`; `1989_3500rpm` is the slowest IDE disk without a
+manufacturer in its list. The emulator does not model the spin-up of a
+disk. The table has the time of `_VolFlush` for one drive, from the
+shortest to the longest of all rounds, with Windows running and during
+the stall. The Windows 95 guest has 32 MB of memory, the Windows 98 SE
+guest 64 MB.
+
+| Write, disk speed | Windows 95 `C:` | Windows 95 `D:` | Windows 98 SE `C:` | Windows 98 SE `D:` |
+| :--- | :--- | :--- | :--- | :--- |
+| 8 MB, 1997, 6 rounds | 0.1 to 1.8 s | 1.3 to 1.8 s | 1.7 to 1.8 s | 0.8 to 1.6 s |
+| 8 MB, 1989, 6 rounds | 0.3 to 8.5 s | 0.9 to 1.6 s | 7.7 to 8.2 s | 0.5 to 1.8 s |
+| 26 MB, 1997, 4 rounds | up to 0.1 s | 0.4 to 2.3 s | 0.1 to 4.6 s | 1.5 to 3.4 s |
+| 26 MB, 1989, 10 rounds on Windows 95, 4 on Windows 98 SE | 0.1 to 0.2 s | 1.2 to 9.7 s | 0.3 to 22.1 s | 0.9 to 22.3 s |
+
+* `_VolFlush` returned 0 in every round, and after it all 65 files of
+  each drive were complete on the disk.
+* The time depends on what Windows has already written when the flush
+  begins. The write of 26 MB took 3 to 55 s, and Windows writes to the
+  disk during that time.
+* The longest time was 22.3 s with Windows running and 22.1 s during the
+  stall. Both are from the only run on Windows 98 SE with 26 MB and
+  `1989_3500rpm`. The longest time rose from 8.5 s after 8 MB to 22.3 s
+  after 26 MB, and no larger write was tried, so the table gives no
+  upper limit for the time of a flush.
+* Some of the shortest times are from rounds in which the write of the
+  small test files before the flush had already waited, up to 8.3 s.
+* A limit of 3 s for each drive would have reset the machine during a
+  flush with three of the four combinations of write and disk speed, and
+  a limit of 15 s would have done so with the write of 26 MB and the
+  speed `1989_3500rpm`.
+* On Windows 95 with the slowest disk, `NETPROBE` twice gave no answer
+  for 5 s or more in the fourth round of 26 MB. In the first case the
+  tool printed the values of the third round again, in the second it
+  ended the step. Both rounds are left out of the table, and the times
+  of their flushes are not known. A third run had four complete rounds,
+  and the longest pause of the network loop of `NETPROBE` in it was 1.8
+  s. It did not show the fault, whose cause is not known.
+
+**Resets after the write of 8 MB**, with the pulse directly after the
+write or after `_VolFlush`, during the stall:
+
+| Before the pulse | Disk speed | Runs | Complete files on the disk at the reset, of 65 on each drive |
+| :--- | :--- | :--- | :--- |
+| nothing | 1997 | 2 + 2 | Windows 95: `C:` 65, `D:` 0; Windows 98 SE: `C:` 0 and 65, `D:` 0 |
+| nothing | 1989 | 1 + 1 | Windows 95: `C:` 65, `D:` 23; Windows 98 SE: none |
+| `_VolFlush` | 1997 | 2 + 2 | all |
+| `_VolFlush` | 1989 | 2 + 2 | all |
+
+After `_VolFlush` the copies of the FAT were equal too. Without a flush,
+the cluster chain of the test file on `D:` of Windows 98 SE had no end
+in one run of the record and in one trial before it, and in the trial
+the two copies of the FAT of `D:` differed in 2554 entries. A time-out
+that is too short can produce the same damage.
+
+The limit is 30 s for each drive (decided by the user on 2026-12-24).
+
+### The next start with `AutoScan=1`
+
+Each time is from one run with a pulse directly after the write or after
+`_VolFlush`; two times in a cell are from two runs. It is the time from
+the command to the open port of the daemon, without a key
+press. "Mismatch" is a test file whose chain is longer than its size.
+
+| System | `AutoScan=0` | `AutoScan=1` | What happened to a file with a mismatch |
+| :--- | :--- | :--- | :--- |
+| Windows 95 (4.00.950) | 37.8, 37.9 s | 37.6 s | nothing: the size stays 512 bytes. `IO.SYS` and `WIN.COM` have no text about `AutoScan` or ScanDisk |
+| Windows 95 OSR2 | 21.4 s | not within 600 s; 83.8 s without a mismatch | ScanDisk stopped at "Problem Found", `C:\MCPFLUSH.DAT`, and waited for a key |
+| Windows 95 OSR2, `SCANDISK.INI` with the values of Windows 98 SE | not run | 84.4 s | repaired |
+| Windows 95 OSR2, `SCANDISK.INI` with `Undo=Never`, `Okay_Entries=Fix`, `LostClust=Save` | not run | 83.0 s | repaired |
+| Windows 98 (4.10.1998) | 20.9 s | 27.3 s | repaired; with `AutoScan=0` the write of 32768 bytes got error 5 |
+| Windows 98 SE | 24.2, 24.3 s | 31.3, 31.3 s | repaired; with `AutoScan=0` the write of 32768 bytes got error 5 |
+| Windows Me | 24.0 s | 26.2 s | repaired in both cases, by ScanDisk for Windows after the desktop had started |
+
+* **The repair** sets the size to the length of the chain. Both test
+  files had 40960 bytes afterwards and all 79 sectors of the write. A
+  file whose write does not fill its last cluster gets old bytes of the
+  disk at its end; `MCP9X.LOG` got them in one run on Windows 98 and in
+  one on Windows 98 SE. The clusters of a file that was created and not
+  closed were freed, and the file has 0 bytes.
+* **Windows 95 OSR2** first shows "Press any key to run ScanDisk on
+  these drives" for about 60 s. `WIN.COM` starts `SCANDISK /CUSTOM`, and
+  the section `[CUSTOM]` of `C:\WINDOWS\COMMAND\SCANDISK.INI` says what
+  ScanDisk does with an error. In OSR2 the value is `Prompt` for each
+  kind of error except the free-space count of FSInfo. In Windows 98, 98
+  SE and Me it is `Fix` or `Delete`, except for `Bad_Clusters`.
+* **Lost clusters on OSR2.** In a run with the delivered `SCANDISK.INI`,
+  in which the test files were created and not closed, ScanDisk stopped
+  at "Problem Found" for the lost clusters of `C:`. It offered "Save",
+  "Delete" and "Don't Fix It" and waited; the start did not end within
+  150 s.
+* **Without an operator on OSR2.** Two sets of values were tried in runs
+  in which the test files were created and not closed. When only
+  `LostClust=Save` was set, the start did not end within 240 s: ScanDisk
+  stopped at "Create Undo Disk" and asked for a diskette. With
+  `Undo=Never` and `Okay_Entries=Fix` as well, the daemon listened after
+  85.9 s and 86.3 s, without a key press. ScanDisk had saved the lost
+  clusters of each drive as `FILE0001.CHK` in its root directory. In the
+  second of these runs the files were read: each has 40960 bytes with
+  all 79 sectors of the write, in order.
+* **Windows Me** started ScanDisk with `AutoScan=0` too. Its `IO.SYS`
+  does not contain the text `AUTOSCAN`, which the `IO.SYS` of OSR2, 98
+  and 98 SE has.
+* **The drives of the bench are small** (`C:` 500 MB and 1 GB, `D:`
+  47 MB). The time of ScanDisk on a larger drive was not measured.
+
+### Starts without a connection
+
+In 4 of 96 cold starts of the Windows 98 SE guest the daemon did not
+answer within 300 s, and in 1 of 68 starts after a hard reset not within
+600 s (`bulknone0-1`, after a write of 8 MB). Two of the four cold
+starts were in runs for the record: `none5000-2`, which was repeated as
+`none5000-6`, and `slow-bulknone0-1`, which was repeated as
+`slow-bulknone0-2`. In the 81 runs on Windows 95 retail there was no
+such start.
+
+In these two runs the desktop was on the screen, and an image of the
+disk was kept. In `none5000-2` the guest did not answer ARP requests.
+The daemon ran in both: the cluster of `MCP9X.LOG` behind the size in
+the directory entry has the lines of the start.
+
+| Start | "worker: start" at tick | "net: listening on port 9800" at tick |
+| :--- | :--- | :--- |
+| `none5000-2` | 36983 | 39663 |
+| `slow-bulknone0-1`, slow disk | 66616 | 72443 |
+| other starts of the guest | 11874 to 14746 | not collected |
+| other starts with the slow disk | 36179 to 38990 | 43566 to 44319 |
+
+The worker started about 22 to 30 s later than in comparable starts, so
+something had made these two starts slow before the daemon ran. The
+listen call of the daemon is most likely not the cause. The cause is
+probably in the network of the guest or in the emulator. It was not
+investigated.
+
+### The daemon of this step
+
+The daemon with `FlushFileBuffers` in `log_flush()` and with the four
+texts of `/install` was tested on Windows 95 retail and Windows 98 SE.
+The other five systems were not used.
+
+| Test | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| `apichk.exe` on `tools/allowed-imports.txt` | 205 entries, all present | not run |
+| `tests/live` with the debug build | 308 passed, 15 skipped | 321 passed, 2 skipped |
+| `tools/install_check.py` with the release build | 124 checks, 0 failed | 120 checks, 0 failed |
+
+A first run of `install_check.py` failed in step 11 on both systems.
+With the quotation marks around its semicolon the box about the Bind
+address has 402 characters, and the tool read 400. The box on the screen
+was complete. The tool reads up to 640 characters since then.

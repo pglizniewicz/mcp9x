@@ -95,6 +95,68 @@ the installed one, and start the daemon again:
 
 After /stop the daemon still starts with Windows.
 
+After a reset without a shutdown
+--------------------------------
+
+When you press the reset button, when the power fails, or when the
+bridge resets the machine (sys_reset with the mode "hard", which needs
+the driver MCP9X.VXD), Windows is not shut down. Two settings in the
+section [Options] of C:\MSDOS.SYS decide what the next start does:
+
+ * Set BootWarn=0 when nobody is at this machine to press a key.
+   Windows then does not stop at the start menu with "Safe mode".
+ * Leave AutoScan at 1, which is also its value when the line is
+   missing. ScanDisk then checks the drives before Windows starts.
+   A file that was open during the reset can have a wrong size in its
+   folder, and Windows 98 then refuses to add data to it. ScanDisk
+   corrects the size. After the correction the file can have old data
+   of the disk at its end, and the data of a new file that was not
+   closed is lost.
+
+The start takes longer with ScanDisk, probably much longer on a large
+drive. If ScanDisk finds damage that it does not repair by itself, it
+waits for an answer at this machine.
+
+Windows Me checks the drives after its desktop has started, whatever
+the value of AutoScan is.
+
+Windows 95 OSR2 (version 4.00.950 B or C) first waits about a minute
+for a key and then runs ScanDisk by itself. After a reset during
+writes ScanDisk can stop and ask what to do with a file that has a
+wrong size, or with lost clusters: data on the disk that is in no
+file, for example that of a new file that was not closed. It waits
+until somebody at this machine answers.
+
+If nobody is ever at such a machine, you can change three lines in the
+section [CUSTOM] of C:\WINDOWS\COMMAND\SCANDISK.INI. Do not change
+them otherwise:
+
+       Undo          = Never
+       Okay_Entries  = Fix
+       LostClust     = Save
+
+ScanDisk then corrects a wrong size without a question and saves lost
+clusters in the root folder of the drive, as files with names such as
+FILE0001.CHK. Look at these files from time to time and delete those
+that you do not need: the root folder of a FAT16 drive can hold only a
+limited number of files. For other kinds of damage ScanDisk still
+waits for an answer.
+
+The first Windows 95 (version 4.00.950) has no AutoScan. After such a
+reset, run ScanDisk there yourself: click Start, click Run, type
+SCANDSKW and press Enter.
+
+C:\MSDOS.SYS is a hidden, read-only system file. To change it, open
+an MS-DOS window and type these two lines:
+
+       ATTRIB -R -S -H C:\MSDOS.SYS
+       EDIT C:\MSDOS.SYS
+
+Change the file in the editor, save it and close the editor. Then type
+this line:
+
+       ATTRIB +R +S +H C:\MSDOS.SYS
+
 Removal
 -------
 

@@ -5,11 +5,15 @@
 #   tools/guest-unattended.sh "$BOX86_HOME/Virtual Machines/win98se-p55t2p4-mcp9x/win98.img"
 #
 # In C:\MSDOS.SYS, section [Options]:
-#   AutoScan=0   no ScanDisk after an unclean shutdown (Windows 95 OSR2 and
-#                later; Windows 95 RTM has no automatic ScanDisk and
-#                ignores the line)
+#   AutoScan=0   no ScanDisk after an unclean shutdown (Windows 95 OSR2, 98
+#                and 98 SE; Windows 95 RTM has no automatic ScanDisk and
+#                ignores the line; Windows Me runs ScanDisk after the
+#                desktop has started, whatever the value is)
 #   BootWarn=0   no "Safe mode" start menu after a start that did not finish
 #   BootMenu=0   no start menu on every start
+# AutoScan=0 is for the VMs of the test bench: they have saved states, and
+# a series of resets is faster without ScanDisk. A target machine keeps
+# the default, AutoScan=1 (PLAN.md, section 6, "Unattended recovery").
 # The file keeps its read-only, system and hidden attributes and stays
 # above 1024 bytes. The partition is the first one, at sector 63.
 #
