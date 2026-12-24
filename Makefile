@@ -331,7 +331,7 @@ lint:
 	ruff check --no-cache tools/ tests/
 	ruff check --no-cache --select T201 tests/live/
 	ruff format --no-cache --check bridge/src/mcp9x_bridge/proto.py
-	shellcheck tools/*.sh
+	shellcheck tools/*.sh tools/audit/*.sh
 
 # Static analysis with the Win32 library description of cppcheck. A
 # finding that is intended has a cppcheck-suppress comment with the reason
