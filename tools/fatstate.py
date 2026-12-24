@@ -24,7 +24,9 @@ tool only reads. It prints
 NETPROBE (src/fixtures/netprobe.c) writes the test data in sectors of 512
 bytes: "MCPFLUSH", a letter, 8 hexadecimal digits that are the same in all
 sectors of one write, 4 hexadecimal digits with the number of the sector
-in the file, and then the bytes (number + position) & FFh.
+in the file, and then the bytes (number + position) & FFh. In the bulk
+files (letters A and B) the numbers go on from one file to the next. The
+lines "data" compare every write with the chain of --file only.
 """
 
 from __future__ import annotations
@@ -215,6 +217,42 @@ def examine(image: Path, start: int = 63, name: str = "MCPFLUSH.DAT") -> tuple[d
             f"{wrong} with wrong bytes"
         )
     return got, out
+
+
+def examine_files(image: Path, mark: str, files: list[tuple[str, int]], start: int = 63) -> dict[str, int]:
+    """The state of the files that one write filled with marked sectors.
+
+    The numbers of the sectors go on from one file to the next. files has
+    the path and the number of sectors of each file, in the order of the
+    write. mark is the letter and the 8 digits of the write; sectors with
+    another mark do not count.
+    """
+    v = Volume(image, start)
+    written = {
+        s: int(d[17:21], 16)
+        for s, d in v.marked().items()
+        if d[8:17] == mark.encode() and re.fullmatch(rb"[0-9A-F]{4}", d[17:21]) and right(d)
+    }
+    got = {
+        "sectors": sum(n for _, n in files),
+        "image": len(set(written.values())),
+        "placed": 0,
+        "found": 0,
+        "whole": 0,
+    }
+    first_number = 0
+    for path, sectors in files:
+        entry = v.find(path)
+        if entry is not None:
+            got["found"] += 1
+            size, first = entry
+            chain = v.chain(0, first)
+            at = [v.first_sector(c) + i for c in chain for i in range(v.per_cluster)][:sectors]
+            placed = sum(1 for n, s in enumerate(at) if written.get(s) == first_number + n)
+            got["placed"] += placed
+            got["whole"] += placed == sectors and size == sectors * SECTOR and v.ends(0, chain)
+        first_number += sectors
+    return got
 
 
 def fsck(image: Path, start: int, work: Path) -> list[str]:

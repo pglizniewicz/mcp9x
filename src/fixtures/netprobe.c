@@ -28,11 +28,16 @@
  *   j   the McpProbeFlushed that the last B, R or z probe has read:
  *       "j none", or "j step=N unit=N done=HEX start=N total=N guard=N
  *       fired=N", followed by UNIT:ERROR,MS for every unit of "done"
- *   =   "= UNITS FLAGS GUARD DELAY COMMIT": the parameters of B and R. The
- *       first two are hexadecimal and, with GUARD, go to the driver
+ *   =   "= UNITS FLAGS GUARD DELAY COMMIT BULK": the parameters of B and
+ *       R. The first two are hexadecimal and, with GUARD, go to the driver
  *       (McpProbeFlush). R waits DELAY ms after its writes and then does
  *       what COMMIT selects: 0 does nothing, 1 runs the q probe, 2 the 7
- *       probe, 3 the 8 probe, 4 the 9 probe, 5 the m probe
+ *       probe, 3 the 8 probe, 4 the 9 probe, 5 the m probe. With a BULK
+ *       that is not 0, R writes the bulk files before the test files
+ *   b   "b MS BYTES BULK TEST": how long the last R took for the bulk
+ *       files, their size, and the tick counts (hexadecimal) in the
+ *       sectors of the last bulk files and of the last write of S or R to
+ *       the test files
  *   x   end the program
  *
  * and the probes ("ok X", or "busy X" while the last run of X has not
@@ -116,13 +121,21 @@
  *       the locks stay until the program ends
  *   B   MCPPROBE_FLUSH through A with the parameters of the = command;
  *       DETAIL is the "done" of the driver
- *   R   S, the wait, the probe that COMMIT names, and B in one thread
+ *   R   the bulk files when BULK is not 0, S, the wait, the probe that
+ *       COMMIT names, and B in one thread
  *   z   MCPPROBE_FLUSHED through A             y   MCPPROBE_RELEASE
  *
  * A sector of the test data starts with "MCPFLUSH", the letter of the
  * drive, the tick count of the S or R probe (8 hexadecimal digits) and the
  * number of the sector in the file (4 digits). Each byte after them, at
  * position I of the sector, is (number + I) & FFh.
+ *
+ * The bulk files on C: and on D: are MCPBULK.DAT of BULK megabytes and
+ * BULK_SMALL files of BULK_BLOCK bytes each, F00.DAT to F3F.DAT, in the
+ * directory MCPBULK. R creates them and closes them. Their sectors have
+ * the letter A on C: and B on D:, a tick count of their own, which R takes
+ * before the first of them, and numbers that go on from one file to the
+ * next. The 4 digits of the number are enough for a BULK of 31.
  *
  * Every probe has a thread of its own that exists from the start and
  * waits for an event: the select() loop only sets the event. (The first
@@ -148,6 +161,8 @@
 #define LINE_MAX     64
 #define WAIT_CHILD   120000UL
 #define FLUSH_SECTORS 79
+#define BULK_BLOCK      16384
+#define BULK_SMALL      64
 #define TEST_FILES   2
 
 typedef DWORD (*ProbeFn)(DWORD *detail);
@@ -201,6 +216,11 @@ static volatile BOOL s_flushed_read;
 static McpProbeFlush s_flush;                   /* set by the = command */
 static DWORD s_flush_delay;
 static DWORD s_flush_commit;
+static DWORD s_flush_bulk;
+static volatile DWORD s_bulk_ms;
+static volatile DWORD s_bulk_bytes;
+static volatile DWORD s_bulk_tick;
+static volatile DWORD s_test_tick;
 static HANDLE s_test_file[TEST_FILES] = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE };
 
 /* ------------------------------------------------------------------ */
@@ -1115,12 +1135,81 @@ static char *put_digits(char *p, DWORD v, int digits)
     return p;
 }
 
+static void fill_sector(BYTE *sector, char letter, DWORD tick, DWORD number)
+{
+    char *p = put_s((char *)sector, "MCPFLUSH");
+    DWORD at;
+
+    *p++ = letter;
+    p = put_digits(p, tick, 8);
+    p = put_digits(p, number, 4);
+    for (at = (DWORD)(p - (char *)sector); at < 512; at++) {
+        sector[at] = (BYTE)(number + at);
+    }
+}
+
+/* Creates a file of the given number of blocks and closes it. */
+static DWORD write_bulk_file(const char *path, char letter, DWORD tick, DWORD *number, DWORD blocks)
+{
+    static BYTE block[BULK_BLOCK];
+    DWORD err = 0;
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+
+    if (h == INVALID_HANDLE_VALUE) {
+        return GetLastError();
+    }
+    while (blocks-- > 0 && !err) {
+        DWORD at, done = 0;
+
+        for (at = 0; at < sizeof(block); at += 512) {
+            fill_sector(block + at, letter, tick, (*number)++);
+        }
+        if (!WriteFile(h, block, sizeof(block), &done, NULL)) {
+            err = GetLastError();
+        } else if (done != sizeof(block)) {
+            err = ERROR_DISK_FULL;
+        }
+        s_bulk_bytes += done;
+    }
+    if (!CloseHandle(h) && !err) {
+        err = GetLastError();
+    }
+    return err;
+}
+
+static DWORD write_bulk(DWORD megabytes)
+{
+    DWORD tick = GetTickCount();
+    DWORD err = 0;
+    int i, n;
+
+    s_bulk_tick = tick;
+    s_bulk_bytes = 0;
+    for (i = 0; i < TEST_FILES && !err; i++) {
+        char path[] = "C:\\MCPBULK\\F00.DAT";
+        char large[] = "C:\\MCPBULK.DAT";
+        char dir[] = "C:\\MCPBULK";
+        DWORD number = 0;
+
+        path[0] = large[0] = dir[0] = (char)('C' + i);
+        err = write_bulk_file(large, (char)('A' + i), tick, &number, megabytes * (0x100000UL / BULK_BLOCK));
+        CreateDirectoryA(dir, NULL);
+        for (n = 0; n < BULK_SMALL && !err; n++) {
+            put_digits(path + 12, (DWORD)n, 2);
+            err = write_bulk_file(path, (char)('A' + i), tick, &number, 1);
+        }
+    }
+    s_bulk_ms = GetTickCount() - tick;
+    return err;
+}
+
 static DWORD probe_test_write(DWORD *detail)
 {
     static BYTE sector[512];    /* the client must not run S and R at the same time */
     DWORD tick = GetTickCount();
     int i, n;
 
+    s_test_tick = tick;
     *detail = 0;
     for (i = 0; i < TEST_FILES; i++) {
         DWORD number;
@@ -1130,15 +1219,9 @@ static DWORD probe_test_write(DWORD *detail)
         }
         number = SetFilePointer(s_test_file[i], 0, NULL, FILE_END) / sizeof(sector);
         for (n = 0; n < FLUSH_SECTORS; n++, number++) {
-            char *p = put_s((char *)sector, "MCPFLUSH");
-            DWORD at, done = 0;
+            DWORD done = 0;
 
-            *p++ = (char)('C' + i);
-            p = put_digits(p, tick, 8);
-            p = put_digits(p, number, 4);
-            for (at = (DWORD)(p - (char *)sector); at < sizeof(sector); at++) {
-                sector[at] = (BYTE)(number + at);
-            }
+            fill_sector(sector, (char)('C' + i), tick, number);
             if (!WriteFile(s_test_file[i], sector, sizeof(sector), &done, NULL)) {
                 return GetLastError();
             }
@@ -1324,9 +1407,12 @@ static DWORD probe_vxd_release(DWORD *detail)
 static DWORD probe_write_flush(DWORD *detail)
 {
     McpProbeFlush in = s_flush;
-    DWORD delay = s_flush_delay, commit = s_flush_commit;
-    DWORD err = probe_test_write(detail);
+    DWORD delay = s_flush_delay, commit = s_flush_commit, bulk = s_flush_bulk;
+    DWORD err = bulk ? write_bulk(bulk) : 0;
 
+    if (!err) {
+        err = probe_test_write(detail);
+    }
     if (err) {
         return err;
     }
@@ -1704,6 +1790,7 @@ static void command(Client *c, const char *line)
         s_flush.guard_ms = next_number(&line, 10);
         s_flush_delay = next_number(&line, 10);
         s_flush_commit = next_number(&line, 10);
+        s_flush_bulk = next_number(&line, 10);
         p = put_s(p, "= ");
         p = put_x(p, s_flush.units);
         *p++ = ' ';
@@ -1714,6 +1801,18 @@ static void command(Client *c, const char *line)
         p = put_u(p, s_flush_delay);
         *p++ = ' ';
         p = put_u(p, s_flush_commit);
+        *p++ = ' ';
+        p = put_u(p, s_flush_bulk);
+        break;
+    case 'b':
+        p = put_s(p, "b ");
+        p = put_u(p, s_bulk_ms);
+        *p++ = ' ';
+        p = put_u(p, s_bulk_bytes);
+        *p++ = ' ';
+        p = put_digits(p, s_bulk_tick, 8);
+        *p++ = ' ';
+        p = put_digits(p, s_test_tick, 8);
         break;
     case 'x':
         p = put_s(p, "bye");

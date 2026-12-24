@@ -39,6 +39,12 @@ Steps, run in the order given:
              HANG16 holds Win16Mutex
     guardreset  the pulse from the callback of the time-out (--async,
              --hang wait|spin), while HANG16 holds Win16Mutex
+    bulk     _VolFlush after the write of a file of --bulk megabytes and of
+             64 small files on each drive, in one thread, without a reset:
+             --rounds with Windows running and --rounds while HANG16 holds
+             Win16Mutex
+
+With --bulk the step reset writes these files as well.
 """
 
 from __future__ import annotations
@@ -46,6 +52,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import re
 import socket
 import subprocess
 import time
@@ -70,6 +77,8 @@ PULSE_AFTER, GUARD_PULSE, GUARD_ASYNC, HANG_WAIT, HANG_SPIN = 1, 2, 4, 8, 16
 SPIN_MS = 10000
 C_AND_D = 0b1100
 FLUSH_LIMIT_MS = 2000
+BULK_BLOCK, BULK_SMALL = 16384, 64  # as in netprobe.c
+BULK_LETTERS = {"C": "A", "D": "B"}
 
 
 class FlushRun(Run):
@@ -82,6 +91,7 @@ class FlushRun(Run):
         self.work = ROOT / ".cache/bench/p4/flush/images" / args.label
         self.work.mkdir(parents=True, exist_ok=True)
         self.tick_before = 0
+        self.old_marks: set[str] = set()  # the marks that were on the disks before the write of a reset
         self.sent = 0.0  # when the command of the reset was sent
 
     def copy_disk(self, name: str) -> None:
@@ -100,16 +110,14 @@ class FlushRun(Run):
                 lines += fatstate.fsck(image, 63, self.work)
             (self.out / f"{name}-{letter}.txt").write_text("\n".join(lines) + "\n")
             out[letter] = got
-            writes = got["writes"]
-            assert isinstance(writes, dict)
-            last = list(writes.items())[-1:]
+            last = last_write(got)
             free = f", FSInfo difference {got['fsinfo_difference']}" if "fsinfo_difference" in got else ""
             if letter == "C":
                 self.examine_log(name, image)
             say(
                 f"  disk {name} {letter}: size {got.get('size')} (needs {got.get('need')} clusters), chain "
                 f"{got.get('chain')}, ends {got.get('chain_ends')}, FAT differences {got['fat_differences']}, "
-                f"clean {got['clean']}{free}; last write {last or 'none'}"
+                f"clean {got['clean']}{free}; last write {last if last[0] else 'none'}"
             )
         return out
 
@@ -130,8 +138,8 @@ class FlushRun(Run):
 
         return all(cmp(letter) == 0 for letter in self.images)
 
-    def set(self, units: int, flags: int, guard: int = 0, delay: int = 0, commit: int = 0) -> None:
-        line = f"= {units:X} {flags:X} {guard} {delay} {commit}"
+    def set(self, units: int, flags: int, guard: int = 0, delay: int = 0, commit: int = 0, bulk: int = 0) -> None:
+        line = f"= {units:X} {flags:X} {guard} {delay} {commit} {bulk}"
         answer = self.np.ask(line)
         if answer != line:
             raise SystemExit(f"NETPROBE answered {answer!r} to {line!r}")
@@ -152,21 +160,58 @@ class FlushRun(Run):
         say(f"  {line}")
         return got
 
+    def examine_bulk(self, name: str, marks: dict[str, str]) -> bool:
+        """Reads the bulk files from the disk copies called name.
+
+        marks has the mark of the write by its letter. True when every file
+        is complete on both drives.
+        """
+        files = [("MCPBULK.DAT", self.args.bulk * 2048)]
+        files += [(f"MCPBULK/F{n:02X}.DAT", BULK_BLOCK // 512) for n in range(BULK_SMALL)]
+        whole = True
+        for letter in self.images:
+            mark = marks.get(BULK_LETTERS[letter], "")
+            got = fatstate.examine_files(self.work / f"{name}-{letter}.img", mark, files)
+            say(
+                f"  RESULT bulk {name} {letter}: {got['image']} of {got['sectors']} sectors on the disk, "
+                f"{got['placed']} in their place, {got['found']} of {len(files)} files in the directory, "
+                f"{got['whole']} complete"
+            )
+            whole = whole and got["whole"] == len(files)
+        return whole
+
+    def marks(self, name: str) -> set[str]:
+        """The marks of all writes of NETPROBE that are in the disk copies called name."""
+        found: set[str] = set()
+        for letter in self.images:
+            volume = fatstate.Volume(self.work / f"{name}-{letter}.img", 63)
+            found |= {data[8:17].decode("latin-1") for data in volume.marked().values()}
+        return {mark for mark in found if re.fullmatch("[A-D][0-9A-F]{8}", mark)}
+
+    def written(self) -> tuple[int, int, dict[str, str]]:
+        """What NETPROBE reports about its last writes: the time and the bytes of the bulk files, the marks by letter."""
+        _, ms, size, bulk, test = (self.np.ask("b") or "b 0 0 - -").split()
+        return int(ms), int(size), {letter: letter + (bulk if letter in "AB" else test) for letter in "ABCD"}
+
     async def hold(self) -> bool:
         await self.exec(f"{self.path('HANG16.EXE')} 3")
         return self.expect("a USER call of NETPROBE does not return: HANG16 holds Win16Mutex", await self.stalled(20))
 
 
-def sectors_of_last_write(state: dict[str, object]) -> dict[str, int]:
+def last_write(state: dict[str, object], old: set[str] | None = None) -> tuple[str, dict[str, int]]:
+    """The mark of the write to the test file with the highest tick count, and what fatstate reports about it.
+
+    Marks in old are left out.
+    """
     writes = state["writes"]
     assert isinstance(writes, dict)
-    return list(writes.values())[-1] if writes else {}
+    marks = [mark for mark in writes if mark[0] in "CD" and mark not in (old or set())]
+    return (max(marks), writes[max(marks)]) if marks else ("", {})
 
 
-def complete(state: dict[str, object], sectors: int = SECTORS) -> bool:
-    """Every sector of the last write is on the disk, in the chain of the file."""
-    placed = sectors_of_last_write(state).get("placed", 0)
-    return bool(placed == sectors and state["chain_ends"] and state["fat_differences"] == 0)
+def complete(state: dict[str, object], write: dict[str, int], sectors: int = SECTORS) -> bool:
+    """Every sector of the write is on the disk, in the chain of the file."""
+    return bool(write.get("placed", 0) == sectors and state["chain_ends"] and state["fat_differences"] == 0)
 
 
 async def step_setup(run: FlushRun) -> None:
@@ -195,8 +240,14 @@ async def flush_round(run: FlushRun, name: str, stalled: bool) -> None:
         and (user is None or user.state == 1),
     )
     run.examine(f"{name}-written")
+    marks = run.written()[2]
     for letter, state in run.examine(f"{name}-flushed").items():
-        run.expect(f"after the flush every sector of the write is on {letter}:, in the chain", complete(state))
+        writes = state["writes"]
+        assert isinstance(writes, dict)
+        run.expect(
+            f"after the flush every sector of the write is on {letter}:, in the chain",
+            complete(state, writes.get(marks[letter], {})),
+        )
 
 
 async def step_calls(run: FlushRun) -> None:
@@ -217,6 +268,37 @@ async def step_calls(run: FlushRun) -> None:
     for number in range(1, run.rounds + 1):
         say(f"=== HANG16 holds Win16Mutex, round {number}")
         await flush_round(run, f"stall{number}", True)
+
+
+async def step_bulk(run: FlushRun) -> None:
+    """The time of _VolFlush directly after a write of several megabytes."""
+    for stalled in (False, True):
+        if stalled and not await run.hold():
+            return
+        for number in range(1, run.rounds + 1):
+            name = f"{'stall' if stalled else 'run'}{number}"
+            say(f"=== bulk, {'HANG16 holds Win16Mutex' if stalled else 'Windows runs'}, round {number}")
+            run.set(C_AND_D, 0, bulk=run.args.bulk)
+            result = await run.probe("R", 120)
+            user = run.np.state("u") if stalled else None
+            run.copy_disk(f"{name}-bulk")
+            got = run.flushed()
+            ms, size, marks = run.written()
+            units: dict[int, tuple[int, int]] = got["units"]  # type: ignore[assignment]
+            say(
+                f"  RESULT bulk {name}: {size} bytes written in {ms} ms, _VolFlush of C and D took "
+                f"{got.get('total')} ms: {units}"
+            )
+            run.expect(
+                "_VolFlush of C and D returns 0" + (" while the USER call still waits" if stalled else ""),
+                result.ok
+                and set(units) == {2, 3}
+                and all(error == 0 for error, _ in units.values())
+                and (user is None or user.state == 1),
+            )
+            whole = run.examine_bulk(f"{name}-bulk", marks)
+            run.expect("after the flush every bulk file is complete on the disk", whole)
+            await asyncio.sleep(10)
 
 
 COMMITS = {"none": 0, "own": 1, "second": 2, "lock": 3, "hold": 4, "close": 5}
@@ -432,9 +514,10 @@ async def after_restart(run: FlushRun) -> None:
 def report_disk(run: FlushRun, flushed: bool, control: bool) -> None:
     """The state of the disks at the reset, from the copies."""
     for letter, state in run.examine("reset", with_fsck=True).items():
-        whole = complete(state)
+        last = last_write(state, run.old_marks)[1]
+        whole = complete(state, last)
         if flushed and run.args.new_files and run.args.commit == "none":
-            on_disk = sectors_of_last_write(state).get("image", 0) == SECTORS and state["fat_differences"] == 0
+            on_disk = last.get("image", 0) == SECTORS and state["fat_differences"] == 0
             run.expect(
                 f"every sector of the write is on {letter}:, and the new file has size 0 and no cluster",
                 on_disk and state.get("size") == 0 and state.get("chain") == 0,
@@ -443,7 +526,6 @@ def report_disk(run: FlushRun, flushed: bool, control: bool) -> None:
             run.expect(f"every sector of the write is on {letter}:, in the chain, and the FATs are equal", whole)
         elif control:
             run.expect(f"without a flush the write is not complete on {letter}:", not whole)
-        last = sectors_of_last_write(state)
         say(
             f"  RESULT {letter}: {last.get('image', 0)} of {SECTORS} sectors on the disk, {last.get('placed', 0)} "
             f"in the chain, {last.get('inside', 0)} "
@@ -459,15 +541,24 @@ async def step_reset(run: FlushRun) -> None:
         return
     run.copy_disk("before")
     run.examine("before")
+    run.old_marks = run.marks("before")
     units = int(args.units, 16)
-    run.set(units, PULSE_AFTER, 0, args.delay, COMMITS[args.commit])
-    say(f"  units {units:X}h, delay {args.delay} ms, commit {args.commit}")
-    counted = await watched_reset(run, "R", 30 + args.delay / 1000)
+    run.set(units, PULSE_AFTER, 0, args.delay, COMMITS[args.commit], args.bulk)
+    say(f"  units {units:X}h, delay {args.delay} ms, commit {args.commit}, bulk {args.bulk} MB")
+    counted = await watched_reset(run, "R", (120 if args.bulk else 30) + args.delay / 1000)
     if not run.expect("the emulator counts a reset", counted is not None):
         return
     await after_restart(run)
     flushed = bool(units) or args.commit not in ("none", "close")
-    report_disk(run, flushed, not flushed and args.delay == 0 and args.commit == "none")
+    control = not flushed and args.delay == 0 and args.commit == "none"
+    report_disk(run, flushed, control)
+    if args.bulk:
+        marks = {mark[0]: mark for mark in sorted(run.marks("reset") - run.old_marks)}
+        whole = run.examine_bulk("reset", marks)
+        if units & C_AND_D == C_AND_D:
+            run.expect("every bulk file is complete on the disk at the reset", whole)
+        elif control:
+            run.expect("without a flush not every bulk file is complete on the disk", not whole)
 
 
 async def step_guardreset(run: FlushRun) -> None:
@@ -497,6 +588,7 @@ STEPS = {
     "locked": step_locked,
     "reset": step_reset,
     "guardreset": step_guardreset,
+    "bulk": step_bulk,
 }
 
 
@@ -542,6 +634,10 @@ def main() -> int:
     parser.add_argument("--stalled-only", action="store_true", help="commit: only while HANG16 holds Win16Mutex")
     parser.add_argument("--delay", type=int, default=0, metavar="MS", help="reset: the wait after the write")
     parser.add_argument("--commit", choices=sorted(COMMITS), default="none", help="reset: what follows the wait")
+    parser.add_argument(
+        "--bulk", type=int, default=0, metavar="MB", choices=range(32),
+        help="bulk, reset: the size of the large file on each drive, at most 31",
+    )  # fmt: skip
     parser.add_argument(
         "--new-files",
         action="store_true",
