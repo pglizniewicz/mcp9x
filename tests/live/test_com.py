@@ -253,9 +253,7 @@ def test_two_objects_of_a_local_server_share_its_process(com: Link) -> None:
 
 
 def test_create_of_an_unknown_class(com: Link) -> None:
-    answer = com.call(
-        proto.COM_CREATE, create_request("MCP9X.NoSuchClass"), ANSWER_MS
-    )
+    answer = com.call(proto.COM_CREATE, create_request("MCP9X.NoSuchClass"), ANSWER_MS)
     _, step = failure(answer)
     assert step == proto.COM_STEP_CLASS
     # Text in braces that is no CLSID.
@@ -473,7 +471,9 @@ def test_an_in_process_server_is_unloaded_after_its_last_object(
             held = move(com, dll, parked)
             if held.status == proto.OK:
                 assert move(com, parked, dll).status == proto.OK
-                pytest.fail("the file of a loaded DLL was renamed: no test of the unload")
+                pytest.fail(
+                    "the file of a loaded DLL was renamed: no test of the unload"
+                )
         released(com, first)
         if com.hello.caps & proto.CAP_WIN9X:
             assert move(com, dll, parked).status != proto.OK
@@ -530,7 +530,9 @@ def set_inproc_value(link: Link, name: str, text: str | None) -> None:
         assert link.call(proto.REG_GET, value).status != proto.OK
     else:
         data = regmsg.encode_value(regmsg.REG_SZ, text, codec)
-        payload = regmsg.pack_reg_set(root, INPROC_KEY, name, regmsg.REG_SZ, data, codec)
+        payload = regmsg.pack_reg_set(
+            root, INPROC_KEY, name, regmsg.REG_SZ, data, codec
+        )
         answer = link.call(proto.REG_SET, payload)
         assert answer.status == proto.OK, answer.describe()
 
@@ -580,7 +582,9 @@ def log_names_the_fault(link: Link, mark: tuple[str, int] | None, dll: str) -> N
     Without a log the run summary says that these lines were not read.
     """
     if mark is None:
-        seen_in_this_run("the daemon has no MCP9X.LOG: the lines of the log were not read")
+        seen_in_this_run(
+            "the daemon has no MCP9X.LOG: the lines of the log were not read"
+        )
         return
     path, start = mark
     text = read_from(link, path, start).decode(codec_of(link), "replace")
@@ -744,7 +748,9 @@ def test_a_server_that_the_first_call_leaves_loaded_is_unloaded_by_the_second_ca
         while True:
             spent = (guest_tick(com) - start) & 0xFFFFFFFF
             answer = move(com, dll, parked)
-            seen.append((spent, proto.STATUS_NAMES.get(answer.status, str(answer.status))))
+            seen.append(
+                (spent, proto.STATUS_NAMES.get(answer.status, str(answer.status)))
+            )
             if answer.status == proto.OK:
                 back = move(com, parked, dll)
                 assert back.status == proto.OK, back.describe()
@@ -814,7 +820,11 @@ def invoke(
 
 
 def call(
-    link: Link, handle: int, member: str | int, *args: Value, flags: int = proto.COM_METHOD
+    link: Link,
+    handle: int,
+    member: str | int,
+    *args: Value,
+    flags: int = proto.COM_METHOD,
 ) -> Value:
     """COM_INVOKE that must succeed; returns the result of the member."""
     answer = invoke(link, handle, member, *args, flags=flags)
@@ -851,7 +861,9 @@ def on_windows_9x(link: Link) -> bool:
     return bool(link.hello.caps & proto.CAP_WIN9X)
 
 
-SERVERS = pytest.mark.parametrize("server", [LOCAL, INPROC], ids=["local", "in-process"])
+SERVERS = pytest.mark.parametrize(
+    "server", [LOCAL, INPROC], ids=["local", "in-process"]
+)
 
 ECHOED = [
     commsg.empty(),
@@ -985,7 +997,9 @@ def test_a_function_of_iunknown_or_idispatch_is_not_called(
 
 
 @SERVERS
-def test_the_arguments_arrive_in_the_order_of_the_request(com: Link, server: str) -> None:
+def test_the_arguments_arrive_in_the_order_of_the_request(
+    com: Link, server: str
+) -> None:
     handle = create(com, server)
     one, two, none = commsg.i4(1), commsg.i4(2), commsg.missing()
     # Opt(a, [b]): bit 0 when a is left out, bit 1 when b is.
@@ -1011,7 +1025,9 @@ def test_the_argument_that_invoke_names_as_wrong(com: Link, server: str) -> None
     assert (failure.fault, failure.arg, failure.info) == (0, 0, None)
     failure = invoke_failure(invoke(com, handle, "Raise", commsg.missing(), text))
     assert (failure.hresult, failure.arg) == (DISP_E_PARAMNOTFOUND, 0)
-    failure = invoke_failure(invoke(com, handle, "Raise", commsg.i4(1), commsg.missing()))
+    failure = invoke_failure(
+        invoke(com, handle, "Raise", commsg.i4(1), commsg.missing())
+    )
     assert (failure.hresult, failure.arg) == (DISP_E_TYPEMISMATCH, 1)
     # A failure of another kind names no argument.
     failure = invoke_failure(invoke(com, handle, "Exotic", commsg.i4(10)))
@@ -1026,7 +1042,9 @@ def test_a_property_is_put_by_value_and_by_reference(com: Link, server: str) -> 
     assert get(com, handle, "Value") == commsg.empty()
     assert get(com, handle, "LastPut") == commsg.i4(0)
 
-    assert call(com, handle, "Value", commsg.i4(5), flags=proto.COM_PUT) == commsg.empty()
+    assert (
+        call(com, handle, "Value", commsg.i4(5), flags=proto.COM_PUT) == commsg.empty()
+    )
     assert get(com, handle, "LastPut") == commsg.i4(1)
     assert get(com, handle, "Value") == commsg.i4(5)
     text = commsg.bstr("kept")
@@ -1061,7 +1079,10 @@ def test_a_property_is_put_by_value_and_by_reference(com: Link, server: str) -> 
     assert get(com, handle, "Value") == commsg.i4(7)
 
     # Tag is a variable of the type information.
-    assert call(com, handle, "Tag", commsg.bstr("t"), flags=proto.COM_PUT) == commsg.empty()
+    assert (
+        call(com, handle, "Tag", commsg.bstr("t"), flags=proto.COM_PUT)
+        == commsg.empty()
+    )
     assert get(com, handle, "Tag") == commsg.bstr("t")
     for used in (kept, child, handle):
         released(com, used)
@@ -1125,9 +1146,13 @@ def test_an_object_of_one_server_as_an_argument_of_the_other(com: Link) -> None:
 
 
 @SERVERS
-def test_an_exception_of_a_member_comes_with_its_excepinfo(com: Link, server: str) -> None:
+def test_an_exception_of_a_member_comes_with_its_excepinfo(
+    com: Link, server: str
+) -> None:
     handle = create(com, server)
-    wanted = commsg.ExcepInfo(0, 0x800A03EC, "MCP9X.TestObj", "what failed", "mcp9x.hlp", 42)
+    wanted = commsg.ExcepInfo(
+        0, 0x800A03EC, "MCP9X.TestObj", "what failed", "mcp9x.hlp", 42
+    )
     code = commsg.i4(0x800A03EC - 0x100000000)
     text = commsg.bstr("what failed")
     failure = invoke_failure(invoke(com, handle, "Raise", code, text))
@@ -1141,7 +1166,11 @@ def test_an_exception_of_a_member_comes_with_its_excepinfo(com: Link, server: st
         failure = invoke_failure(
             invoke(com, handle, "Raise", code, text, commsg.boolean(True))
         )
-        assert (failure.hresult, failure.fault, failure.arg) == (DISP_E_EXCEPTION, 0, None)
+        assert (failure.hresult, failure.fault, failure.arg) == (
+            DISP_E_EXCEPTION,
+            0,
+            None,
+        )
         assert failure.info == wanted
     assert call(com, handle, "Counter") == commsg.i4(1)
     released(com, handle)
@@ -1247,7 +1276,9 @@ def test_values_that_cannot_be_sent(com: Link) -> None:
     # not convert.
     handle = create(com, INPROC)
     assert call(com, handle, "Exotic", commsg.i4(8)) == commsg.unsupported(VT_BYREF_I4)
-    assert call(com, handle, "Exotic", commsg.i4(9)) == commsg.unsupported(VT_USERDEFINED)
+    assert call(com, handle, "Exotic", commsg.i4(9)) == commsg.unsupported(
+        VT_USERDEFINED
+    )
     assert call(com, handle, "Counter") == commsg.i4(1)
     released(com, handle)
 
@@ -1337,9 +1368,7 @@ ARRAYS = [
         ),
     ),
     (
-        commsg.array(
-            [commsg.array([commsg.array([commsg.array([commsg.i4(7)])])])]
-        ),
+        commsg.array([commsg.array([commsg.array([commsg.array([commsg.i4(7)])])])]),
         "A1[0:1](A1[0:1](A1[0:1](A1[0:1](I4:7))))",
     ),
     (
@@ -1501,7 +1530,9 @@ def test_an_array_of_one_type_is_sent_with_the_tag_of_each_element(
         assert same_bytes(got, expected), f"element type {vt}: {got!r}"
     # No elements, and the lower bound that MakeTyped has without its
     # third argument.
-    assert call(com, handle, "MakeTyped", commsg.i4(8), commsg.i4(0)) == commsg.array([])
+    assert call(com, handle, "MakeTyped", commsg.i4(8), commsg.i4(0)) == commsg.array(
+        []
+    )
     released(com, handle)
 
 
@@ -1773,8 +1804,15 @@ def name16(name: str) -> bytes:
     return struct.pack("<H", len(data)) + data
 
 
-def raw_invoke(handle: int, flags: int, name: bytes, nargs: int, values: bytes) -> bytes:
-    return struct.pack("<IHIi", handle, flags, 0, 0) + name + struct.pack("<H", nargs) + values
+def raw_invoke(
+    handle: int, flags: int, name: bytes, nargs: int, values: bytes
+) -> bytes:
+    return (
+        struct.pack("<IHIi", handle, flags, 0, 0)
+        + name
+        + struct.pack("<H", nargs)
+        + values
+    )
 
 
 I4_ONE = bytes.fromhex("0301000000")
@@ -2498,7 +2536,9 @@ def test_the_objects_of_an_array_in_a_late_result_are_no_handles_before_com_resu
     expect_timeout(com, target)
     wait_for_return(com)
     assert invoke(com, parent, "Child").status == proto.E_TOO_LARGE
-    objects = [object_handle(item) for item in items_of(result_value(collect(com, target)))]
+    objects = [
+        object_handle(item) for item in items_of(result_value(collect(com, target)))
+    ]
     assert len({parent, *children, *objects}) == proto.COM_MAX_HANDLES
     for obj in objects:
         assert call(com, obj, "Counter") == commsg.i4(1)
@@ -2611,7 +2651,9 @@ def test_a_request_sent_with_the_login_is_refused_while_a_call_of_the_session_be
     first, answer = responses(second, 2)
     took = time.monotonic() - sent
     assert (first.req_id, first.status) == (login, proto.OK), first.describe()
-    assert (answer.req_id, answer.cmd_id) == (target, proto.COM_RESULT), answer.describe()
+    assert (answer.req_id, answer.cmd_id) == (target, proto.COM_RESULT), (
+        answer.describe()
+    )
     assert answer.status == proto.E_BUSY, answer.describe()
     # The call lasts 2.5 s more.
     assert took < 1.5, f"answered after {took:.1f} s"
@@ -2910,7 +2952,9 @@ def test_a_tool_of_the_bridge_waits_for_such_a_release_after_its_session_was_rep
         assert health_number(health, "flags") & COM_BITS == proto.HEALTH_COM_BUSY
         assert health_number(health, "jobs_abandoned") == 0
         made = await tool
-        took = (health_number(await guest.client.health(), "tick") - before) & 0xFFFFFFFF
+        took = (
+            health_number(await guest.client.health(), "tick") - before
+        ) & 0xFFFFFFFF
         # Sleep() can return some milliseconds early by the tick count.
         assert took >= linger_ms - 50, f"answered {took} ms after the session ended"
         assert guest.client.reconnects == 1
@@ -3541,9 +3585,7 @@ def test_members_that_are_rejected_until_the_deadline(com: Link) -> None:
     handle = create(com, LOCAL)
     assert call(com, handle, "Reject", commsg.i4(4000)) == commsg.empty()
     before = guest_tick(com)
-    target = com.send_request(
-        proto.COM_MEMBERS, commsg.pack_members(handle, 0), 1500
-    )
+    target = com.send_request(proto.COM_MEMBERS, commsg.pack_members(handle, 0), 1500)
     answer = com.recv_response(target)
     took = (guest_tick(com) - before) & 0xFFFFFFFF
     # As for a call of a member
@@ -3737,9 +3779,7 @@ def test_get_active_without_an_active_object(com: Link) -> None:
         hresult, step = failure(answer)
         assert step == proto.COM_STEP_CREATE
         assert hresult == MK_E_UNAVAILABLE
-    answer = com.call(
-        proto.COM_GET_ACTIVE, class_field("MCP9X.NoSuchClass"), ANSWER_MS
-    )
+    answer = com.call(proto.COM_GET_ACTIVE, class_field("MCP9X.NoSuchClass"), ANSWER_MS)
     _, step = failure(answer)
     assert step == proto.COM_STEP_CLASS
 
