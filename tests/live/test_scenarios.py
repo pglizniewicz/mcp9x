@@ -376,12 +376,12 @@ def test_explorer_shows_the_entries_that_fs_list_reports(guest_run: GuestRun) ->
             ]
             listed = await guest.call("fs_list", directory=EXPLORER_DIR)
             assert listed["truncated"] is False
-            # The Explorer of Windows Me showed TESTSRV.DLL (2026-12-22).
-            # What it does with a file of the other four types was not
-            # seen.
+            # The Explorer of Windows Me listed a file of each of the five
+            # types (2026-12-25, docs/TESTING.md, "A DLL in an Explorer
+            # window").
             hidden = HIDDEN_TYPES
             if guest.system["os_minor"] == 90:
-                hidden = tuple(kind for kind in HIDDEN_TYPES if kind != ".dll")
+                hidden = ()
             not_shown = []
             for entry in listed["entries"]:
                 name = entry["name"].lower()

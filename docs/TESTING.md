@@ -4112,12 +4112,22 @@ after a failure of the test.
 
 **A DLL in an Explorer window.**
 `test_explorer_shows_the_entries_that_fs_list_reports` takes the files
-of five types (`.sys`, `.dll`, `.vxd`, `.386`, `.drv`) as hidden by
-the Explorer. The Explorer of Windows Me listed `TESTSRV.DLL`, a file
-that `tools/comprobe_run.py` copies to the folder of the test
-(`C:\MCP9X`). On Windows Me the test expects a `.dll` file in the
-list. What that Explorer does with a file of the other four types was
-not seen.
+of five types (`.sys`, `.dll`, `.vxd`, `.386`, `.drv`) as hidden by the
+Explorer. The Explorer of Windows Me listed `TESTSRV.DLL`, a file that
+`tools/comprobe_run.py` copies to the folder of the test (`C:\MCP9X`).
+On 2026-12-25 it also listed `MCP9X.VXD`, in the first run of all of
+`tests/live` on Windows Me with the driver in that folder, and the test
+failed there. In a run with one file of each of the three other types
+in the folder (`XSYS.SYS`, `X386.386` and `XDRV.DRV`, 10 bytes each,
+without an attribute) that Explorer listed the files of all five types
+with their extensions, and its list had 72 names for the 72 entries of
+`fs_list`. The value `Hidden` of the key
+`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`
+was 2 on that guest. On Windows Me the test therefore takes no type as
+hidden: it expects every entry without the attribute hidden or system
+in the list. On the six other systems the runs with the driver have
+`MCP9X.VXD` in the folder, and the test passed there with that file
+taken as hidden.
 
 With the two changes, a run of the two cases of the first test, of
 `test_get_active_attaches_to_a_running_server` and of
