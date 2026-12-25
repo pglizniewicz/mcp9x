@@ -8821,3 +8821,817 @@ second time with `Log=0` and checks the flag and the text of
 `HEALTH_DRIVER_DAMAGED` and `HEALTH_DRIVER_FAILED` fails seven tests: the
 four damaged files, the missing file, the driver of another build and the
 file that is no driver.
+
+### The full runs of this build
+
+The build of commit `5c55f87` ran on two systems, first without the driver and
+then with it:
+
+| Test | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| `tools/install_check.py` with the release build | 124 checks, 0 failed | 120 checks, 0 failed |
+| `tests/live` with the debug build, no driver | 322 passed, 15 skipped | 335 passed, 2 skipped |
+| `tests/live` with the debug build and the driver | 322 passed, 15 skipped | 335 passed, 2 skipped |
+
+The daemon had the driver before and after the last of these runs, and
+`SYS_HEALTH` had no flag at the end of each run. The other five systems were
+not used.
+
+## Phase 4: Windows 98 SE without an answer of the DHCP server (2026-12-24)
+
+`PLAN.md` section 10, item 26, asks whether a missing DHCP answer explains the
+starts after which a Windows 98 SE guest cannot be reached. In four starts of
+the English Windows 98 SE the answers of the DHCP server were either passed on
+or dropped (a filter of `tc` on the port of the guest, which drops UDP packets
+to port 68). The filter was active from the start of the VM until 45 s after
+the desktop was there. The requests of the guest still reached the server. All
+times are emulated time:
+
+| Lease of the guest | Answers | `worker: start` | Address of the guest | Daemon reachable |
+| :--- | :--- | :--- | :--- | :--- |
+| none | passed on | 12.4 s | 10.0.9.98 | yes |
+| none | dropped | 35.8 s | 169.254.178.59 | not before `ipconfig /renew_all` |
+| from an earlier start | passed on | 13.0 s | 10.0.9.98 | yes |
+| from an earlier start | dropped | 25.2 s | 10.0.9.98, the old address | yes, after the filter was removed |
+
+* Windows waits for the DHCP server before it runs `RunServices`. Without a
+  lease the worker started 23.4 s later than in the control, with a lease 12.2
+  s later.
+* Without a lease Windows takes an address of 169.254.0.0/16. The daemon writes
+  "net: listening on port 9800" to its log and cannot be reached from the
+  network of the bridge.
+* `winipcfg` shows a new time at "Lease Obtained" also when every answer was
+  dropped. That field does not show that the guest has received an answer.
+
+The delay of 23.4 s agrees with the delays of 22 to 30 s in the two starts of
+the flush measurement that were examined. This does not prove that the server's
+answer was missing in those two starts, because no frames were recorded there.
+
+## Phase 4: starts that stop at the logo, and starts without the network (2026-12-25)
+
+The trials of this chapter ran on the Polish Windows 98 SE. A trial begins with
+a restored disk image, and its steps are a start and then 1 to 8 hard resets of
+the emulator, 57 to 73 s apart.
+
+| Driver of the daemon | Resets | Stopped at the logo |
+| :--- | :--- | :--- |
+| not loaded (`Driver=0`), third reset of a trial | 29 | 6 |
+| not loaded, every other reset | 91 | 0 |
+| loaded (`Driver=1`), third reset of a trial | 20 | 0 |
+| loaded, every other reset | 40 | 0 |
+
+In 6 of the 120 resets without the driver, the bench also sent 100 broadcast
+frames for each second, and none of these starts stopped.
+
+In the 174 good starts the daemon answered 22 to 31 s after the reset. In the
+six others the logo of Windows was still on the screen after 36 s. Two of the
+six trials ended there, because the script failed at that picture. The other
+four were recorded further, and they went on in the same way:
+
+1. Windows stayed at the logo, and the interrupt line of the network card
+   stayed asserted.
+2. About 100 s after the reset the machine restarted by itself.
+3. The second start reached the desktop, and the daemon ran. The guest sent no
+   frame, and nothing reached it.
+
+### Why Windows stops
+
+In the sixth case the registers of the card were recorded, and the memory of
+the guest was saved twice, 2 s and 60 s after the line was found asserted.
+
+* The card had a received frame (interrupt status 01h) and its interrupts
+  enabled (mask 1Bh).
+* The interrupt had two handlers. One of them was the handler of the network
+  driver of Windows, `RTL8029.SYS`. This handler reads a flag in the memory of
+  the driver first. When the flag is 0, the handler returns that the interrupt
+  is not from its card, and it does not access the card. The flag was 0 in both
+  copies of the memory. In a guest that runs it is 1.
+* At the end of its initialization the driver switches off the loopback mode of
+  the card, starts a timer, and sets the flag after that. The interrupts of the
+  card are enabled during these steps. A frame that the card receives between
+  these steps raises an interrupt that no handler accepts, and Windows serves
+  it again and again.
+* The kernel stack held many nested levels of the timer interrupt, each of 116
+  bytes. In the two earlier trials with samples of the processor the stack
+  pointer fell by about 14 KB for each second. A full stack would explain the
+  restart; that moment was not recorded.
+
+The sequence does not need `MCP9X.VXD`, which was not loaded in any of the six
+starts. `RunServices` starts the daemon 11 to 12 s after the start of Windows,
+and only the daemon loads the driver. The driver is therefore probably not in
+memory while the logo is on the screen; the time at which the logo disappears
+was not recorded.
+
+A start without the network was also seen after a session with the driver. In
+earlier trials of the load guard on the same guest the driver was loaded before
+31 hard resets, and after 2 of them no daemon answered for 180 s. Both were the
+second reset of a trial. For one of them the lease file of the DHCP server
+shows a request of the guest 122 s after the reset, which fits a stop at the
+logo with a restart. No picture of the logo exists for these two, and the
+frames of that time were not recorded.
+
+In the table, 6 of 29 third resets without the driver ended in a stop at the
+logo, and 0 of 20 with it. Of all resets, including those of the earlier
+trials, 6 of 120 without the driver stopped at the logo, and after 2 of 91 with
+it no daemon answered. These numbers do not show a difference between the two.
+
+The Polish and the English Windows 98 SE guest have the same `RTL8029.SYS`. The
+other guests have different drivers for the card.
+
+The time between the moment at which the interrupts are enabled and the moment
+at which the flag is set is probably short. With 86Box a frame is more likely
+to arrive in this time than with a real network: a real controller loses a
+frame that arrives while it is stopped or in loopback mode, and 86Box keeps it
+and tries to deliver it again every 200 us (`network_rx_queue` in `network.c`).
+After a reset the other side of the lost connection repeats its last frame, so
+a frame was waiting in nearly every start. On a real machine with this card and
+this driver the same stop needs a frame that arrives within this time.
+
+In 30 more restarts the test controlled the frames that were sent to the card.
+In 10 of them no frame was sent until 22 s after the reset, in 10 six frames
+were sent at 5 s, and in 10 there were 1000 frames for each second from 5 s to
+22 s. None of these starts stopped. Before this series at least 5 stops were
+expected in the 10 starts with 1000 frames for each second; that was wrong. At
+the rate of the first table, 0.3 stops are expected in 10 restarts, so the
+series does not show whether the frames change the rate.
+
+### A direct test of the cause
+
+A guest was at its desktop, with the daemon running. First two frames were sent
+to the address of its card, 5 s apart. Then the flag of the network driver was
+set to 0 through the memory of the emulator, and one more frame was sent. The
+expectation was written down before the first trial: nothing happens at the
+first two frames, and the third stops the guest at once.
+
+| Trial | Daemon after the first two frames | Line of the card after the third | Restart by itself, after the flag was cleared | Network after that restart |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | answers | stays asserted | 44 s | none |
+| 2 | answers | stays asserted | 44 s | none |
+| 3 | answers | stays asserted | 17 s | none |
+
+In a fourth trial, of which only the line and the restart were recorded, the
+line stayed asserted as well, and the restart came after 44 s.
+
+The flag and one frame are therefore enough for the whole sequence: the
+interrupt that is served again and again, the restart, and the start without
+the network. The time of the restart had not been predicted. In the starts of
+Windows that stopped at the logo, the restart came after about 100 s.
+
+### The network is lost at a restart with the line asserted
+
+86Box counts for each interrupt line how many devices assert it, and each
+device keeps a record of whether it has asserted its line. A restart through
+port `CF9h` clears the count. The restart function of the emulated RTL8029AS
+(`nic_config_reset` in `net_ne2000.c`, commit `9470f9792`) sets the
+configuration registers only, so the card still records its line as asserted
+and never raises the line again. On a real machine the same restart asserts
+`RST#` of the PCI bus, which resets a card.
+
+This was tested without Windows and without the driver. A DOS program ran from
+`AUTOEXEC.BAT` in the first start. It made the card raise its line, and then it
+restarted the machine through port `CF9h` or with a triple fault. In half of
+the trials it cleared the interrupt before the restart. The expectation was
+written down before the first trial.
+
+| Line of the card at the restart | Restart | Trials | Network in the start of Windows after it |
+| :--- | :--- | :--- | :--- |
+| asserted | `CF9h` | 5 | none in 5 |
+| asserted | triple fault | 5 | none in 5 |
+| not asserted | `CF9h` | 5 | works in 5 |
+| not asserted | triple fault | 5 | works in 5 |
+
+After each of the ten restarts with the line asserted the emulator recorded the
+line of the card as asserted and had a count of 0, as in the recorded trial.
+
+### What is not known
+
+* Why all six stops of the table came at the third reset of a trial. In the two
+  earlier cases with the driver, no daemon answered after the second reset.
+* How long the network driver takes from enabling the interrupts to setting the
+  flag, and how often a stop happens on a real machine.
+* Whether the starts without a connection of the flush measurement had this
+  cause. They ran on a guest with the same `RTL8029.SYS`, but no record of the
+  interrupt controller exists for them.
+
+## Phase 4: a daemon with `Bind` and a late DHCP lease (2026-12-25)
+
+`PLAN.md` section 10, item 25 asks what a daemon with `Bind` does when the
+machine gets the address of `Bind` after `RunServices` has run. In these trials
+the guest had no network during the start: the network port of the VM was
+removed from the network bridge of the host, and it was added again 60 s after
+the desktop appeared. The daemon was a debug build with `Driver=0`, of commit
+`5c55f87` on Windows 95 retail and a build from before that commit on Windows
+98 SE. `Bind` was the address of the guest.
+
+The times of the table are emulated seconds after the start of the VM. The
+daemon was asked for the first time when the network was back, so 97, 99 and
+102 s are upper limits. "Never" means that the daemon had not answered 75 s
+after the lease.
+
+| System | Lease | `Bind` | `MaxRestarts` | Workers that ended with error 10049 | DHCP lease after the start | Daemon answers after |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 98 SE | none | set | 20 | 21 of 21 | 354 s | never |
+| 98 SE | none | set | 900 | 281 | 363 s | 363 s |
+| 98 SE | none | not set | 20 | 0 | 319 s | 319 s |
+| 98 SE | kept | set | 20 | 0 | not renewed | 97 s |
+| 98 SE | kept | not set | 20 | 0 | not renewed | 99 s |
+| 95 retail | none | set | 20 | 21 of 21 | 339 s | never |
+| 95 retail | none | set | 900 | 277 | 339 s | 339 s |
+| 95 retail | kept | set | 20 | 0 | not renewed | 102 s |
+| 95 retail | kept | not set | 20 | 0 | not renewed | 102 s |
+
+With the network connected from the start and without a lease, a daemon with
+`Bind` answered at the first check, after 26 s on Windows 98 SE and after 38 s
+on Windows 95 retail.
+
+* With `Bind` and without a lease every worker ends with the error 10049. With
+  the default of `MaxRestarts` the last worker ended at tick 65838 on Windows
+  98 SE and at tick 38404 on Windows 95 retail (exit code 79), 28 and 22 s
+  after the first one had started. No daemon started when the address arrived.
+* With `MaxRestarts=900` the address came while the workers still started one
+  after another, and the next worker listened.
+* Without `Bind` the daemon on Windows 98 SE listened before it had the lease
+  and answered when the lease came. This was not measured on Windows 95 retail
+  without a lease.
+* The lease came 3.5 to 4.3 minutes after the network was back. A daemon that
+  waits for the address has to wait for minutes and not for seconds.
+* Windows 95 retail without a lease and without an answer of the server shows
+  the question "Do you want to see future DHCP messages?" during its start. In
+  one start nobody answered it: the daemon did not start, and no lease came in
+  the 7 minutes after the network was back. The daemon started when a key was
+  pressed, 10 minutes after the start of Windows. The rows of Windows 95 retail
+  without a lease are from a guest on which this question had been answered
+  with "No" once.
+
+## Phase 4, step 4: physical memory (2026-12-24)
+
+`PLAN.md` 4.2.2 describes how the driver reads and writes physical memory and
+reads the memory of the system by linear address. Four things were checked:
+that the bytes are right, that wrong calls and programs that end do not stop
+Windows or leave the driver busy, that the driver frees all the memory that it
+allocates, and that each protection is needed.
+
+### The comparison with the memory of the emulator
+
+`tools/physmem_run.py` reads the memory of the guest twice: with the commands
+of the daemon, and through the automation socket of 86Box, which does not
+depend on Windows. Start it for a guest whose daemon has loaded the driver,
+with `Driver=1` and `PhysMem=1` in `MCP9X.INI`:
+
+    ~/sw/86box/tools/vmnet.sh exec uv run --project bridge python \
+        tools/physmem_run.py --guest 10.0.9.98 --vm win98se-p55t2p4-mcp9x
+
+The docstring of the tool lists its five steps. RAM changes while Windows runs.
+A byte is compared only when the emulator returned the same value before and
+after the read of the daemon, and a byte that differs is compared again, up to
+four times.
+
+A byte that differs in all five attempts is not an error by itself: memory that
+a call uses changes during every call. The criterion was changed twice after
+the first trials on Windows 98, and it was not changed after the trials of the
+table began:
+
+* step 1 and step 2: at most 1 of 1000 bytes differs in every attempt, and no
+  page has 1024 or more such bytes; the areas of the ROMs do not differ;
+* step 3: no read of a page that a program holds differs, in at least 500
+  reads;
+* step 4: no wrong answer about the memory of the system.
+
+The runs of the table have the driver `f16fd7dc` (the first 8 digits of the
+SHA-256 of the file). In step 2 no page had more than 25 such bytes, and the
+areas C0000h and F0000h of the ROMs were equal on every system.
+
+| System | Step 1, all RAM: bytes that differed five times | The most in one page | Step 2, random ranges: bytes that differed five times | Step 3: reads of a held page that differed | Step 4: equal and wrong answers |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 95 retail | 1101 of 33143967 | 378 | 17 of 4031400 | 0 of 1615 | 275 and 0 |
+| 95 OSR2 | 912 of 33060037 | 381 | 15 of 4038965 | 0 of 1642 | 342 and 0 |
+| 95 OSR2 Polish | 930 of 33057180 | 382 | 16 of 4046578 | 0 of 1642 | 345 and 0 |
+| 98 (4.10.1998) | 851 of 66652980 | 339 | 57 of 4038720 | 0 of 1630 | 314 and 0 |
+| 98 SE | 880 of 66661193 | 345 | 15 of 4038661 | 0 of 1634 | 305 and 2 |
+| 98 SE Polish | 850 of 66646603 | 340 | 26 of 4038679 | 0 of 1500 | 306 and 0 |
+| Me | 1001 of 133662160 | 348 | 0 of 3850036 | 0 of 1762 | 309 and 0 |
+
+On every system the 14 tests of `test_mem.py`, `test_ioseq.py` and
+`test_driver.py` that ran in the same start passed.
+
+On Windows 98 SE step 4 returned two answers that the tool counts as wrong, so
+the criterion of that step was not met there. Neither is an error of the
+driver:
+
+* The page FF802000h belongs to the page tables of the current process. Windows
+  maps them from FF800000h on. The emulator was asked while another process ran
+  and returned the tables of that one. In a check on Windows 98 the daemon read
+  its own entry of the page directory and then the page. The 5 pages that were
+  present were equal to the pages that the entries name, in three reads each,
+  and at another moment the emulator returned another entry for each of them.
+  After this check, `tools/physmem_run.py` was changed to leave out these
+  pages.
+* The byte 01021004h changes during every call. The emulator returned 01 in 400
+  of 400 samples without a call, and in 386 of 400 samples during calls it
+  returned 02, the value that the driver returns.
+
+A second measurement used places of Windows 98 SE where the driver returned one
+value and the emulator another one, the same two values in six reads. The
+emulator then sampled 48 of them, 400 times without a call and 400 times during
+calls that read other memory:
+
+| What the emulator returned | Places |
+| :--- | :--- |
+| the value of the driver during calls only | 43 |
+| several other values during calls only | 2 |
+| the value of the driver in the samples without calls as well | 3 |
+
+Windows had changed the memory of the last three places before the samples, so
+these three show nothing about the driver. The comparison uses the first byte
+of each place.
+
+The trial was repeated on Windows 98 SE and on Windows 98 with the corrected
+tool and the driver `48638919`. No answer of step 4 was wrong, and all criteria
+were met. The byte 01021004h can still be counted as wrong in another run,
+because the tool compares it when a random address falls on its page.
+
+### Programs that end during a call
+
+In `test_a_program_that_is_ended_during_a_call` a program reads in a loop while
+the test ends it, 25 times, and then the daemon must be able to read. At normal
+speed a program was in a call only now and then. The test therefore ran with a
+test build of the driver as well, in which the thread sleeps for 3 ms at each
+place where a service can wait (`MCP9X_VXD_SLOW`). In that build the daemon
+found calls in progress. While the 25 programs of each kind ran, the driver
+refused 54 reads of memory and 35 reads of the disk with "busy" on Windows 95
+retail, and 55 and 44 on Windows 98 SE. After the programs had ended it refused
+none.
+
+The driver has two protections here. Windows does not end a thread in a
+must-complete section, and when Windows reports the end of a thread the driver
+frees the place of its call.
+
+No test shows that they are needed. In the control runs with the test build,
+one of them or both were missing, and in each run 25 programs ended during a
+loop of reads of the memory and 25 during reads of the disk, after 22 to 59
+refused calls. No call was left in progress, on Windows 95 retail and on
+Windows 98 SE. The driver keeps both, because the documentation of the DDK does
+not promise that Windows lets a call finish before it ends the thread.
+
+### Memory that the driver does not free
+
+`tools/memleak_run.py` has two modes. With `--loads` it loads and unloads the
+driver many times, and with `--hours` it calls the memory commands with random
+addresses and lengths. Before, after and during that, the probe driver
+`MCPPROBE.VXD` prints the counts of locked and committed pages and the linear
+address that Windows gives to a reservation. An area that the driver does not
+free changes that address.
+
+The controls show what the criterion can detect. A driver that does not free
+its memory at the unload left 3797 locked pages after 1000 loads on Windows 95
+retail and 5070 on Windows 98 SE. A driver that does not unlock the pages of
+the caller left 1124 locked pages in 6 minutes of calls on Windows 98 SE, 1116
+of them in the first 2 minutes. On Windows 95 retail that driver was not
+detected (19 pages), so the runs of that system do not show whether pages of
+the caller stay locked.
+
+**Loads.** On Windows 95 retail 1000 loads left 0 locked and 2 committed pages.
+On Windows 98 SE one run of an earlier version (`0b2fef05`) left about one
+locked page for each load. In 12 starts of Windows 98 SE each round therefore
+had three parts of 100 loads: a driver with the buffers of the final one
+(`a17a392c`), a driver without buffers, and no load at all. In these starts the
+number of locked pages increased in the time after the start of Windows,
+whichever driver was loaded, and also when none was.
+
+| Part | Locked pages in the part |
+| :--- | :--- |
+| the first one after the start, whichever it was | 2 to 62 in ten starts, 1082 and 1090 in two starts |
+| the same, for the four starts in which nothing was loaded | 2, 3, 29, 48 |
+| the third and the fourth round, 24 parts each: nothing loaded | 0 in all |
+| the same, driver without buffers | 1 in all, -1 to 1 in a part |
+| the same, driver with buffers | 19 in all, -1 to 3 in a part |
+
+The driver without buffers was loaded in the two parts that left more than 1000
+locked pages. In ten earlier starts with 14 rounds each there was one such
+part, with 1197 pages, and the driver `0b2fef05` was loaded in it. The cause of
+these three parts is not known.
+
+Those ten starts show growth later in a start too. In 3 of them one part in the
+rounds 8 to 12 left 85 to 102 locked pages, and in that part the address of the
+reservation changed by 4 MB. The driver `0b2fef05` was loaded in all three. The
+driver `a17a392c`, whose buffers are whole pages, was loaded in 140 parts of
+these starts and had no such part. A third driver with buffers from the heap of
+the system, as in `0b2fef05`, had none in 112 parts, so the kind of the buffers
+does not explain the difference. In two of the ten starts a driver that does
+not free its memory was also loaded 30 times before every fourth round, and one
+of the three parts with 85 to 102 pages was in such a round. These numbers are
+not enough to say that the final driver does not cause such growth.
+
+Runs with 4000 loads show whether the pages of the last line continue to
+increase with the number of loads. The probe was read before, between and after
+the two halves:
+
+| System | Locked and committed pages, loads 1 to 2000 | Loads 2001 to 4000 | Address of the reservation |
+| :--- | :--- | :--- | :--- |
+| 95 OSR2 | 0 and 2 | 0 and 0 | the same in all readings |
+| 98 SE, first run | 61 and 193 | 0 and 15 | changed in the first half |
+| 98 SE, second run | 18 and 105 | 2 and 17 | changed in the first half |
+
+The criterion, one address and at most 64 locked and 64 committed pages more at
+the end, was met on Windows 95 OSR2 and not on Windows 98 SE. A page that the
+driver does not free would add 2000 pages in each half.
+
+**Calls.** In each run the daemon called the memory commands for 1.5 hours,
+about a million times, with a reading every 10 minutes. The criterion was: one
+address of the reservation in all readings but the first, and at most 64 locked
+and 64 committed pages more at the end than at the second reading.
+
+| System | Locked and committed pages, first 10 minutes | 10 to 90 minutes | Address of the reservation | Criterion |
+| :--- | :--- | :--- | :--- | :--- |
+| 95 retail | 14 and 9 | 0 and 1 | changed once, in the first 10 minutes | not met (address) |
+| 98 SE | 94 and 206 | 31 and 13 | changed once, in the first 10 minutes | not met (address and pages) |
+
+The driver that does not unlock the pages of the caller would show in the first
+10 minutes: 1116 locked pages instead of 94.
+
+On Windows 95 retail nothing grew after the first 10 minutes, so the calls do
+not keep any memory there. The first try on this system ended after 10 minutes
+without an answer of the daemon. This guest suspends itself when no key is
+pressed for some minutes ("Windows 95 after a suspend"), and with a key press
+every 4 minutes the run was complete.
+
+Whether the calls of the driver cause this growth was examined on the Polish
+Windows 98 SE, in three runs, each from a new start with the driver loaded. The
+first run sent only `SYS_PING` with 4 bytes, the second made the calls of the
+driver, and the third sent `SYS_PING` with the lengths of these calls, so that
+it moved the same amount of data without a call of the driver. The daemon
+returns the data of a ping, so these pings also sent the data to the guest. The
+table gives the number of locked pages in excess of the second reading of each
+run:
+
+| After | Pings of 4 bytes | Calls of the driver | Pings with the lengths of the calls |
+| :--- | :--- | :--- | :--- |
+| 10 minutes | 10 | 48 | 61 |
+| 20 minutes | 10 | 66 | 66 |
+| 30 minutes | 9 | 69 | 68 |
+| 40 minutes | 11 | 64 | 76 |
+| 60 minutes | 8 | 69 | not measured |
+
+The first two runs were planned as the comparison, and their result alone
+suggested that the calls of the driver use memory. The third run was added
+after that. It shows at least the same growth without a call of the driver, in
+about half as many requests, so the growth is not specific to the driver and
+probably comes from the data traffic of the daemon. In each of the three runs
+the address of the reservation changed once in the first 10 minutes, so this
+change does not need a call of the driver either.
+
+### The protections and their controls
+
+Each control is the driver, or the daemon, without one protection. "Slow" is
+the test build with the pauses of 3 ms.
+
+| Without | Build | 95 retail | 98 SE |
+| :--- | :--- | :--- | :--- |
+| the refusal to unload while a handle is open | normal | detected | detected |
+| the unload of a driver that a worker left in memory | normal | detected | detected |
+| the refusal to unload during a call | slow | detected; Windows stopped | detected |
+| the second check of a page before the copy | slow | detected; Windows stopped | detected; Windows stopped |
+| the instruction `cli` in a list of port steps | normal | detected | detected |
+| the must-complete section | slow | not detected | not detected |
+| the end of a thread | slow | not detected | not detected |
+| both of these two | slow | not detected | not detected |
+
+At normal speed the drivers without the refusal during a call, without the
+second check, without the must-complete section and without the end of a thread
+passed the tests on both systems. A pass at that speed therefore shows nothing
+about these four protections.
+
+## Phase 4, step 5: port sequences in Ring 0 (2026-12-24)
+
+`tests/live/test_ioseq.py` reads registers whose values are known: the checksum
+that the BIOS keeps in the CMOS memory, the identity and the class of the host
+bridge in the PCI configuration, and the mask of the interrupt controller.
+
+Two tests of `tests/live/test_driver.py` check that nothing runs between two
+steps of a list. In `test_no_thread_runs_between_the_steps_of_a_list` the
+driver selects and reads a register of the CMOS memory 32 times in each list,
+while another thread of `VXDCALL.EXE` selects a different register in a loop.
+This test also passed with a driver that does not turn the interrupts off
+during a list, on Windows 98 SE (51931 lists) and on Windows 95 retail. Windows
+does not switch to another thread while a call of the driver runs that waits
+for nothing, so this test does not check the instruction `cli`.
+
+`test_no_interrupt_is_served_between_the_steps_of_a_list` checks it. The driver
+reads port 20h 64 times in each list. The first interrupt controller returns
+there the requests that wait to be served, and a request of the timer that
+comes during a list has to stay there until the end of the list.
+
+A request of the timer that the interrupt controller holds during a list shows
+that the driver keeps the interrupts off.
+
+| Driver | System | Lists with a request | Served before the end of the list |
+| :--- | :--- | :--- | :--- |
+| as built (`48638919`) | 95 retail | 98 | 0 |
+| as built (`48638919`) | 98 SE | 249 | 0 |
+| without `cli` | 95 retail | 4 | 4 |
+| without `cli` | 98 SE | 21 | 20 |
+
+## Phase 4, step 6: sectors of physical disks, the reads (2026-12-25)
+
+`PLAN.md` 4.2.4 describes how the driver reads sectors of a whole disk with
+interrupt 13h. This chapter covers the reads. The driver has no command that
+writes a sector.
+
+### The interrupt from the driver
+
+A build of the probe driver issued the interrupt before the commands existed.
+The trial showed the following on Windows 95 retail and on Windows 98 SE:
+
+* The functions 41h, 48h and 42h work, and so does function 02h with cylinder,
+  head and sector, also across the end of a track and of a cylinder.
+* The translation buffer of Windows has 4 KB. A call with 7 sectors and a
+  packet of 16 bytes fits into it, and a call with 8 sectors does not.
+* A sector past the end of the disk gave the status 0Ah after 0.6 to 0.8 s on
+  Windows 98 SE and after 0.2 s on Windows 95 retail. On Windows 98 SE a sector
+  far past the end took 11.6 s, and the daemon answered nothing during that
+  time. The driver therefore compares the range with the size of the disk
+  before the interrupt.
+* During such an interrupt a `SYS_PING` was answered after 0.8 to 1 s on both
+  systems, although another thread of the daemon answers it.
+* For some disks interrupt 13h reports fewer sectors than the image has. On
+  Windows 95 retail each disk lacked one cylinder of 1008 sectors, and on
+  Windows 95 OSR2 the first disk lacked 3024 sectors. On Windows 95 retail
+  interrupt 13h can read the sectors of the missing cylinder. The driver
+  refuses all of them.
+
+### The function that takes the number of a sector
+
+The first version of the driver used function 42h for every disk whose BIOS has
+it. On six systems all sectors were right. On Windows Me the second disk
+returned wrong data. Of 5718 sectors that were read one by one, 4186 returned
+the data of another place of the image without an error. Each of them returned
+the data of the place that one rule gives: the number was used as a cylinder
+(number / 256) and a sector (number modulo 256), with head 0. For 1183 sectors
+the driver returned an error of the BIOS (status 02h). The data of the other
+349 was zero, or it is in the image at no place or at more than one.
+
+The same machine was then started from a diskette with MS-DOS, without Windows
+and without the driver. A program read 17 sectors of each disk with both
+functions:
+
+| Disk | Function 02h | Function 42h |
+| :--- | :--- | :--- |
+| 80h, 1 GB | 17 right | 17 right |
+| 81h, 49 MB | 17 right | 11 at the place of the rule above, 4 errors (status 02h), 2 right |
+
+The defect is therefore in the BIOS of the emulated machine (`cubx`). The
+places fit a BIOS that sends the number of the sector to the second disk
+without the bit that marks it as a number. The driver therefore reads with
+function 02h what the geometry of function 08h covers, and uses function 42h
+only for the sectors after that. Before it does so it reads sector 1 and the
+last sector of the geometry with both functions, and returns error 50 when they
+differ.
+
+| Driver | Windows Me, second disk | Other disks |
+| :--- | :--- | :--- |
+| function 42h for every sector, without the comparison | wrong data | right |
+| function 42h for every sector, with the comparison | error 50 at the first read, no data | right (98 SE Polish, both disks) |
+| as built | right | right |
+
+The sectors after the geometry were read on Windows Me from a second disk of 21
+GB (41942880 sectors). The geometry covers the first 16450560 of them. The
+image had random data on both sides of the end of the geometry, at the start
+and at the end of the disk, and at three other places. All 313 ranges had data
+in the image, and all were equal to it:
+
+| Read by | Ranges | Equal |
+| :--- | :--- | :--- |
+| function 02h | 141 | 141 |
+| function 42h | 166 | 166 |
+| both, across the end of the geometry | 6 | 6 |
+
+The BIOS of the machine returns the right sectors by number for a disk of this
+size. The comparison of the driver therefore passed there, and it failed for
+the disk of 49 MB.
+
+Windows Me uses both disks of this machine in the MS-DOS compatibility mode.
+The page "Performance" of the system properties says so, and Windows writes
+"ESDI sector mismatch" to `C:\WINDOWS\IOS.LOG` at each start. In that mode the
+interrupt of the driver reaches the BIOS, which explains why the defect was
+visible under Windows as well. The page of five of the other systems says
+"32-bit" for the file system (it was not opened on the Polish Windows 98 SE),
+and the saved images of the other six systems have no `IOS.LOG`.
+
+With the second disk on the other IDE channel (`hdd_02_ide_channel = 1:1`)
+Windows Me used its own 32-bit driver for the first disk, and the compatibility
+mode only for the second one. In that state 268 of 268 ranges of each disk were
+equal, and the same 19 tests passed.
+
+### Which code serves the interrupt
+
+Section 10, item 7 of `PLAN.md` asks whether interrupt 13h of the driver
+reaches the BIOS or the disk driver of Windows. In a trial, the address at
+which the processor was executing was read from the emulator as often as
+possible, while the driver read 400 single sectors at random places. A BIOS
+that serves a read runs in the virtual 8086 mode in the ROM. Before each of 20
+more reads the emulator wrote EEh to 0040:0074 and 0040:008E, two bytes that a
+BIOS uses for its disk calls.
+
+| System | Disk | Driver of Windows | Samples | In the ROM, virtual 8086 mode | 0040:008E in 20 reads |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 95 retail | 1 | 32-bit | 8834 | 2 (0.0 %) | not changed |
+| 95 retail | 2 | 32-bit | 8469 | 6 (0.1 %) | not changed |
+| 95 OSR2 | 1 | 32-bit | 8357 | 2 (0.0 %) | not changed |
+| 95 OSR2 | 2 | 32-bit | 8040 | 1 (0.0 %) | not changed |
+| 98 (4.10.1998) | 1 | 32-bit | 4887 | 1 (0.0 %) | not changed |
+| 98 (4.10.1998) | 2 | 32-bit | 6057 | 3 (0.0 %) | not changed |
+| 98 SE | 1 | 32-bit | 4889 | 4 (0.1 %) | not changed |
+| 98 SE | 2 | 32-bit | 6124 | 1 (0.0 %) | not changed |
+| Me, second disk on the other channel | 1 | 32-bit | 6141 | 1 (0.0 %) | not changed |
+| Me, second disk on the other channel | 2 | compatibility | 8145 | 7139 (87.6 %) | changed |
+| Me | 1 | compatibility | 7257 | 5591 (77.0 %) | changed |
+| Me | 2 | compatibility | 8103 | 7146 (88.2 %) | changed |
+
+The byte at 0040:0074 did not change in any of these reads.
+
+Where Windows used its 32-bit driver for the first disk, at most 0.3 % of the
+samples without calls of the driver were in the ROM. On Windows Me with both
+disks in the compatibility mode it was 57.1 %, probably because Windows itself
+uses the BIOS there. The trial was planned with the condition that this share
+is near 0 without calls. That machine did not meet the condition, and the same
+machine with the second disk on the other channel met it (0 of 5277 samples).
+
+Where Windows uses its own 32-bit driver, it serves the interrupt itself, and
+the BIOS is not used. Interrupt 13h from the driver of this project therefore
+does not bypass the disk driver of Windows. In the compatibility mode the BIOS
+serves the read. The two disks of one Windows Me machine show both cases.
+
+The trial read with function 02h only, on five of the seven systems, and it
+wrote nothing. That Windows serves a read itself does not mean that the cache
+of a volume would be consistent with a sector written this way.
+
+### The comparison with the images
+
+`tools/disk_run.py` compares the commands with the images of the disks on the
+host. 86Box writes a sector of the guest to the image at once, so the image is
+an independent copy of the disk. Start it for a guest with `Driver=1` in
+`MCP9X.INI`:
+
+    ~/sw/86box/tools/vmnet.sh exec uv run --project bridge python \
+        tools/disk_run.py --guest 10.0.9.98 --image IMAGE0 --image IMAGE1
+
+The second disk of the test machines is almost empty, and an empty sector does
+not show whether the right one was read. A file of 36 MB with random bytes was
+therefore copied to it before each run, and half of the ranges are taken from
+places with data.
+
+The runs of the table have the driver `48638919`. "With data" is the number of
+ranges that are not empty in the image. Every range was equal at the first
+read.
+
+| System | First disk: sectors | Equal ranges | With data | Second disk: sectors | Equal ranges | With data |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 95 retail | 1022112 | 268 of 268 | 163 | 95760 | 268 of 268 | 229 |
+| 95 OSR2 | 1020096 | 268 of 268 | 189 | 96768 | 268 of 268 | 227 |
+| 95 OSR2 Polish | 1023120 | 268 of 268 | 173 | 96768 | 268 of 268 | 231 |
+| 98 (4.10.1998) | 2096640 | 268 of 268 | 153 | 96768 | 268 of 268 | 230 |
+| 98 SE | 2096640 | 268 of 268 | 168 | 96768 | 268 of 268 | 230 |
+| 98 SE Polish | 2096640 | 268 of 268 | 165 | 96768 | 268 of 268 | 229 |
+| Me | 2096640 | 268 of 268 | 205 | 96768 | 268 of 268 | 229 |
+
+On every system the 19 tests of `test_disk.py`, `test_mem.py`, `test_ioseq.py`
+and `test_driver.py` that ran in the same start passed.
+
+After each run `fsck.vfat -n` checked both disks. The second disk had no notice
+on any system. On the system disks it reported the label of the volume (Windows
+95), the copy of the boot sector (Windows 98 and 98 SE) and the number of free
+clusters (98 SE). The saved images of Windows 95 and of Windows 98 SE, on which
+the driver never ran, give the same notices.
+
+`tests/live/test_disk.py` needs no image. It compares the sectors with those
+that `hw_sector_read` returns for the volumes, which come through another part
+of Windows.
+
+The tests also check that `hw_disk_read` with `flush` returns what a program
+has just written. In the runs of the table each of the 3 files was not on the
+disk yet before the flush, and the read with `flush` returned its data.
+
+### Other programs during the reads
+
+`test_other_programs_use_ms_dos_during_the_reads_of_a_disk` runs `DOS16.EXE`, a
+16-bit program that calls MS-DOS in a loop, once without another program and
+once while a program reads sectors. The answers of MS-DOS have to be the same.
+
+| System | Driver | Rounds of `DOS16.EXE` during the reads | Reads of sectors | Wrong answers of MS-DOS | Wrong sectors |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 95 retail | `48638919` | 79421 | 1608 | 0 | 0 |
+| 95 OSR2 | `48638919` | 80294 | 1585 | 0 | 0 |
+| 95 OSR2 Polish | `f16fd7dc` | 80124 | 1571 | 0 | 0 |
+| 98 (4.10.1998) | `48638919` | 138772 | 2282 | 0 | 0 |
+| 98 SE | `48638919` | 137467 | 2318 | 0 | 0 |
+| 98 SE Polish | `f16fd7dc` | 137762 | 2364 | 0 | 0 |
+| Me | `48638919` | 93540 | 15742 | 0 | 0 |
+
+`f16fd7dc` reads every sector with function 42h, and `48638919` reads these
+sectors with function 02h. The test is one of the 21 tests of `test_driver.py`,
+and all of them passed in each of these runs.
+
+### The protections and their controls
+
+| Without | 95 retail | 98 SE |
+| :--- | :--- | :--- |
+| the flush of the volumes before the read | detected | detected |
+| the refusal of a second disk call at the same time | detected | detected |
+| the serialization of the virtual 8086 mode | not detected | not detected |
+| the same, with a pause of 3 ms between the copy to the translation buffer and the interrupt | not detected | not detected |
+
+No test shows that the serialization is needed. The documentation of the DDK
+asks for it around a nested execution that uses the translation buffer, and the
+driver keeps it for that reason.
+
+## Phase 4: the full runs with the memory, port and disk commands (2026-12-25)
+
+The release and the debug build of the daemon and the driver `48638919` ran on
+two systems. The debug build ran first without the driver and then with it:
+
+| Test | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| `tools/install_check.py` with the release build | 124 checks, 0 failed | 120 checks, 0 failed |
+| `tests/live`, no driver | 329 passed, 29 skipped | 342 passed, 16 skipped |
+| `tests/live` with the driver | 343 passed, 15 skipped | 356 passed, 2 skipped |
+
+The driver was loaded before and after the runs with it. The run with the
+driver on Windows 95 retail is the fourth one, in two parts and with the
+changed test. The three runs before it had failed tests, for the two causes
+described below.
+
+### The suspend of Windows 95 retail during a run
+
+The first run with the driver on Windows 95 retail ended with 20 failed tests
+and 32 errors: from one moment on the guest did not answer on the network. This
+guest suspends itself when no key is pressed for about 10 minutes ("Windows 95
+after a suspend"), and with the tests for the driver a run in one call of
+pytest takes longer than that.
+
+The run was repeated with a ping every 2 s and with a key press after the guest
+had stopped answering. The first ping without an answer came 595 s after the
+key press before the run. 3 s after the next key press the daemon answered. At
+that moment its log has "the sockets failed, Winsock error 10050", "cannot
+listen again yet, Winsock error 10047" and "listening again". No worker started
+after that, and the tick count of Windows continued to advance.
+
+The run without the driver took 586 s in one call, which is close to the 595 s.
+On this guest `tests/live` therefore runs in two calls of pytest, `test_com.py`
+to `test_ioseq.py` and then the other files, with a press of Shift before each.
+The two parts took 475 s and 143 s.
+
+### A reset that Windows does not send
+
+In the run in two parts,
+`test_connection_without_auth_is_closed_at_the_handshake_limit` failed on
+Windows 95 retail: a connection without data was still open on the host after
+30 s, and the limit of the daemon is 10 s.
+
+The daemon closes a connection with a reset (`src/daemon/transport_tcp.c`), and
+TCP does not repeat a reset. When Windows does not have the hardware address of
+the host in its ARP table at that moment, it asks for the address first, and
+only the last of several resets is sent. This was measured in rounds of three
+connections that sent no data. In every second round the guest ran `arp -d` for
+the address of the host during the wait:
+
+| System | Connections in rounds without `arp -d`, still open after 14 s | Connections in rounds with `arp -d`, still open after 14 s |
+| :--- | :--- | :--- |
+| Windows 95 retail | 0 of 33 | 22 of 33 |
+| Windows 98 SE | 0 of 33 | 22 of 33 |
+
+In each round with `arp -d` the first two connections stayed open on the host
+and the third was closed after 10 s. The captures of these rounds show one ARP
+request of the guest 10 s after the connections were opened, the reply of the
+host, and then one reset, that of the third connection. Windows therefore seems
+to keep only the last packet of those that need the address.
+
+The host sent one more byte on each connection that looked open there. The
+guest answered each byte with a reset, so it had closed these connections. All
+of 162 more connections on each system, opened over 9 minutes without `arp -d`,
+were closed after 10 s. The captures of these rounds have no ARP request
+between the guest and the host.
+
+The daemon therefore keeps its limit. The failure of the run was probably this
+case; it is not proved, because no capture of the run exists.
+
+The loss also happens without `arp -d`. In the last run in two parts the
+changed test reported a lost reset, and the second measurement passed. In that
+run and in the failed one the wait began 603 and 602 s after the start of
+Windows. The logs of this guest have 30 other runs of the test. In each of them
+the wait took about 10 s, as the time between the sessions before and after it
+shows. In the two runs nearest in time the wait began 595 and 702 s after the
+start of Windows; the one at 595 s is the run with a ping every 2 s. An entry
+of the ARP table that expires 10 minutes after it was made would explain this;
+it was not measured. What a client of the bridge does when the reset of its own
+connection is lost was not examined.
+
+The changed test sends one byte when the close does not arrive. When the guest
+answers with a reset, the test measures once more with new connections:
+
+| Daemon | Test | `arp -d` during the wait | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- | :--- | :--- |
+| limit of 10 s | before the change | yes | 1 of 1 failed | 1 of 1 failed |
+| limit of 10 s | changed | yes | 2 of 2 passed, the lost reset was reported | 2 of 2 passed, the lost reset was reported |
+| limit of 10 s | changed | no | 1 of 1 passed | 1 of 1 passed |
+| control, limit of 60 s | changed | yes | 1 of 1 failed | 1 of 1 failed |
+| control, limit of 60 s | changed | no | 1 of 1 failed | 1 of 1 failed |
