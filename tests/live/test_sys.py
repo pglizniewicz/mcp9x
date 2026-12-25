@@ -15,6 +15,7 @@ import time
 from typing import TYPE_CHECKING
 
 import pytest
+from conftest import seen_in_this_run
 from mcp9x_bridge import auth, fsmsg, health, proto
 from mcp9x_bridge.client import (
     ConnectionLost,
@@ -235,12 +236,22 @@ def test_connection_without_auth_is_closed_at_the_handshake_limit(
     # Windows 98 SE test VM advances at 0.7 to 0.8 of the host's time
     # (docs/TESTING.md). The wait is therefore measured with the tick count
     # of the guest; the host time only bounds it.
-    tick_before = guest_tick(session)
-    silent = open_link()
-    greeted = open_link()
-    assert greeted.say_hello().status == proto.OK
-    # One connection sent nothing, the other stopped after SYS_HELLO.
-    assert silent.read_until_closed(handshake_limit * 3.0) == b""
+    for last_attempt in (False, True):
+        tick_before = guest_tick(session)
+        silent = open_link()
+        greeted = open_link()
+        assert greeted.say_hello().status == proto.OK
+        # One connection sent nothing, the other stopped after SYS_HELLO.
+        try:
+            assert silent.read_until_closed(handshake_limit * 3.0) == b""
+        except pytest.fail.Exception:
+            # The time of the close is not known when its reset was lost.
+            # In the second attempt the guest has the address of the host.
+            if last_attempt or not silent.reset_was_lost():
+                raise
+            seen_in_this_run("the reset of the first connection was lost")
+            continue
+        break
     waited = ((guest_tick(session) - tick_before) & 0xFFFFFFFF) / 1000.0
     assert greeted.read_until_closed(3.0) == b""
     assert handshake_limit - 0.5 <= waited <= handshake_limit + 3.0

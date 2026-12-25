@@ -412,6 +412,26 @@ class Link:
                 return bytes(received)
             received += data
 
+    def reset_was_lost(self) -> bool:
+        """True when the daemon has closed a connection that looks open.
+
+        The daemon closes with a reset, which TCP does not repeat. When
+        the guest has to ask for the address of the host first (ARP),
+        only the last of several resets is sent (docs/TESTING.md). A
+        guest that has closed the connection answers one more byte with
+        a reset; an open connection gives no answer to the first byte of
+        a frame.
+        """
+        self.sock.settimeout(3.0)
+        try:
+            self.sock.sendall(b"M")
+            self.sock.recv(1)
+        except (ConnectionResetError, BrokenPipeError):
+            return True
+        except TimeoutError:
+            pass
+        return False
+
     def wait_until_idle(self, seconds: float) -> bool:
         """Asks SYS_HEALTH until it reports no ui stall and no busy worker.
 
