@@ -295,9 +295,7 @@ async def test_check_of_a_healthy_daemon_is_ok(
 def test_a_missing_driver_is_explained(flag: int, words: list[str]) -> None:
     """The state stays ok, and the detail says why the driver is missing."""
     data: dict[str, object] = {"ui_stall_ms": 0, "flags": flag}
-    assert (
-        health.derive_state(health.PROBE_ANSWERED, data, False) == health.STATE_OK
-    )
+    assert health.derive_state(health.PROBE_ANSWERED, data, False) == health.STATE_OK
     detail = health._busy_detail(data)
     assert [word for word in words if word not in detail] == []
     data["flags"] = 0
