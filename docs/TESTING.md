@@ -10125,13 +10125,28 @@ that has `Sleep(0)` in place of the wait:
 | control build with `Sleep(0)` | the reset after 10 ms, not as expected; the 3 other readings as expected | the reset after 11 ms, not as expected; the 3 others as expected |
 
 The control build is detected by the time alone: its response arrived, and its
-log was whole on the disk at the reset. With the same daemon of the product and
-the driver of the product (`0809aad6`), the case `plain` was run again on both
-systems: 14 of 14 readings as expected, among them the response with `MCP9X_OK`
-and the last line of the log on the disk at the reset; the reset came after
-1107 and 1151 ms. So the limit of 450 ms is measured with the daemon of the
-product and a test build of the driver, and the two other readings also with
-the driver of the product.
+log was whole on the disk at the reset.
+
+**Which programs each reading had.** The limit of 450 ms and its control with
+`Sleep(0)` were measured with the daemon of the product, or its control build,
+and a test build of the driver (`b02f643c`), which makes no flush. They were
+not measured with the driver of the product. With the daemon and the driver of
+the product (`0809aad6`), the case `plain` was run again on both systems, and
+the reset came after 1107 and 1151 ms, about 600 ms later than with the test
+driver. Less the wait of 500 ms, these times are still above 450 ms, so with
+the driver of the product the limit cannot tell a daemon without the wait
+from the daemon of the product. The run with the programs of the product
+shows the two other readings with that driver as well: the response with
+`MCP9X_OK` arrived, and the last line of the log was on the disk at the reset
+(14 of 14 readings as expected on both systems).
+
+The wait is one statement of the `hard-reset` thread, `Sleep(DELAY_MS)` in
+`src/daemon/hardreset.c`. It comes after the wait for the event of the thread
+and before the first call of the driver, so every accepted request has it,
+whatever the driver answers to that call. The first call sets the time-out of
+30 s and succeeds with the test driver as with the driver of the product; the
+test driver gets no time-out only for the flush of a unit. The user accepted
+this evidence in two parts on 2026-12-25.
 
 ### The log on a FAT16 volume after a reset by the time-out
 
