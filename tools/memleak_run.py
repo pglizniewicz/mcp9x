@@ -1,30 +1,90 @@
 #!/usr/bin/env python3
-"""Looks for memory and linear addresses that the driver does not free.
+"""Looks for memory that the driver or the daemon does not give back.
 
     ~/sw/86box/tools/vmnet.sh exec uv run --project bridge python \\
-        tools/memleak_run.py --guest ADDRESS (--hours HOURS | --loads COUNT)
-
-With --hours the daemon must have loaded the driver, with PhysMem=1. The
-tool calls the memory commands with random addresses and lengths until the
-time is over: three of four calls read RAM or ROM, the others read memory
-of the system, write to the 16 bytes at 4F0h that the BIOS reserves for
-programs, or ask for device memory without the flag, which the driver
-refuses.
+        tools/memleak_run.py --guest ADDRESS (--loads COUNT | --hours HOURS)
+    python3 tools/memleak_run.py --compare OUTPUT [--reference OUTPUT]
 
 With --loads the daemon must run with Driver=0, and MCP9X.VXD must be in the
 directory of the daemon. VXDLOAD.EXE then loads and unloads it in two halves
 of COUNT // 2, so COUNT must be even.
 
-Before, after and in between (with --hours every --every minutes, with
---loads after the first half) VXDLOAD.EXE loads
-the probe driver MCPPROBE.VXD and prints its counts of pages and the
-address of a reservation that the probe makes and gives back
-(src/fixtures/mcpprobe.h). The first reading is not compared: the first
-load of a driver takes memory that Windows keeps.
+With --hours the tool sends messages until the time is over; --traffic names
+them:
 
-The exit status is 0 when the reservation had the same address in all the
-readings after the first one, and the numbers of locked and of committed
-pages grew by at most --pages; it is 1 otherwise.
+  calls  the memory commands with random addresses and lengths. The daemon
+         must have loaded the driver, with PhysMem=1. Three of four calls
+         read RAM or ROM, the others read memory of the system, write to
+         the 16 bytes at 4F0h that the BIOS reserves for programs, or ask
+         for device memory without the flag, which the driver refuses.
+         --trace FILE stores the lengths of the payloads of the request and
+         of the response of each call.
+  ping   one SYS_PING for each call of the trace --like FILE. Its payload
+         has the larger of the two lengths of the call, because the daemon
+         returns what it gets.
+  tcp    one message to TCPPEER.EXE (src/fixtures/tcppeer.c), a program
+         without code of MCP9X, for each call of the trace. The message and
+         its answer have the lengths of the two frames of the call.
+
+ping and tcp send message i of the N of the trace not before i / N of the
+time, and they send fewer than N when they are slower than the calls were.
+
+The order of a run: the first use of what the run uses later (with calls the
+search for the top of the RAM, with tcp the start of TCPPEER.EXE and five
+messages), a first reading, --warm seconds of SYS_PING with data, --rest
+seconds without traffic, a reading, the same rest, the base reading, the
+work, the same rest, the last reading. With --hours there is a reading every
+--every minutes too, and with --loads one after the first half. With
+--warm-calls the warm-up is made of the calls of the run, after one read of
+physical memory and one of memory of the system with the largest length, in
+place of SYS_PING. A leak of the calls that stops growing within the warm-up
+is then before the base reading and does not show.
+
+A reading is the line of the probe driver MCPPROBE.VXD (its counts of pages
+and the address of a reservation that it makes and gives back,
+src/fixtures/mcpprobe.h), the counters VMM\\cpg... of HKEY_DYN_DATA\\PerfStats,
+and the lines of PROCMEM.EXE (src/fixtures/procmem.c) for the processes of
+the daemon. cpgLockedNoncache is a number of pages; the other counters are
+bytes, which the tool divides by 4096. The growth of a counter is its value
+at the last reading minus its value at the base reading. The locked pages
+outside the disk cache are cpgLocked minus cpgDiskcache. A line "SAMPLE" has
+the numbers of a reading in pages.
+
+The conditions, each with a line of its own:
+
+  cycles         (--loads) VXDLOAD.EXE reports COUNT of COUNT loads as
+                 expected. It judges a load by four results of CreateFileA.
+                 The driver does not report a _PageFree that fails, so such
+                 a failure does not show here.
+  private pages  (--hours) the daemon has two processes or more, and each
+                 has the same process id at the base and at the last
+                 reading, and no more committed private pages.
+  cpgCommit, cpgSwap  (--loads, with a reference run) the growth is at most
+                 --pages above that of the reference run, which loads a
+                 driver that has no memory of its own.
+  cpgLocked      (--hours, with a reference run) the growth is at most
+                 --pages above that of the reference run, which is a run
+                 with --traffic ping.
+  address        (--hours, with --soak) the reservation of the probe driver
+                 has the same address in every reading from the base
+                 reading on. The driver does not tell the address of its own
+                 window, and each reading loads and unloads the probe
+                 driver.
+  locked outside the disk cache  (--hours, with --soak GROWTH) the growth is
+                 at most --pages above GROWTH, or above 0 when GROWTH is
+                 negative. GROWTH is the growth of these pages in a run with
+                 --traffic ping on the same guest; its result line has it.
+
+The reference run is the output of another run of this tool, given with
+--reference. --compare judges the output of a run that has ended, without a
+guest. A condition whose readings are missing or do not fit their units is
+"not judged". Without --soak the number of addresses of the reservation is
+printed and is no condition: addresses that a driver reserves without memory
+and does not free change it, and so does Windows itself after many loads.
+
+Exit status: 0 when every condition is met; 1 when one is not met; 2 for
+wrong arguments; 3 when none is unmet and one was not judged; 4 when the run
+did not reach its end.
 """
 
 from __future__ import annotations
@@ -34,21 +94,31 @@ import asyncio
 import logging
 import random
 import re
+import struct
 import sys
 import time
+import traceback
+from array import array
 from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from deploy import read_file, write_file
-from mcp9x_bridge import hwmsg, procmsg, proto
-from mcp9x_bridge.client import GuestClient
-from mcp9x_bridge.errors import GuestError
+try:
+    from deploy import read_file, write_file
+    from mcp9x_bridge import hwmsg, procmsg, proto, regmsg
+    from mcp9x_bridge.client import GuestClient
+    from mcp9x_bridge.errors import BridgeError, GuestError
+except ImportError:  # --compare reads two files and needs none of them
+    GuestClient = None
 
 ROOT = Path(__file__).resolve().parents[1]
 CODEC = "cp1252"
 SHARING_VIOLATION = 32
 DIR = "C:\\MCP9X\\"
 OUT = DIR + "VXDLOAD.TXT"
+TEXT = DIR + "PROCMEM.TXT"
+PEER = "TCPPEER.EXE"
 FREE_AREA = 0x4F0
 VIDEO = 0xA0000
 ROM = 0xF0000
@@ -56,14 +126,433 @@ MEGABYTE = 0x100000
 # The VMM has its code from this linear address on.
 KERNEL = 0xC0001000
 LONGEST = 0x10000
+PAGE = 4096
+FRAME = 24  # the header of a frame of the daemon
+STATS = (
+    "cpgLocked",
+    "cpgLockedNoncache",
+    "cpgCommit",
+    "cpgOther",
+    "cpgSwap",
+    "cpgDiskcache",
+    "cpgFree",
+    "cpgSwapfileInUse",
+)
+IN_PAGES = frozenset({"cpgLockedNoncache"})
+SHOWN = (
+    "cpgLocked",
+    "cpgLockedNoncache",
+    "cpgDiskcache",
+    "cpgCommit",
+    "cpgSwap",
+    "cpgOther",
+)
+WARM_LENGTHS = (4, 256, 4096, 16384)
 STARTED = time.monotonic()
+SAID: list[str] = []
+
+MARK = re.compile(r"reading (\d+)(?: \((\w+)\))?$")
 MEMORY = re.compile(
     r"locked (\d+), committed (\d+), reservation at ([0-9A-F]{8})", re.ASCII
+)
+STAT = re.compile(r"(cpg\w+) (\d+)", re.ASCII)
+PROCESS = re.compile(
+    r"PROCMEM: (.+) pid ([0-9A-F]{8}): committed (\d+) pages", re.ASCII
+)
+LOADS = re.compile(r": (\d+) of (\d+) loads as expected, \d+ ms", re.ASCII)
+TRAFFIC = re.compile(
+    r"traffic: (\d+) messages(?: of (\d+))?, (\d+) bytes to the guest, "
+    r"(\d+) bytes from the guest, (\d+) s",
+    re.ASCII,
+)
+RUN = re.compile(
+    r"run: (loads|calls|ping|tcp) (\d+(?:\.\d+)?)\b.*\bdaemon (\S+)", re.ASCII
+)
+
+MET, UNMET, UNJUDGED, LEFT = (
+    "as expected",
+    "NOT AS EXPECTED",
+    "not judged",
+    "not compared",
 )
 
 
 def say(text: str) -> None:
+    SAID.append(text)
     print(f"{time.monotonic() - STARTED:8.1f} s  {text}", flush=True)
+
+
+class Stop(Exception):
+    """The run cannot go on."""
+
+
+class NotJudged(Exception):
+    """A condition cannot be judged from the readings."""
+
+
+@dataclass
+class Reading:
+    label: str = ""
+    number: int = 0
+    probe: tuple[int, int, str] | None = None
+    stats: dict[str, int] = field(default_factory=dict)
+    # process id -> (file, committed private pages)
+    processes: dict[str, tuple[str, int]] = field(default_factory=dict)
+
+
+@dataclass
+class Run:
+    """What the output of a run says."""
+
+    kind: str = ""  # loads, calls, ping or tcp; "hours" when the output does not say
+    amount: float = 0  # the COUNT of --loads or the HOURS of --hours, 0 when not said
+    daemon: str = ""
+    marked: bool = False
+    readings: list[Reading] = field(default_factory=list)
+    good: int = 0
+    cycles: int = 0
+    traffic: tuple[int, int, int, int, int] | None = None
+
+    def ends(self) -> tuple[Reading, Reading]:
+        """The base and the last reading. An output without marks is of an
+        earlier version of the tool, whose base was the second reading."""
+        if not self.marked:
+            if len(self.readings) < 3:
+                raise NotJudged(f"{len(self.readings)} readings")
+            return self.readings[1], self.readings[-1]
+        found = []
+        for label in ("base", "last"):
+            readings = [r for r in self.readings if r.label == label]
+            if len(readings) != 1:
+                raise NotJudged(f"no {label} reading")
+            found.append(readings[0])
+        return found[0], found[1]
+
+    def growth(self, name: str) -> int:
+        base, last = self.ends()
+        return pages(last, name) - pages(base, name)
+
+    def growth_outside(self) -> int:
+        """The growth of the locked pages outside the disk cache."""
+        return self.growth("cpgLocked") - self.growth("cpgDiskcache")
+
+    def daemon_processes(self, reading: Reading) -> dict[str, int]:
+        return {
+            pid: count
+            for pid, (file, count) in reading.processes.items()
+            if file.upper().endswith(self.daemon.upper())
+        }
+
+
+def parse(text: str) -> Run:
+    run = Run()
+    current: Reading | None = None
+    for line in text.splitlines():
+        found = RUN.search(line)
+        if found:
+            run.kind, run.amount, run.daemon = found[1], float(found[2]), found[3]
+            continue
+        found = MARK.search(line)
+        if found:
+            run.marked = True
+            current = Reading(found[2] or "", int(found[1]))
+            run.readings.append(current)
+            continue
+        found = MEMORY.search(line)
+        if found:
+            if current is None or current.probe is not None or not run.marked:
+                current = Reading(number=len(run.readings) + 1)
+                run.readings.append(current)
+            current.probe = (int(found[1]), int(found[2]), found[3])
+            continue
+        if "PerfStats:" in line and current is not None:
+            current.stats = {name: int(value) for name, value in STAT.findall(line)}
+            continue
+        found = PROCESS.search(line)
+        if found and current is not None:
+            current.processes[found[2]] = (found[1], int(found[3]))
+            continue
+        found = LOADS.search(line)
+        if found:
+            run.good += int(found[1])
+            run.cycles += int(found[2])
+            continue
+        found = TRAFFIC.search(line)
+        if found:
+            run.traffic = (
+                int(found[1]),
+                int(found[2] or found[1]),
+                int(found[3]),
+                int(found[4]),
+                int(found[5]),
+            )
+    if not run.kind:
+        run.kind = "loads" if run.cycles else "hours"
+    return run
+
+
+def pages(reading: Reading, name: str) -> int:
+    """The value of a counter in pages, when the counters of the reading
+    fit their units."""
+    where = f"the {reading.label} reading" if reading.label else "a reading"
+    stats = reading.stats
+    if name not in stats:
+        raise NotJudged(f"no {name} in {where}")
+    for other, value in stats.items():
+        if other not in IN_PAGES and value % PAGE:
+            raise NotJudged(f"{other} is {value} in {where}, no multiple of {PAGE}")
+    outside = stats.get("cpgLockedNoncache")
+    if outside is not None:
+        if "cpgLocked" not in stats or "cpgDiskcache" not in stats:
+            raise NotJudged(f"no cpgLocked or no cpgDiskcache in {where}")
+        locked, cache = stats["cpgLocked"] // PAGE, stats["cpgDiskcache"] // PAGE
+        if locked != outside + cache:
+            raise NotJudged(
+                f"cpgLocked {locked} is not cpgLockedNoncache {outside} + "
+                f"cpgDiskcache {cache} in {where}"
+            )
+    return stats[name] if name in IN_PAGES else stats[name] // PAGE
+
+
+def consistent(stats: dict[str, int]) -> bool:
+    try:
+        pages(Reading(stats=stats), "cpgLocked")
+    except NotJudged:
+        return False
+    return True
+
+
+def sample_line(reading: Reading) -> str:
+    """One line with the numbers of a reading, in pages."""
+    label = f" ({reading.label})" if reading.label else ""
+    parts = [f"SAMPLE {reading.number}{label}:"]
+    if reading.probe:
+        locked, committed, place = reading.probe
+        parts.append(f"address {place}; probe locked {locked}, committed {committed};")
+    try:
+        counters = [f"{name} {pages(reading, name)}" for name in reading.stats]
+        if "cpgLocked" in reading.stats and "cpgDiskcache" in reading.stats:
+            outside = pages(reading, "cpgLocked") - pages(reading, "cpgDiskcache")
+            counters.append(f"locked outside the disk cache {outside}")
+        parts.append("pages: " + ", ".join(counters) + ";")
+    except NotJudged as error:
+        parts.append(f"counters not in pages ({error});")
+    private = [f"{pid} {count}" for pid, (_, count) in reading.processes.items()]
+    parts.append("private: " + (", ".join(private) or "not read"))
+    return " ".join(parts)
+
+
+def traffic_text(run: Run) -> str:
+    if run.traffic is None:
+        return "traffic not known"
+    sent, of, to, back, seconds = run.traffic
+    count = f"{sent} messages" if of == sent else f"{sent} of {of} messages"
+    return f"{count}, {to} bytes to the guest, {back} from the guest, {seconds} s"
+
+
+def result_line(run: Run) -> str:
+    """One line with what a run measured."""
+    if run.kind == "loads":
+        parts = [f"{run.good} of {run.cycles} loads as expected"]
+    else:
+        parts = [traffic_text(run)]
+    try:
+        base, last = run.ends()
+    except NotJudged as error:
+        return f"RESULT {run.kind}: {parts[0]}; {error}"
+    counters = []
+    for name in SHOWN:
+        if name not in base.stats or name not in last.stats:
+            counters.append(f"{name} not read")
+            continue
+        try:
+            counters.append(f"{name} {pages(last, name) - pages(base, name):+d}")
+        except NotJudged as error:
+            counters = [str(error)]
+            break
+    try:
+        counters.append(f"locked outside the disk cache {run.growth_outside():+d}")
+    except NotJudged:
+        pass
+    parts.append("pages from the base to the last reading: " + ", ".join(counters))
+    if base.probe and last.probe:
+        places = {
+            r.probe[2] for r in run.readings[run.readings.index(base) :] if r.probe
+        }
+        parts.append(
+            f"probe: locked {last.probe[0] - base.probe[0]:+d}, "
+            f"committed {last.probe[1] - base.probe[1]:+d}, "
+            f"{len(places)} address(es) of the reservation"
+        )
+    before, after = run.daemon_processes(base), run.daemon_processes(last)
+    private = [
+        f"{pid} {after[pid] - count:+d}" if pid in after else f"{pid} gone"
+        for pid, count in before.items()
+    ]
+    parts.append(
+        f"private pages of {run.daemon or 'the processes'}: "
+        + (", ".join(private) or "not read")
+    )
+    return f"RESULT {run.kind}: " + "; ".join(parts)
+
+
+def judge_cycles(run: Run) -> tuple[str, str]:
+    asked = int(run.amount) or run.cycles
+    if not asked or run.cycles != asked:
+        return UNJUDGED, f"VXDLOAD.EXE reported {run.cycles} loads of {asked}"
+    text = (
+        f"{run.good} of {asked} loads as expected by the four results of "
+        "CreateFileA; a _PageFree that fails does not show in them"
+    )
+    return (MET if run.good == asked else UNMET), text
+
+
+def judge_private(run: Run) -> tuple[str, str]:
+    try:
+        base, last = run.ends()
+    except NotJudged as error:
+        return UNJUDGED, str(error)
+    before, after = run.daemon_processes(base), run.daemon_processes(last)
+    if len(before) < 2 or not after:
+        return UNJUDGED, (
+            f"PROCMEM.EXE lists {len(before)} process(es) of "
+            f"{run.daemon or 'the daemon'} at the base reading, 2 expected"
+        )
+    if set(before) != set(after):
+        return UNMET, (
+            f"the processes of the daemon changed: {' '.join(sorted(before))} at "
+            f"the base reading, {' '.join(sorted(after))} at the last"
+        )
+    grown = {pid: after[pid] - before[pid] for pid in sorted(before)}
+    text = ", ".join(f"{pid} {before[pid]} {n:+d}" for pid, n in grown.items())
+    return (MET if max(grown.values()) <= 0 else UNMET), f"{text} committed pages"
+
+
+def judge_address(run: Run) -> tuple[str, str]:
+    try:
+        base, last = run.ends()
+    except NotJudged as error:
+        return UNJUDGED, str(error)
+    readings = run.readings[run.readings.index(base) : run.readings.index(last) + 1]
+    if any(r.probe is None for r in readings):
+        return UNJUDGED, "a reading without the line of the probe driver"
+    places = [(r.number, r.probe[2]) for r in readings if r.probe]
+    if len({place for _, place in places}) == 1:
+        return MET, f"{places[0][1]} in the {len(places)} readings from the base on"
+    changes = [
+        f"{place} from reading {number} on"
+        for (number, place), (_, before) in zip(places[1:], places, strict=False)
+        if place != before
+    ]
+    return UNMET, f"{places[0][1]} at the base reading, {', '.join(changes)}"
+
+
+def judge_outside(run: Run, other: int, limit: int) -> tuple[str, str]:
+    try:
+        mine = run.growth_outside()
+    except NotJudged as error:
+        return UNJUDGED, str(error)
+    most = max(0, other) + limit
+    text = (
+        f"{mine:+d} pages (cpgLocked minus cpgDiskcache), at most "
+        f"max(0, {other:+d}) {limit:+d} = {most:+d}"
+    )
+    return (MET if mine <= most else UNMET), text
+
+
+def same_kind(run: Run, reference: Run) -> None:
+    loads = run.kind == "loads", reference.kind == "loads"
+    if loads[0] != loads[1]:
+        raise NotJudged(f"the reference is a run of the kind {reference.kind}")
+    if loads[0] and run.cycles != reference.cycles:
+        raise NotJudged(f"the reference has {reference.cycles} loads, not {run.cycles}")
+
+
+def judge_excess(run: Run, reference: Run, name: str, limit: int) -> tuple[str, str]:
+    try:
+        same_kind(run, reference)
+        mine = run.growth(name)
+    except NotJudged as error:
+        return UNJUDGED, str(error)
+    try:
+        other = reference.growth(name)
+    except NotJudged as error:
+        return UNJUDGED, f"reference: {error}"
+    text = f"{mine:+d} pages, reference {other:+d}, excess {mine - other:+d}, at most {limit:+d}"
+    return (MET if mine - other <= limit else UNMET), text
+
+
+def probe_locked(run: Run) -> str:
+    try:
+        base, last = run.ends()
+    except NotJudged:
+        return "not read"
+    if base.probe is None or last.probe is None:
+        return "not read"
+    return f"{last.probe[0] - base.probe[0]:+d}"
+
+
+def beside(run: Run, reference: Run) -> str:
+    """The numbers that are printed with the condition cpgLocked."""
+    parts = []
+    for name in ("cpgLockedNoncache", "cpgDiskcache"):
+        try:
+            parts.append(
+                f"{name} {run.growth(name):+d} and {reference.growth(name):+d}"
+            )
+        except NotJudged:
+            parts.append(f"{name} not read")
+    parts.append(
+        f"locked by the probe {probe_locked(run)} and {probe_locked(reference)}"
+    )
+    return (
+        "; ".join(parts)
+        + f"; run: {traffic_text(run)}; reference: {traffic_text(reference)}"
+    )
+
+
+def report(
+    run: Run,
+    reference: Run | None,
+    limit: int,
+    out: Callable[[str], None] = print,
+    soak: int | None = None,
+) -> int:
+    """Prints the result line and a line for each condition. Returns the
+    exit status."""
+    out(result_line(run))
+    if reference is not None:
+        out("reference " + result_line(reference))
+    verdicts: list[tuple[str, str, str]] = []
+    if run.kind == "loads":
+        verdicts.append(("cycles", *judge_cycles(run)))
+        compared = ("cpgCommit", "cpgSwap")
+    else:
+        verdicts.append(("private pages", *judge_private(run)))
+        compared = ("cpgLocked",)
+    for name in compared:
+        if reference is None:
+            verdicts.append((name, LEFT, "no reference run"))
+        else:
+            verdicts.append((name, *judge_excess(run, reference, name, limit)))
+    if soak is not None and run.kind != "loads":
+        verdicts.append(("address", *judge_address(run)))
+        verdicts.append(
+            ("locked outside the disk cache", *judge_outside(run, soak, limit))
+        )
+    for name, state, text in verdicts:
+        out(f"{name}: {state}: {text}")
+    if reference is not None and run.kind != "loads":
+        out("beside cpgLocked, run and reference: " + beside(run, reference))
+    unmet = [name for name, state, _ in verdicts if state == UNMET]
+    unjudged = [name for name, state, _ in verdicts if state == UNJUDGED]
+    parts = []
+    if unmet:
+        parts.append(f"{UNMET}: {', '.join(unmet)}")
+    if unjudged:
+        parts.append(f"{UNJUDGED}: {', '.join(unjudged)}")
+    out("VERDICT: " + ("; ".join(parts) or MET))
+    return 1 if unmet else 3 if unjudged else 0
 
 
 class Trial:
@@ -73,46 +562,101 @@ class Trial:
         self.client = GuestClient(
             args.guest, proto.TCP_PORT, args.secret.encode(), connect_timeout=5.0
         )
-        self.readings: list[tuple[int, int, str]] = []
         self.counts: Counter[str] = Counter()
         self.top = 0
+        self.number = 0
+        self.daemon = ""
+        self.largest = 0
+        self.names = ""
+        self.sent = 0
+        self.to_guest = 0
+        self.from_guest = 0
+        self.began = 0.0
+        self.trace = array("I")
+        self.saved = b""
+        self.like: array[int] | None = None
+        self.reader: asyncio.StreamReader | None = None
+        self.writer: asyncio.StreamWriter | None = None
 
     async def vxdload(self, names: str, seconds: float) -> list[str]:
         """Runs VXDLOAD.EXE and returns the lines that it wrote."""
-        # VXDLOAD.EXE writes "done" before it closes the file, so the file of
+        lines = await self.program(f"VXDLOAD.EXE {OUT} {names}", OUT, seconds)
+        if lines is None:
+            raise Stop("VXDLOAD.EXE did not end in time")
+        return lines
+
+    async def program(
+        self, command: str, file: str, seconds: float
+    ) -> list[str] | None:
+        """Starts a fixture that writes lines to a file and "done" at the
+        end. Returns the lines, or None when it did not end in time."""
+        # The fixture writes "done" before it closes the file, so the file of
         # the last run can still be open.
         for attempt in range(20):
             try:
-                await write_file(self.client, OUT, b"")
+                await write_file(self.client, file, b"")
                 break
             except GuestError as error:
                 if error.code != SHARING_VIOLATION or attempt == 19:
                     raise
                 await asyncio.sleep(0.1)
-        payload = procmsg.pack_proc_exec(
-            0, 0, 1, f"{DIR}VXDLOAD.EXE {OUT} {names}", "", CODEC
-        )
+        payload = procmsg.pack_proc_exec(0, 0, 1, DIR + command, "", CODEC)
         await self.client.request(proto.PROC_EXEC, payload)
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             await asyncio.sleep(1)
             try:
-                lines = (await read_file(self.client, OUT)).decode(CODEC).splitlines()
+                lines = (await read_file(self.client, file)).decode(CODEC).splitlines()
             except GuestError:
                 continue
             if lines and lines[-1] == "done":
                 return lines[:-1]
-        raise SystemExit("VXDLOAD.EXE did not end in time")
+        return None
 
-    async def reading(self) -> None:
+    async def stats(self) -> tuple[dict[str, int], list[str]]:
+        """The counters, and a text for each one that was not read."""
+        root = regmsg.root_value("HKDD")
+        values, missing = {}, []
+        for name in STATS:
+            try:
+                # A counter has a value after its start was asked for.
+                for key in ("PerfStats\\StartStat", "PerfStats\\StatData"):
+                    answer = await self.client.request(
+                        proto.REG_GET,
+                        regmsg.pack_reg_value_ref(root, key, "VMM\\" + name, CODEC),
+                    )
+                data = regmsg.parse_reg_get(answer)[1]
+                values[name] = int.from_bytes(data[:4], "little")
+            except GuestError as error:
+                missing.append(f"{name} not read ({error})")
+        return values, missing
+
+    async def reading(self, label: str = "") -> None:
+        self.number += 1
+        say(f"reading {self.number}" + (f" ({label})" if label else ""))
         (line,) = await self.vxdload("?", 60)
         say(line)
-        found = MEMORY.search(line)
-        if found is None:
-            raise SystemExit("the probe driver did not answer")
-        self.readings.append((int(found[1]), int(found[2]), found[3]))
+        if MEMORY.search(line) is None:
+            raise Stop("the probe driver did not answer")
+        # The counters are read one after the other, and Windows can change
+        # them in between.
+        for _ in range(3):
+            values, missing = await self.stats()
+            if consistent(values):
+                break
+        say(
+            "PerfStats: " + ", ".join([f"{n} {v}" for n, v in values.items()] + missing)
+        )
+        lines = await self.program(f"PROCMEM.EXE {TEXT} {self.names}", TEXT, 60)
+        for text in lines if lines is not None else ["did not end in time"]:
+            say("PROCMEM: " + text)
+        say(
+            sample_line(parse("\n".join(SAID)).readings[-1]) + f"; messages {self.sent}"
+        )
 
-    async def call(self) -> None:
+    async def call(self) -> tuple[int, int]:
+        """One call of the driver. Returns the lengths of the payloads of
+        the request and of the response."""
         rnd = self.random
         kind = rnd.randrange(20)
         length = rnd.choice((1, 2, 4, 64, 256, 4096, rnd.randrange(1, LONGEST)))
@@ -136,105 +680,320 @@ class Trial:
             request = hwmsg.pack_phys_read(VIDEO, length, device=False)
             command = proto.HW_PHYS_READ
         try:
-            await self.client.request(command, request)
+            answer = await self.client.request(command, request)
         except GuestError as error:
             if error.status != proto.E_VXD:
                 raise
             name += f" {error.code}"
+            answer = error.payload
         self.counts[name] += 1
+        return len(request), len(answer)
 
-    async def soak(self) -> None:
+    async def message(self, stop: float) -> bool:
+        """Sends the next message. Returns False when the trace has no
+        other one."""
+        if self.like is None:
+            asked, answered = await self.call()
+            if self.args.trace:
+                self.trace.extend((asked, answered))
+        else:
+            count = len(self.like) // 2
+            if self.sent >= count:
+                return False
+            due = self.began + self.sent * self.args.hours * 3600 / count
+            if due > time.monotonic():
+                await asyncio.sleep(max(0.0, min(due, stop) - time.monotonic()))
+                return True
+            asked, answered = self.like[2 * self.sent], self.like[2 * self.sent + 1]
+            if self.args.traffic == "ping":
+                asked = answered = min(max(asked, answered), self.largest)
+                await self.client.ping(bytes(asked))
+            else:
+                await self.exchange(asked, answered)
+        self.sent += 1
+        self.to_guest += FRAME + asked
+        self.from_guest += FRAME + answered
+        return True
+
+    async def exchange(self, asked: int, answered: int) -> None:
+        """One message to TCPPEER.EXE and its answer, with the lengths of
+        two frames with these payloads."""
+        assert self.reader is not None and self.writer is not None
+        size, back = FRAME + asked, FRAME + answered
+        self.writer.write(struct.pack("<II", size, back) + bytes(size - 8))
+        try:
+            await asyncio.wait_for(self.writer.drain(), 120)
+            await asyncio.wait_for(self.reader.readexactly(back), 120)
+        except (TimeoutError, OSError, asyncio.IncompleteReadError) as error:
+            raise Stop(f"{PEER} did not answer: {error!r}") from error
+
+    async def first_use(self) -> None:
+        """What the run uses later, used once before the first reading."""
         session = await self.client.connect()
-        if not session.caps & proto.CAP_HW_PHYSMEM:
-            raise SystemExit("the hello has no CAP_HW_PHYSMEM")
-        # The highest address of the RAM: the memory manager knows no page
-        # above it, so the driver refuses a read there.
-        low, high = 2, 4096
-        while high - low > 1:
-            middle = (low + high) // 2
-            try:
+        self.largest = session.max_payload
+        if self.args.loads:
+            if session.caps & proto.CAP_VXD_DYNAMIC:
+                raise Stop("the daemon has loaded the driver; it must run Driver=0")
+            return
+        if self.args.traffic == "calls":
+            if not session.caps & proto.CAP_HW_PHYSMEM:
+                raise Stop("the hello has no CAP_HW_PHYSMEM")
+            # The highest address of the RAM: the memory manager knows no
+            # page above it, so the driver refuses a read there.
+            low, high = 2, 4096
+            while high - low > 1:
+                middle = (low + high) // 2
+                try:
+                    await self.client.request(
+                        proto.HW_PHYS_READ,
+                        hwmsg.pack_phys_read(middle * MEGABYTE - 4096, 1, device=False),
+                    )
+                    low = middle
+                except GuestError as error:
+                    if error.status != proto.E_VXD:
+                        raise
+                    high = middle
+            self.top = low * MEGABYTE
+            say(f"RAM up to {self.top:08X}")
+            self.saved = hwmsg.parse_memory(
                 await self.client.request(
                     proto.HW_PHYS_READ,
-                    hwmsg.pack_phys_read(middle * MEGABYTE - 4096, 1, device=False),
-                )
-                low = middle
-            except GuestError as error:
-                if error.status != proto.E_VXD:
-                    raise
-                high = middle
-        self.top = low * MEGABYTE
-        say(f"RAM up to {self.top:08X}")
-        saved = hwmsg.parse_memory(
+                    hwmsg.pack_phys_read(FREE_AREA, 16, device=False),
+                ),
+                16,
+            )
+        if self.args.traffic == "tcp":
+            data = (ROOT / "build/fixtures" / PEER).read_bytes()
+            await write_file(self.client, DIR + PEER, data)
+            command = f"{DIR}{PEER} {self.args.port}"
             await self.client.request(
-                proto.HW_PHYS_READ, hwmsg.pack_phys_read(FREE_AREA, 16, device=False)
-            ),
-            16,
-        )
-        end = time.monotonic() + self.args.hours * 3600
-        while time.monotonic() < end:
-            stop = min(end, time.monotonic() + self.args.every * 60)
-            began, calls = time.monotonic(), self.counts.total()
-            while time.monotonic() < stop:
+                proto.PROC_EXEC, procmsg.pack_proc_exec(0, 0, 1, command, "", CODEC)
+            )
+            for attempt in range(40):
+                try:
+                    self.reader, self.writer = await asyncio.open_connection(
+                        self.args.guest, self.args.port
+                    )
+                    break
+                except OSError as error:
+                    if attempt == 39:
+                        raise Stop(f"no connection to {PEER}: {error}") from error
+                    await asyncio.sleep(0.5)
+            for length in (*WARM_LENGTHS, self.largest):
+                await self.exchange(length, length)
+
+    async def warm_up(self) -> None:
+        end = time.monotonic() + self.args.warm
+        count = 0
+        if self.args.warm_calls:
+            # The largest read of each kind first; a read of the system can
+            # fail where no memory is.
+            longest = LONGEST - 1
+            for command, request in (
+                (
+                    proto.HW_PHYS_READ,
+                    hwmsg.pack_phys_read(0x110000, longest, device=False),
+                ),
+                (proto.HW_KERN_READ, hwmsg.pack_kern_read(KERNEL, longest)),
+            ):
+                try:
+                    await self.client.request(command, request)
+                except GuestError as error:
+                    if error.status != proto.E_VXD:
+                        raise
+            while time.monotonic() < end:
                 await self.call()
-            took, calls = time.monotonic() - began, self.counts.total() - calls
-            say(f"{calls} calls, {took / calls * 1000:.2f} ms each; {self.counts}")
-            await self.reading()
-        await self.client.request(
-            proto.HW_PHYS_WRITE, hwmsg.pack_phys_write(FREE_AREA, saved)
+                count += 1
+            say(
+                f"warm-up: 2 reads of {longest} bytes and {count} calls in "
+                f"{self.args.warm:.0f} s; {self.counts}"
+            )
+            self.counts.clear()
+            return
+        lengths = (*WARM_LENGTHS, self.largest)
+        while time.monotonic() < end:
+            await self.client.ping(bytes(lengths[count % len(lengths)]))
+            count += 1
+        say(
+            f"warm-up: {count} pings with up to {self.largest} bytes in {self.args.warm:.0f} s"
         )
 
+    def store(self) -> None:
+        """Moves the lengths of the calls since the last time to the file of
+        --trace."""
+        if self.trace:
+            with open(self.args.trace, "ab") as file:
+                if sys.byteorder != "little":
+                    self.trace.byteswap()
+                self.trace.tofile(file)
+            del self.trace[:]
+
+    async def soak(self) -> None:
+        self.began = time.monotonic()
+        end = self.began + self.args.hours * 3600
+        more = True
+        while more and time.monotonic() < end:
+            stop = min(end, time.monotonic() + self.args.every * 60)
+            began, sent = time.monotonic(), self.sent
+            while more and time.monotonic() < stop:
+                more = await self.message(stop)
+            took, sent = time.monotonic() - began, self.sent - sent
+            if self.like is None and sent:
+                say(f"{sent} calls, {took / sent * 1000:.2f} ms each; {self.counts}")
+            self.store()
+            count = f" of {len(self.like) // 2}" if self.like is not None else ""
+            say(
+                f"traffic: {self.sent} messages{count}, {self.to_guest} bytes to the "
+                f"guest, {self.from_guest} bytes from the guest, "
+                f"{time.monotonic() - self.began:.0f} s"
+            )
+            if more and time.monotonic() < end:
+                await self.reading()
+
+    async def last_use(self) -> None:
+        """After the last reading: the 16 bytes as they were, and the end of
+        TCPPEER.EXE."""
+        if self.saved:
+            await self.client.request(
+                proto.HW_PHYS_WRITE, hwmsg.pack_phys_write(FREE_AREA, self.saved)
+            )
+        if self.writer is not None:
+            self.writer.write(struct.pack("<II", 0, 0))
+            await self.writer.drain()
+
     async def loads(self) -> None:
-        session = await self.client.connect()
-        if session.caps & proto.CAP_VXD_DYNAMIC:
-            raise SystemExit("the daemon has loaded the driver; it must run Driver=0")
         half = self.args.loads // 2
-        for _ in range(2):
+        for part in range(2):
             for line in await self.vxdload(f"MCP9X*{half}", 60 + half):
                 say(line)
-            await self.reading()
+            if part == 0:
+                await self.reading()
 
     async def run(self) -> int:
         await self.client.connect()
-        for name in ("VXDLOAD.EXE", "MCPPROBE.VXD"):
+        info = await self.client.sysinfo()
+        self.daemon = str(info["exe_path"]).rsplit("\\", 1)[-1]
+        self.names = self.daemon + (f" {PEER}" if self.args.traffic == "tcp" else "")
+        for name in ("VXDLOAD.EXE", "MCPPROBE.VXD", "PROCMEM.EXE"):
             data = (ROOT / "build/fixtures" / name).read_bytes()
             await write_file(self.client, DIR + name, data)
-        await self.reading()
-        await self.reading()
-        await (self.soak() if self.args.hours else self.loads())
-        locked, committed, places = zip(*self.readings[1:], strict=True)
-        grown = locked[-1] - locked[0], committed[-1] - committed[0]
-        good = len(set(places)) == 1 and max(grown) <= self.args.pages
-        say(
-            f"{'as expected' if good else 'NOT AS EXPECTED'}: "
-            f"{len(set(places))} address(es) of the reservation, "
-            f"locked pages {grown[0]:+d}, committed pages {grown[1]:+d}"
+        if self.args.loads:
+            say(f"run: loads {self.args.loads}, daemon {self.daemon}")
+        else:
+            say(f"run: {self.args.traffic} {self.args.hours} h, daemon {self.daemon}")
+        await self.first_use()
+        await self.reading("first")
+        await self.warm_up()
+        for label in ("rest", "base"):
+            await asyncio.sleep(self.args.rest)
+            await self.reading(label)
+        run = parse("\n".join(SAID))
+        rest, base = run.readings[-2], run.readings[-1]
+        try:
+            settling = ", ".join(
+                f"{name} {pages(base, name) - pages(rest, name):+d}"
+                for name in ("cpgLocked", "cpgCommit")
+            )
+        except NotJudged as error:
+            settling = str(error)
+        say(f"settling, from the reading before the base to the base: {settling}")
+        await (self.loads() if self.args.loads else self.soak())
+        await asyncio.sleep(self.args.rest)
+        await self.reading("last")
+        await self.last_use()
+        return report(
+            parse("\n".join(SAID)),
+            self.args.reference,
+            self.args.pages,
+            say,
+            self.args.soak,
         )
-        return 0 if good else 1
 
 
-async def main_async(args: argparse.Namespace) -> int:
-    trial = Trial(args)
+def read_run(parser: argparse.ArgumentParser, path: str) -> Run:
     try:
-        return await trial.run()
-    finally:
-        await trial.client.close()
+        return parse(Path(path).read_text(errors="replace"))
+    except OSError as error:
+        parser.error(f"{path}: {error}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
-    parser.add_argument("--guest", required=True, metavar="ADDRESS")
+    parser.add_argument("--guest", metavar="ADDRESS")
     parser.add_argument("--secret", default="test-secret")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--every", type=float, default=10, metavar="MINUTES")
-    parser.add_argument("--pages", type=int, default=64)
+    parser.add_argument("--pages", type=int, default=16)
+    parser.add_argument("--warm", type=float, default=30, metavar="SECONDS")
+    parser.add_argument("--rest", type=float, default=15, metavar="SECONDS")
+    parser.add_argument("--traffic", choices=("calls", "ping", "tcp"), default="calls")
+    parser.add_argument("--trace", metavar="FILE")
+    parser.add_argument("--like", metavar="FILE")
+    parser.add_argument("--port", type=int, default=9801)
+    parser.add_argument("--reference", metavar="OUTPUT")
+    parser.add_argument("--warm-calls", action="store_true")
+    parser.add_argument("--soak", type=int, metavar="GROWTH")
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--hours", type=float)
     what.add_argument("--loads", type=int, metavar="COUNT")
+    what.add_argument("--compare", metavar="OUTPUT")
     logging.getLogger("mcp9x_bridge").setLevel(logging.ERROR)
     args = parser.parse_args()
+    if args.reference:
+        args.reference = read_run(parser, args.reference)
+    if args.compare:
+        return report(
+            read_run(parser, args.compare), args.reference, args.pages, soak=args.soak
+        )
+    if not args.guest:
+        parser.error("--guest is needed")
+    if GuestClient is None:
+        parser.error("no mcp9x_bridge: start the tool with uv run --project bridge")
     if args.loads is not None and (args.loads < 2 or args.loads % 2):
         parser.error("--loads needs an even number, 2 or more")
-    return asyncio.run(main_async(args))
+    if args.hours is None:
+        if args.soak is not None or args.warm_calls:
+            parser.error("--soak and --warm-calls go with --hours")
+        args.traffic = "calls"
+    elif (args.traffic == "calls") == bool(args.like):
+        parser.error(
+            "--traffic ping and tcp need --like, and --traffic calls takes none"
+        )
+    if args.warm_calls and args.traffic != "calls":
+        parser.error("--warm-calls goes with --traffic calls")
+    trial_like = None
+    if args.like:
+        try:
+            trial_like = array("I", Path(args.like).read_bytes())
+        except (OSError, ValueError) as error:
+            parser.error(f"{args.like}: {error}")
+        if sys.byteorder != "little":
+            trial_like.byteswap()
+        if len(trial_like) < 2 or len(trial_like) % 2:
+            parser.error(f"{args.like}: no trace of calls")
+    if args.trace:
+        if args.like or args.hours is None:
+            parser.error("--trace goes with --hours and --traffic calls")
+        Path(args.trace).write_bytes(b"")
+    try:
+        return asyncio.run(run_trial(args, trial_like))
+    except Stop as error:
+        say(f"VERDICT: the run did not reach its end: {error}")
+    except (BridgeError, OSError, EOFError, ValueError, LookupError) as error:
+        traceback.print_exc()
+        say(f"VERDICT: the run did not reach its end: {error!r}")
+    return 4
+
+
+async def run_trial(args: argparse.Namespace, like: array[int] | None) -> int:
+    trial = Trial(args)
+    trial.like = like
+    try:
+        return await trial.run()
+    finally:
+        await trial.client.close()
+        if trial.writer is not None:
+            trial.writer.close()
 
 
 if __name__ == "__main__":
