@@ -9304,9 +9304,27 @@ In the runs with the driver of the product and with its test build every
 other check was as expected. The test build had no ROM byte and no read of a
 pattern page that differed (0 of 1663 reads). With the driver of the product,
 step 1 had 114827 live bytes in 100 pages and 18809 bytes apart in the first
-round in 46 pages, and step 4 had 341 equal answers and none apart. For the
-driver `0809aad6` the three lines were read on this one system; the seven
-systems of the series had the driver `48638919`.
+round in 46 pages, and step 4 had 341 equal answers and none apart.
+
+The six other systems then had one start with the driver `0809aad6` and one
+with its test build `daad8be4` (2026-12-25 and 2026-12-26), without the
+control builds:
+
+| System | Line 1, test build `daad8be4`, all RAM: bytes that differ of the bytes compared | Line 1, test build, random ranges | Line 2, driver of the product `0809aad6`: bytes of the ROM areas that differ in 100 reads | Line 3, driver of the product: reads of pattern pages that differ |
+| :--- | :--- | :--- | :--- | :--- |
+| 95 retail | 0 of 33222656 | 0 of 4042914 | 0 | 0 of 863 |
+| 95 OSR2 | 0 of 33222656 | 0 of 3981476 | 0 | 0 of 879 |
+| 98 (4.10.1998) | 0 of 66772992 | 0 of 4038808 | 0 | 0 of 979 |
+| 98 SE | 0 of 66727936 | 0 of 4038808 | 0 | 0 of 977 |
+| 98 SE Polish | 0 of 66772992 | 0 of 4038808 | 0 | 0 of 951 |
+| Me | 0 of 133791744 | 0 of 3850392 | 0 | 0 of 931 |
+
+Each of these twelve runs ended with the exit status 0, and every other check
+was as expected. With the run on the Polish Windows 95 OSR2, the three lines
+are 0 for the driver `0809aad6` on the seven systems: the lines 2 and 3 with
+the file of the product, and line 1 with the test build of its source. The
+four control builds of that source ran on one system, the Polish Windows 95
+OSR2.
 
 **Statistics.** With the driver of the product the tool also compares the RAM
 of the running system in the steps 1 and 2: a read of the driver, a read of
@@ -9407,7 +9425,10 @@ of each place.
 Step 5 reads 256 bytes at F0000h 3000 times. Every read returned the bytes of
 the first one, and the median time of the last tenth of the reads was less
 than twice that of the first tenth plus 1 ms, in the seven runs of the series
-with the driver `48638919`.
+with the driver `48638919` and in the seven runs with the driver `0809aad6`.
+With `0809aad6` the two medians were between 0.68 ms and 0.96 ms on five
+systems, 1.62 ms and 1.68 ms on Windows 95 retail, and 1.88 ms and 1.91 ms
+on Windows Me.
 
 ### Programs that end during a call
 
