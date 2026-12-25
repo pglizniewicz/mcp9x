@@ -44,8 +44,9 @@ A reading is the line of the probe driver MCPPROBE.VXD (its counts of pages
 and the address of a reservation that it makes and gives back,
 src/fixtures/mcpprobe.h), the counters VMM\\cpg... of HKEY_DYN_DATA\\PerfStats,
 and the lines of PROCMEM.EXE (src/fixtures/procmem.c) for the processes of
-the daemon. cpgLockedNoncache is a number of pages; the other counters are
-bytes, which the tool divides by 4096. The growth of a counter is its value
+the daemon. With --hours a reading also has the address of the window of
+MCP9X.VXD, in a line "WINDOW" (see below). cpgLockedNoncache is a number of
+pages; the other counters are bytes, which the tool divides by 4096. The growth of a counter is its value
 at the last reading minus its value at the base reading. The locked pages
 outside the disk cache are cpgLocked minus cpgDiskcache. A line "SAMPLE" has
 the numbers of a reading in pages.
@@ -65,11 +66,9 @@ The conditions, each with a line of its own:
   cpgLocked      (--hours, with a reference run) the growth is at most
                  --pages above that of the reference run, which is a run
                  with --traffic ping.
-  address        (--hours, with --soak) the reservation of the probe driver
-                 has the same address in every reading from the base
-                 reading on. The driver does not tell the address of its own
-                 window, and each reading loads and unloads the probe
-                 driver.
+  address        (--hours, with --soak) the window of MCP9X.VXD has the
+                 same address in every reading from the base reading on.
+                 "not judged" when one of these readings has no address.
   locked outside the disk cache  (--hours, with --soak GROWTH) the growth is
                  at most --pages above GROWTH, or above 0 when GROWTH is
                  negative. GROWTH is the growth of these pages in a run with
@@ -78,9 +77,30 @@ The conditions, each with a line of its own:
 The reference run is the output of another run of this tool, given with
 --reference. --compare judges the output of a run that has ended, without a
 guest. A condition whose readings are missing or do not fit their units is
-"not judged". Without --soak the number of addresses of the reservation is
-printed and is no condition: addresses that a driver reserves without memory
-and does not free change it, and so does Windows itself after many loads.
+"not judged". The number of addresses of the reservation of the probe
+driver is printed and is no condition: addresses that a driver reserves
+without memory and does not free change it, and so does Windows itself after
+many loads and between two readings of a run without any.
+
+The window: MCP9X.VXD reserves 4 pages of addresses once, when it is loaded,
+and does not tell where. The instruction of its mem_init() that stores the
+result of the service _PageReserve has the address of that static variable
+after the load. The tool finds the instruction in the driver file (--driver,
+build/MCP9X.VXD of the tree when not given) and the device descriptor block
+in its map file (--map), and the probe driver (its call MCPPROBE_FIND) reads
+the block of the loaded device MCP9X, the code and the variable. No address
+is taken ("WINDOW: not read", with the cause) when no such device is loaded,
+when the code before the address is not that of the driver file, or when
+the value is no page of the system arena. With --no-window the tool does
+not ask the probe driver for it.
+
+The line "traffic" has the longest time that one message and its answer
+took, and when in the traffic that was.
+
+The line "run" names the build of the daemon that runs on the guest (the
+release or the debug build of the tree, by the content of its file) with
+the start of the SHA-256 of that file, and the start of the SHA-256 of
+MCP9X.VXD in the directory of the daemon. The result line repeats them.
 
 Exit status: 0 when every condition is met; 1 when one is not met; 2 for
 wrong arguments; 3 when none is unmet and one was not judged; 4 when the run
@@ -91,6 +111,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import logging
 import random
 import re
@@ -148,6 +169,13 @@ SHOWN = (
     "cpgOther",
 )
 WARM_LENGTHS = (4, 256, 4096, 16384)
+DEVICE = "MCP9X"
+SYSTEM_ARENA = 0xC0000000
+CODE = 20  # MCPPROBE_CODE of src/fixtures/mcpprobe.h
+# push 4; push PR_SYSTEM; the service _PageReserve of the VMM; add esp, 12;
+# mov [...], eax
+RESERVE = bytes.fromhex("6a04 6800000880 cd201d010100 83c40c a3")
+SERVICE = bytes.fromhex("cd201d010100")  # Windows rewrites it at its first run
 STARTED = time.monotonic()
 SAID: list[str] = []
 
@@ -162,11 +190,20 @@ PROCESS = re.compile(
 LOADS = re.compile(r": (\d+) of (\d+) loads as expected, \d+ ms", re.ASCII)
 TRAFFIC = re.compile(
     r"traffic: (\d+) messages(?: of (\d+))?, (\d+) bytes to the guest, "
-    r"(\d+) bytes from the guest, (\d+) s",
+    r"(\d+) bytes from the guest, (\d+) s"
+    r"(?:, slowest answer (\d+\.\d+) s at (\d+) s)?",
     re.ASCII,
 )
+FOUND = re.compile(
+    r"@: step (\d+), block ([0-9A-F]{8}), control ([0-9A-F]{8}), "
+    r"code ([0-9A-F]*), address ([0-9A-F]{8}), value ([0-9A-F]{8})",
+    re.ASCII,
+)
+WINDOW = re.compile(r"WINDOW: (?:([0-9A-F]{8})|not read: (.*))$", re.ASCII)
 RUN = re.compile(
-    r"run: (loads|calls|ping|tcp) (\d+(?:\.\d+)?)\b.*\bdaemon (\S+)", re.ASCII
+    r"run: (loads|calls|ping|tcp) (\d+(?:\.\d+)?)\b.*\bdaemon (\S+)"
+    r"(?: \((\w+ build [0-9a-f]{16})\))?(?:, driver ([0-9a-f]{16}))?",
+    re.ASCII,
 )
 
 MET, UNMET, UNJUDGED, LEFT = (
@@ -198,6 +235,8 @@ class Reading:
     stats: dict[str, int] = field(default_factory=dict)
     # process id -> (file, committed private pages)
     processes: dict[str, tuple[str, int]] = field(default_factory=dict)
+    window: str | None = None  # the address of the window of MCP9X.VXD
+    no_window: str = ""  # why there is none
 
 
 @dataclass
@@ -207,11 +246,14 @@ class Run:
     kind: str = ""  # loads, calls, ping or tcp; "hours" when the output does not say
     amount: float = 0  # the COUNT of --loads or the HOURS of --hours, 0 when not said
     daemon: str = ""
+    build: str = ""  # which build of the daemon, with the start of its SHA-256
+    driver: str = ""  # the start of the SHA-256 of MCP9X.VXD on the guest
     marked: bool = False
     readings: list[Reading] = field(default_factory=list)
     good: int = 0
     cycles: int = 0
     traffic: tuple[int, int, int, int, int] | None = None
+    slowest: tuple[float, int] | None = None  # seconds, and when in the traffic
 
     def ends(self) -> tuple[Reading, Reading]:
         """The base and the last reading. An output without marks is of an
@@ -251,6 +293,7 @@ def parse(text: str) -> Run:
         found = RUN.search(line)
         if found:
             run.kind, run.amount, run.daemon = found[1], float(found[2]), found[3]
+            run.build, run.driver = found[4] or "", found[5] or ""
             continue
         found = MARK.search(line)
         if found:
@@ -272,6 +315,10 @@ def parse(text: str) -> Run:
         if found and current is not None:
             current.processes[found[2]] = (found[1], int(found[3]))
             continue
+        found = WINDOW.search(line)
+        if found and current is not None:
+            current.window, current.no_window = found[1], found[2] or ""
+            continue
         found = LOADS.search(line)
         if found:
             run.good += int(found[1])
@@ -286,9 +333,164 @@ def parse(text: str) -> Run:
                 int(found[4]),
                 int(found[5]),
             )
+            run.slowest = (float(found[6]), int(found[7])) if found[6] else None
     if not run.kind:
         run.kind = "loads" if run.cycles else "hours"
     return run
+
+
+@dataclass
+class Place:
+    """Where the code of the driver file names the variable with the
+    address of the window."""
+
+    offset: int  # of the address in the code, from the device descriptor block
+    static: int  # of the variable, from the start of its object
+    code: bytes  # the CODE bytes before the address
+    mask: bytes  # 0 where the loaded code differs from the file
+    control: int  # of the control procedure, from the block
+
+
+def fixups(data: bytes, le: int, index: int) -> dict[int, tuple[int, int]]:
+    """The fixups of page `index` (from 0) of an LE file: offset in the page
+    -> (object, offset in the object)."""
+
+    def number(at: int, size: int) -> int:
+        return int.from_bytes(data[at : at + size], "little")
+
+    table, records = le + number(le + 0x68, 4), le + number(le + 0x6C, 4)
+    at, end = (
+        records + number(table + 4 * index, 4),
+        records + number(table + 4 * index + 4, 4),
+    )
+    found = {}
+    while at < end:
+        source, flags = data[at], data[at + 1]
+        at += 2
+        if flags & 0x03:
+            raise Stop("the driver file has a fixup that names another file")
+        count = 0
+        places = []
+        if source & 0x20:  # a list of places follows the target
+            count = data[at]
+            at += 1
+        else:
+            places = [int.from_bytes(data[at : at + 2], "little", signed=True)]
+            at += 2
+        size = 2 if flags & 0x40 else 1
+        target = number(at, size), 0
+        at += size
+        if source & 0x0F != 2:  # not a selector alone
+            size = 4 if flags & 0x10 else 2
+            target = target[0], number(at, size)
+            at += size
+        for i in range(count):
+            places.append(
+                int.from_bytes(data[at + 2 * i : at + 2 * i + 2], "little", signed=True)
+            )
+        at += 2 * count
+        for place in places:
+            found[place] = target
+    return found
+
+
+def window_place(driver: Path, listing: Path) -> Place:
+    """Finds the instruction that stores the address of the window. Raises
+    Stop when the file is not built as the tool expects."""
+    try:
+        data = driver.read_bytes()
+        text = listing.read_text(errors="replace")
+    except OSError as error:
+        raise Stop(str(error)) from error
+    symbols = {
+        name: int(at, 16)
+        for at, name in re.findall(
+            r"^0001:([0-9a-f]{8})[+*]?\s+(\S+)\s*$", text, re.MULTILINE
+        )
+    }
+    block, init = symbols.get(f"{DEVICE}_DDB"), symbols.get("mem_init_")
+    if block is None or init is None:
+        raise Stop(f"{listing.name} lists no {DEVICE}_DDB or no mem_init_")
+    le = int.from_bytes(data[0x3C:0x40], "little")
+    if data[le : le + 2] != b"LE":
+        raise Stop(f"{driver.name} is no LE file")
+    size, _, _, first, _ = struct.unpack_from(
+        "<5I", data, le + int.from_bytes(data[le + 0x40 : le + 0x44], "little")
+    )
+    start = int.from_bytes(data[le + 0x80 : le + 0x84], "little") + (first - 1) * PAGE
+    code = data[start : start + size]
+    if code[block + 12 : block + 20] != DEVICE.ljust(8).encode():
+        raise Stop(
+            f"{driver.name} has no block of the device {DEVICE} where {listing.name} lists it"
+        )
+    found = [
+        match.start()
+        for match in re.finditer(re.escape(RESERVE), code)
+        if init <= match.start() < init + 64
+    ]
+    if len(found) != 1:
+        raise Stop(
+            f"{driver.name} reserves 4 pages of the system arena in {len(found)} "
+            f"place(s) at the start of mem_init(); one is expected"
+        )
+    operand = found[0] + len(RESERVE)
+
+    def target(offset: int) -> tuple[int, int] | None:
+        return fixups(data, le, first - 1 + offset // PAGE).get(offset % PAGE)
+
+    static, control = target(operand), target(block + 24)
+    if static is None or static[0] == first or control is None or control[0] != 1:
+        raise Stop(
+            f"{driver.name} has no fixup at the address of the window or at the control procedure"
+        )
+    mask = bytearray(b"\xff" * CODE)
+    at = code[operand - CODE : operand].find(SERVICE)
+    mask[at : at + len(SERVICE)] = bytes(len(SERVICE))
+    for offset in range(operand - CODE - 3, operand):
+        if target(offset) is not None:
+            raise Stop(
+                f"{driver.name} has another fixup in the code before the address of the window"
+            )
+    return Place(
+        operand - block,
+        static[1],
+        code[operand - CODE : operand],
+        bytes(mask),
+        control[1] - block,
+    )
+
+
+def window_text(line: str, place: Place) -> str:
+    """The address of the window from the line of MCPPROBE_FIND, or "not
+    read" and the cause."""
+    found = FOUND.search(line)
+    if found is None:
+        return f"not read: the probe driver wrote {line.strip()!r}"
+    step, block, control = int(found[1]), int(found[2], 16), int(found[3], 16)
+    at, value = int(found[5], 16), int(found[6], 16)
+    if step == 0:
+        return f"not read: no device {DEVICE} is loaded"
+    if control - block != place.control:
+        return (
+            f"not read: the control procedure of the device is at its block "
+            f"{control - block:+#x}, in the driver file at {place.control:+#x}"
+        )
+    if step == 1:
+        return "not read: the code of the device is not in committed pages"
+    if step == 2:
+        return (
+            f"not read: the code before the address is {found[4]}, in the driver "
+            f"file {place.code.hex().upper()}"
+        )
+    if step == 3:
+        return f"not read: the address {at:08X} in the code is in no committed page"
+    if step != 4:
+        return f"not read: step {step} of the probe driver is not known"
+    if value in (0, 0xFFFFFFFF):
+        return f"not read: the variable of the driver has {value:08X}, no window"
+    if value % PAGE or value < SYSTEM_ARENA:
+        return f"not read: the variable of the driver has {value:08X}, no page of the system arena"
+    return f"{value:08X}"
 
 
 def pages(reading: Reading, name: str) -> int:
@@ -328,7 +530,11 @@ def sample_line(reading: Reading) -> str:
     parts = [f"SAMPLE {reading.number}{label}:"]
     if reading.probe:
         locked, committed, place = reading.probe
-        parts.append(f"address {place}; probe locked {locked}, committed {committed};")
+        window = reading.window or "not read"
+        parts.append(
+            f"window {window}; probe reservation {place}, locked {locked}, "
+            f"committed {committed};"
+        )
     try:
         counters = [f"{name} {pages(reading, name)}" for name in reading.stats]
         if "cpgLocked" in reading.stats and "cpgDiskcache" in reading.stats:
@@ -347,7 +553,10 @@ def traffic_text(run: Run) -> str:
         return "traffic not known"
     sent, of, to, back, seconds = run.traffic
     count = f"{sent} messages" if of == sent else f"{sent} of {of} messages"
-    return f"{count}, {to} bytes to the guest, {back} from the guest, {seconds} s"
+    text = f"{count}, {to} bytes to the guest, {back} from the guest, {seconds} s"
+    if run.slowest is not None:
+        text += f", slowest answer {run.slowest[0]:.2f} s at {run.slowest[1]} s"
+    return text
 
 
 def result_line(run: Run) -> str:
@@ -384,6 +593,12 @@ def result_line(run: Run) -> str:
             f"committed {last.probe[1] - base.probe[1]:+d}, "
             f"{len(places)} address(es) of the reservation"
         )
+    if run.kind != "loads":
+        windows = {r.window for r in run.readings[run.readings.index(base) :]}
+        if None in windows:
+            parts.append("window of the driver: not read in every reading")
+        else:
+            parts.append(f"window of the driver: {len(windows)} address(es)")
     before, after = run.daemon_processes(base), run.daemon_processes(last)
     private = [
         f"{pid} {after[pid] - count:+d}" if pid in after else f"{pid} gone"
@@ -392,6 +607,9 @@ def result_line(run: Run) -> str:
     parts.append(
         f"private pages of {run.daemon or 'the processes'}: "
         + (", ".join(private) or "not read")
+    )
+    parts.append(
+        f"daemon: {run.build or 'build not known'}; driver: {run.driver or 'not known'}"
     )
     return f"RESULT {run.kind}: " + "; ".join(parts)
 
@@ -434,17 +652,30 @@ def judge_address(run: Run) -> tuple[str, str]:
     except NotJudged as error:
         return UNJUDGED, str(error)
     readings = run.readings[run.readings.index(base) : run.readings.index(last) + 1]
-    if any(r.probe is None for r in readings):
-        return UNJUDGED, "a reading without the line of the probe driver"
-    places = [(r.number, r.probe[2]) for r in readings if r.probe]
+    probes = len({r.probe[2] for r in readings if r.probe})
+    beside = (
+        f"; the reservation of the probe driver had {probes} address(es), no condition"
+    )
+    for reading in readings:
+        if reading.window is None:
+            why = reading.no_window or "the output has no line WINDOW for it"
+            return (
+                UNJUDGED,
+                f"reading {reading.number} has no address of the window: {why}{beside}",
+            )
+    places = [(r.number, r.window) for r in readings]
     if len({place for _, place in places}) == 1:
-        return MET, f"{places[0][1]} in the {len(places)} readings from the base on"
+        text = f"the window of {DEVICE}.VXD at {places[0][1]} in the {len(places)} readings from the base on"
+        return MET, text + beside
     changes = [
         f"{place} from reading {number} on"
         for (number, place), (_, before) in zip(places[1:], places, strict=False)
         if place != before
     ]
-    return UNMET, f"{places[0][1]} at the base reading, {', '.join(changes)}"
+    return (
+        UNMET,
+        f"the window of {DEVICE}.VXD at {places[0][1]} at the base reading, {', '.join(changes)}{beside}",
+    )
 
 
 def judge_outside(run: Run, other: int, limit: int) -> tuple[str, str]:
@@ -574,9 +805,37 @@ class Trial:
         self.began = 0.0
         self.trace = array("I")
         self.saved = b""
+        self.slowest = (0.0, 0.0)
+        self.place: Place | None = None
+        self.no_place = ""
+        if args.no_window:
+            self.no_place = "--no-window"
+        elif args.hours is not None:
+            try:
+                self.place = window_place(Path(args.driver), Path(args.map))
+            except Stop as error:
+                self.no_place = str(error)
         self.like: array[int] | None = None
         self.reader: asyncio.StreamReader | None = None
         self.writer: asyncio.StreamWriter | None = None
+
+    async def build(self, path: str) -> str:
+        """Which build of the tree the file of the running daemon is."""
+        try:
+            data = await read_file(self.client, path)
+        except GuestError as error:
+            return f"file not read: {error}"
+        start = hashlib.sha256(data).hexdigest()[:16]
+        for name, file in (
+            ("release", "build/MCP9X.EXE"),
+            ("debug", "build/debug/MCP9X.EXE"),
+        ):
+            try:
+                if (ROOT / file).read_bytes() == data:
+                    return f"{name} build {start}"
+            except OSError:
+                pass
+        return f"other build {start}"
 
     async def vxdload(self, names: str, seconds: float) -> list[str]:
         """Runs VXDLOAD.EXE and returns the lines that it wrote."""
@@ -634,10 +893,21 @@ class Trial:
     async def reading(self, label: str = "") -> None:
         self.number += 1
         say(f"reading {self.number}" + (f" ({label})" if label else ""))
-        (line,) = await self.vxdload("?", 60)
-        say(line)
-        if MEMORY.search(line) is None:
+        names = "?"
+        if self.place is not None:
+            place = self.place
+            names += f"{DEVICE}:{place.offset}:{place.code.hex()}:{place.mask.hex()}"
+        lines = await self.vxdload(names, 60)
+        for line in lines:
+            say(line)
+        if not lines or MEMORY.search(lines[0]) is None:
             raise Stop("the probe driver did not answer")
+        if self.place is not None:
+            say(
+                "WINDOW: " + window_text(lines[1] if len(lines) > 1 else "", self.place)
+            )
+        elif self.args.hours is not None:
+            say(f"WINDOW: not read: {self.no_place}")
         # The counters are read one after the other, and Windows can change
         # them in between.
         for _ in range(3):
@@ -692,6 +962,7 @@ class Trial:
     async def message(self, stop: float) -> bool:
         """Sends the next message. Returns False when the trace has no
         other one."""
+        began = time.monotonic()
         if self.like is None:
             asked, answered = await self.call()
             if self.args.trace:
@@ -710,6 +981,9 @@ class Trial:
                 await self.client.ping(bytes(asked))
             else:
                 await self.exchange(asked, answered)
+        took = time.monotonic() - began
+        if took > self.slowest[0]:
+            self.slowest = (took, began - self.began)
         self.sent += 1
         self.to_guest += FRAME + asked
         self.from_guest += FRAME + answered
@@ -845,7 +1119,8 @@ class Trial:
             say(
                 f"traffic: {self.sent} messages{count}, {self.to_guest} bytes to the "
                 f"guest, {self.from_guest} bytes from the guest, "
-                f"{time.monotonic() - self.began:.0f} s"
+                f"{time.monotonic() - self.began:.0f} s, slowest answer "
+                f"{self.slowest[0]:.2f} s at {self.slowest[1]:.0f} s"
             )
             if more and time.monotonic() < end:
                 await self.reading()
@@ -872,15 +1147,31 @@ class Trial:
     async def run(self) -> int:
         await self.client.connect()
         info = await self.client.sysinfo()
-        self.daemon = str(info["exe_path"]).rsplit("\\", 1)[-1]
+        path = str(info["exe_path"])
+        self.daemon = path.rsplit("\\", 1)[-1]
+        files = f"daemon {self.daemon} ({await self.build(path)})"
+        try:
+            driver = await read_file(self.client, DIR + f"{DEVICE}.VXD")
+        except GuestError as error:
+            driver = None
+            files += f", driver not read ({error})"
+        if driver is not None:
+            files += f", driver {hashlib.sha256(driver).hexdigest()[:16]}"
+            if self.place is not None and driver != Path(self.args.driver).read_bytes():
+                self.place = None
+                self.no_place = (
+                    f"the driver file of the guest is not {self.args.driver}"
+                )
         self.names = self.daemon + (f" {PEER}" if self.args.traffic == "tcp" else "")
         for name in ("VXDLOAD.EXE", "MCPPROBE.VXD", "PROCMEM.EXE"):
             data = (ROOT / "build/fixtures" / name).read_bytes()
             await write_file(self.client, DIR + name, data)
         if self.args.loads:
-            say(f"run: loads {self.args.loads}, daemon {self.daemon}")
+            say(f"run: loads {self.args.loads}, {files}")
         else:
-            say(f"run: {self.args.traffic} {self.args.hours} h, daemon {self.daemon}")
+            say(f"run: {self.args.traffic} {self.args.hours} h, {files}")
+            if self.place is None:
+                say(f"the address of the window is not read: {self.no_place}")
         await self.first_use()
         await self.reading("first")
         await self.warm_up()
@@ -933,6 +1224,9 @@ def main() -> int:
     parser.add_argument("--reference", metavar="OUTPUT")
     parser.add_argument("--warm-calls", action="store_true")
     parser.add_argument("--soak", type=int, metavar="GROWTH")
+    parser.add_argument("--driver", default=ROOT / "build/MCP9X.VXD", metavar="FILE")
+    parser.add_argument("--map", default=ROOT / "build/MCP9XVXD.map", metavar="FILE")
+    parser.add_argument("--no-window", action="store_true")
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--hours", type=float)
     what.add_argument("--loads", type=int, metavar="COUNT")
