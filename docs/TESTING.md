@@ -9890,13 +9890,13 @@ request is sent to the reset that the emulator counts. "The disk at the reset"
 is a copy of the two disk images that the tool makes when the emulator counts
 the reset; 86Box writes a sector to the image when the guest writes it.
 
-The runs have the driver `341b5b8c`, except those of "The recovery ladder",
-which have the driver `0809aad6` or a test build of its source. All runs use
-the debug build of the daemon, except two runs that use the release build.
-Three kinds of test builds of the driver exist (`src/vxd/reset.c`,
-`src/vxd/pulse.asm`): `MCP9X_VXD_HANG` replaces the flush of one unit by a wait
-that does not end (with the value 1 the thread waits for a semaphore and the
-other threads run, with the value 2 it stays in a loop),
+The runs have the driver `341b5b8c`, except those of "The recovery ladder" and
+of "The wait before the first call", which have the driver `0809aad6` or a test
+build of its source. All runs use the debug build of the daemon, except two
+runs that use the release build. Three kinds of test builds of the driver exist
+(`src/vxd/reset.c`, `src/vxd/pulse.asm`): `MCP9X_VXD_HANG` replaces the flush
+of one unit by a wait that does not end (with the value 1 the thread waits for
+a semaphore and the other threads run, with the value 2 it stays in a loop),
 `MCP9X_VXD_NOTIMER_ARM` and `MCP9X_VXD_NOTIMER_UNIT` let the driver get no
 time-out for the first call or from one unit on, and `NOPULSE` writes a command
 that pulses no line.
@@ -10011,13 +10011,16 @@ case was not as expected on both.
 | the check of the length | `refused` | detected: the answer is not `MCP9X_E_BAD_ARGS` |
 | the log line and the busy flag after a reset that failed | `nopulse` | detected, each |
 | the wait of 500 ms before the first call | `plain` | not detected: reset after 816 and 879 ms, all 14 readings as expected |
+| the same, with `Sleep(0)` in its place and the test driver without a time-out for unit 2 | `delay` | detected: reset after 10 and 11 ms ("The wait before the first call") |
 
-The wait of 500 ms therefore has no test. Its purpose is that the response
-reaches the client before the machine is reset; on the bench the response
-arrived without it. One more rule has none: the flag of `pulse.asm` for a
-time-out whose callback runs between the service that sets it and the store of
-its handle. No test of this series can place a time-out in those few
-instructions.
+The case `plain` does not show the wait of 500 ms: without the wait the reset
+still came 816 and 879 ms after the request, above the lower limit of the
+reading (400 ms). The case `delay` shows it ("The wait before the first call").
+The purpose of the wait is that the response reaches the client before the
+machine is reset; on the bench the response arrived without it, in `plain` and
+in `delay`. One rule has no test: the flag of `pulse.asm` for a time-out whose
+callback runs between the service that sets it and the store of its handle. No
+test of this series can place a time-out in those few instructions.
 
 ### The recovery ladder
 
@@ -10047,25 +10050,30 @@ the mode restart with force gets `MCP9X_E_UI_STALLED`.
 | 95 retail | 19 of 19, 767 ms | 21 of 21, 809 ms |
 | 98 SE | 19 of 19, 833 ms | 21 of 21, 863 ms |
 
-Two control builds of the daemon were run on both systems:
+Three control builds of the daemon were run on both systems:
 
 | Build | Case | Result |
 | :--- | :--- | :--- |
 | the `hard-reset` thread waits until the soft reset has returned | `aftersoft` | detected on both: the daemon accepts the hard reset, and no reset comes in the 80 s that the tool waits |
 | during a stall the `net` thread does not take the request of the mode `hard` itself: the request goes to `route()` like the other modes, and `route()` refuses a request for the `ui` worker during a stall | `stalled` | detected on both: the request gets `MCP9X_E_UI_STALLED` |
+| the `reset` thread does the work of the hard reset: it waits for the event of the hard reset too and makes the two calls of the driver, and the `hard-reset` thread only sleeps | `plain` | passes on both: 14 of 14 readings as expected, the reset after 1107 and 1137 ms |
+| the same | `aftersoft` | detected on both: the daemon accepts the hard reset, and no reset comes in the 80 s that the tool waits |
+| the same | `ladder` | detected on both: the same |
 
 The Phase 4 list of `PLAN.md` asks for a control build that hands the hard
-reset to the `reset` thread. The first control build does not move the hard
-reset to another thread. It keeps the `hard-reset` thread and makes it wait
-until a flag of the daemon shows that the soft reset has returned. The `reset`
-thread stays in `ExitWindowsEx` while Notepad asks. A hard reset that is handed
-to that thread would therefore start only when the call returns, and the
-control build waits for the same moment. That the build which the list asks for
-would behave like the first control build is a conclusion from the code and was
-not measured. By the code, a build that hands the hard reset to the `reset`
-thread and also checks the busy flag of the soft reset for it would answer the
-hard reset with `MCP9X_E_BUSY`. It would then fail the test at the reading of
-that answer and not at the reading of the reset.
+reset to the `reset` thread. The third control build is that build (user
+decision, 2026-12-25). Its `net` thread accepts the request as in the product,
+and its `reset` thread makes the calls of the driver. A hard reset alone resets
+the machine with it. After a soft reset that has not returned, the `reset`
+thread stays in `ExitWindowsEx` while Notepad asks: the daemon answers the hard
+reset with `MCP9X_OK`, and no reset comes, without `HANG16.EXE` and with it. In
+these four runs the readings before the hard reset were as with the right
+build. The first control build keeps the `hard-reset` thread and makes it wait
+until a flag of the daemon shows that the soft reset has returned; it was run
+before the third one was made, and it fails at the same reading. A build that
+hands the hard reset to the `reset` thread and also checks the busy flag of the
+soft reset for it would, by the code, answer the hard reset with
+`MCP9X_E_BUSY`; no such build was made.
 
 The runs of this section have the driver `0809aad6`, which also has the sector
 writes, except the four runs of `ownerclose` and `notimer` in the table below;
@@ -10089,6 +10097,42 @@ their cases (`4b3cb558` and `b02f643c`). Three first runs of `ownerclose`,
 | `notimer`, unit 2 | 513 ms | 530 ms |
 | `unload` | no reset in 75 s | no reset in 75 s |
 
+### The wait before the first call
+
+The `hard-reset` thread waits 500 ms before its first call of the driver, so
+that the `net` thread can send the response first. The case `delay` of the tool
+tests this wait. It needs the test build of the driver that gets no time-out
+for unit 2 (`MCP9X_VXD_NOTIMER_UNIT=2` with `MCP9X_VXD_HANG=1`, the driver
+`b02f643c`, which the `notimer` runs of "The recovery ladder" had): that driver
+resets without a flush of a volume, so the time from the request to the reset
+is that of the daemon. The tool writes no file before the request. Its
+readings:
+
+* the response to the request arrives with the status `MCP9X_OK`;
+* the reset comes 450 to 5000 ms after the request;
+* on the disk at the reset the chain of the log is as long as its size needs,
+  and the log ends with "reset: the driver resets the machine".
+
+The lower limit of 450 ms is the user's (2026-12-25): the wait less 50 ms, to
+allow for the clock of Windows 95, whose readings were multiples of 55 ms in
+one measurement ("Phase 4, step 3", "The flush itself"). The case was run on 95
+retail and on 98 SE with the daemon of the product and with a control build
+that has `Sleep(0)` in place of the wait:
+
+| Daemon | 95 retail | 98 SE |
+| :--- | :--- | :--- |
+| the daemon of the product | 4 of 4 readings as expected; the reset after 509 ms | 4 of 4; 521 ms |
+| control build with `Sleep(0)` | the reset after 10 ms, not as expected; the 3 other readings as expected | the reset after 11 ms, not as expected; the 3 others as expected |
+
+The control build is detected by the time alone: its response arrived, and its
+log was whole on the disk at the reset. With the same daemon of the product and
+the driver of the product (`0809aad6`), the case `plain` was run again on both
+systems: 14 of 14 readings as expected, among them the response with `MCP9X_OK`
+and the last line of the log on the disk at the reset; the reset came after
+1107 and 1151 ms. So the limit of 450 ms is measured with the daemon of the
+product and a test build of the driver, and the two other readings also with
+the driver of the product.
+
 ### The log on a FAT16 volume after a reset by the time-out
 
 On 95 OSR2 Polish, where C: is a FAT16 volume, the first run of `first` could
@@ -10105,14 +10149,15 @@ readings as expected. Not a finding about the driver or the daemon.
 
 After a reset the emulated network card of the bench can stay without
 interrupts while Windows runs ("Phase 4: starts that stop at the logo, and
-starts without the network"). The tool recognizes that state: no daemon
-listens after the reset, the screen shows the desktop, and `tools/picstate.py`
-names the interrupt line of the card "lost". It then prints a line "BENCH" and
-ends with the exit status 4; after one cold start of the emulator
-`--resume MARK` makes the checks of the next run of Windows. Such a run counts
-for the reset and for the disk at the reset. Any other missing connection is a
-reading that is not as expected. In the 131 runs of this series and in the 22
-runs of "The recovery ladder" the state did not occur.
+starts without the network"). The tool recognizes that state: no daemon listens
+after the reset, the screen shows the desktop, and `tools/picstate.py` names
+the interrupt line of the card "lost". It then prints a line "BENCH" and ends
+with the exit status 4; after one cold start of the emulator `--resume MARK`
+makes the checks of the next run of Windows. Such a run counts for the reset
+and for the disk at the reset. Any other missing connection is a reading that
+is not as expected. In the 131 runs of this series, in the 28 runs of "The
+recovery ladder" and in the 6 runs of "The wait before the first call" the
+state did not occur.
 
 ## Phase 4: sectors of physical disks, the writes (2026-12-25)
 
