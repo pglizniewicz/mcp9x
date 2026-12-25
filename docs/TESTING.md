@@ -9162,62 +9162,218 @@ allocates, and that each protection is needed.
 
 ### The comparison with the memory of the emulator
 
-`tools/physmem_run.py` reads the memory of the guest twice: with the commands
-of the daemon, and through the automation socket of 86Box, which does not
-depend on Windows. Start it for a guest whose daemon has loaded the driver,
-with `Driver=1` and `PhysMem=1` in `MCP9X.INI`:
+`tools/physmem_run.py` reads the memory of the guest with the commands of the
+daemon and through the automation socket of 86Box, which does not depend on
+Windows. Start it for a guest whose daemon has loaded the driver, with
+`Driver=1` and `PhysMem=1` in `MCP9X.INI`:
 
     ~/sw/86box/tools/vmnet.sh exec uv run --project bridge python \
         tools/physmem_run.py --guest 10.0.9.98 --vm win98se-p55t2p4-mcp9x
 
-The docstring of the tool lists its five steps. RAM changes while Windows runs.
-A byte is compared only when the emulator returned the same value before and
-after the read of the daemon, and a byte that differs is compared again, up to
-four times.
+The docstring of the tool lists its five steps and the checks of each step.
 
-A byte that differs in all five attempts is not an error by itself: memory that
-a call uses changes during every call. The criterion was changed twice after
-the first trials on Windows 98, and it was not changed after the trials of the
-table began:
+RAM changes while Windows runs, and a call of the driver changes memory
+itself: its stack, the buffer of the driver, and the buffers of the daemon and
+of the network that hold the answer. A comparison of the RAM of a running
+system with the emulator therefore has differences with a right driver too.
+The criterion is three counts that have no such differences. Each must be 0,
+without a tolerance (user decision, 2026-12-25):
 
-* step 1 and step 2: at most 1 of 1000 bytes differs in every attempt, and no
-  page has 1024 or more such bytes; the areas of the ROMs do not differ;
-* step 3: no read of a page that a program holds differs, in at least 500
-  reads;
-* step 4: no wrong answer about the memory of the system.
+1. **All RAM, with a test build of the driver.** A driver that is built with
+   `MCP9X_VXD_GATE` turns the interrupts off before it copies a part of a read
+   from its window, and then waits in a loop. The tool, started with `--gate`,
+   finds the waiting thread, reads the same part from the emulator and lets
+   the driver go on. The count is the bytes of the answers that differ from
+   the bytes that the emulator had at the moment of the copy, in all RAM
+   (step 1) and in ranges with random addresses and lengths (step 2).
+2. **The ROM areas, with the driver of the product.** The tool reads C0000h
+   (32 KB, with the flag for device memory) and F0000h (64 KB) 50 times each,
+   every time after a read of another address. The count is the bytes that
+   differ from the emulator.
+3. **Pattern pages, with the driver of the product.** `MEMHOLD.EXE` holds 1024
+   pages, and no two of them have the same 32-bit value at the same offset.
+   The tool finds their frames in the memory of the emulator. For 25 s it
+   reads ranges of 1 byte to 64 KB that begin and end anywhere inside runs of
+   frames that are adjacent in physical memory, each after a read of another
+   address. The window of the driver has 4 pages, so the driver copies a long
+   range in several parts. The count is the reads with a byte that differs
+   from the pattern.
 
-The runs of the table have the driver `f16fd7dc` (the first 8 digits of the
-SHA-256 of the file). In step 2 no page had more than 25 such bytes, and the
-areas C0000h and F0000h of the ROMs were equal on every system.
+For each of these lines of the build that it runs with, the tool prints
+`PASS`, `FAIL` or `NOT JUDGED`. Its exit status is 0 only when each of them has
+`PASS` and every other check of the steps was as expected. The other checks
+are about what was read (the share of the RAM, the number of reads), the
+addresses that the driver refuses, the write command, the command for the
+memory of the system and the time of a read.
 
-| System | Step 1, all RAM: bytes that differed five times | The most in one page | Step 2, random ranges: bytes that differed five times | Step 3: reads of a held page that differed | Step 4: equal and wrong answers |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| 95 retail | 1101 of 33143967 | 378 | 17 of 4031400 | 0 of 1615 | 275 and 0 |
-| 95 OSR2 | 912 of 33060037 | 381 | 15 of 4038965 | 0 of 1642 | 342 and 0 |
-| 95 OSR2 Polish | 930 of 33057180 | 382 | 16 of 4046578 | 0 of 1642 | 345 and 0 |
-| 98 (4.10.1998) | 851 of 66652980 | 339 | 57 of 4038720 | 0 of 1630 | 314 and 0 |
-| 98 SE | 880 of 66661193 | 345 | 15 of 4038661 | 0 of 1634 | 305 and 2 |
-| 98 SE Polish | 850 of 66646603 | 340 | 26 of 4038679 | 0 of 1500 | 306 and 0 |
-| Me | 1001 of 133662160 | 348 | 0 of 3850036 | 0 of 1762 | 309 and 0 |
+The code of the test build is in `src/vxd/mem.c` under `MCP9X_VXD_GATE`, and
+the file of the driver of the product has none of it. The test build is made
+with the flags of the `Makefile` and that definition:
 
-On every system the 14 tests of `test_mem.py`, `test_ioseq.py` and
-`test_driver.py` that ran in the same start passed.
+    rm -rf obj/vxd build/MCP9X.VXD
+    make vxd VXDCFLAGS="-q -bt=windows -zl -4r -s -os -wx -we -d0 -dMCP9X_VXD_GATE"
 
-On Windows 98 SE step 4 returned two answers that the tool counts as wrong, so
-the criterion of that step was not met there. Neither is an error of the
-driver:
+The daemon reads one byte at F0000h through the driver when it starts, and the
+test build waits in that read too. `tools/physmem_run.py --gate --start-gate`
+lets it go on. The run itself has `--gate --steps 1,2,3`; the steps 4 and 5 do
+not run with a test build.
 
-* The page FF802000h belongs to the page tables of the current process. Windows
-  maps them from FF800000h on. The emulator was asked while another process ran
-  and returned the tables of that one. In a check on Windows 98 the daemon read
-  its own entry of the page directory and then the page. The 5 pages that were
-  present were equal to the pages that the entries name, in three reads each,
-  and at another moment the emulator returned another entry for each of them.
-  After this check, `tools/physmem_run.py` was changed to leave out these
-  pages.
-* The byte 01021004h changes during every call. The emulator returned 01 in 400
-  of 400 samples without a call, and in 386 of 400 samples during calls it
-  returned 02, the value that the driver returns.
+The first line shows what the test build copies. The driver of the product
+copies with the interrupts on. Its mapping, its copy and its removal of the
+mapping are the same lines of the source.
+
+**The series of 2026-12-25.** Each of the seven systems was started once with
+the driver `48638919` and once with its test build `4351d4e6` (the first 8
+digits of the SHA-256 of the file). `48638919` is the build before the hard
+reset and the writes of sectors were added; `src/vxd/mem.c` is the same in the
+driver `0809aad6`, which has both. The table has the readings of these runs.
+
+| System | Line 1, test build, all RAM: bytes that differ of the bytes compared | Line 1, test build, random ranges | Line 2, driver of the product: bytes of the ROM areas that differ in 100 reads | Line 3, driver of the product: reads of pattern pages that differ |
+| :--- | :--- | :--- | :--- | :--- |
+| 95 retail | 0 of 33222656 | 0 of 3981476 | 0 | 0 of 862 |
+| 95 OSR2 | 0 of 33222656 | 0 of 3981476 | 0 | 0 of 880 |
+| 95 OSR2 Polish | 0 of 33218560 | 0 of 4047011 | 0 | 0 of 874 |
+| 98 (4.10.1998) | 0 of 66772992 | 0 of 4038808 | 0 | 0 of 745 |
+| 98 SE | 0 of 66727936 | 0 of 4038808 | 0 | 0 of 716 |
+| 98 SE Polish | 0 of 66772992 | 0 of 4038808 | 0 | 0 of 866 |
+| Me | 0 of 133791744 | 0 of 3850392 | 0 | 0 of 909 |
+
+All three counts were 0 on the seven systems, and every other check of these
+14 runs was as expected. The tool of these runs made the same readings and
+printed no verdict lines; it counted the bytes apart of the steps 1 and 2 as
+not expected, so the seven runs with the driver of the product ended with the
+status 1. On Windows 95 retail and Windows 95 OSR2 the tool left out one
+random range with the test build, because the range touches the driver's own
+pages, so step 2 compared 65535 bytes fewer there. The test build had no ROM
+byte and no read of a pattern page that differed either (0 of 1577 to 1663
+reads). With the driver of the product, the 14 tests of `test_mem.py`,
+`test_ioseq.py` and `test_driver.py` that ran in the same start passed on
+every system. The pattern pages were in 4 to 64 runs of adjacent frames, the
+longest of 341 to 920 pages, and 206 to 264 of the reads of each system were
+longer than two windows.
+
+**Control builds.** Four drivers with one wrong change each in
+`src/vxd/mem.c` show what the lines detect. Each ran with the steps 2 and 3
+in three starts of Windows 95 retail and three of Windows 98 SE, with another
+seed in each start, and so did the right driver. On Windows 98 SE the five
+runs of the second seed ended with an error of the tool, which did not skip a
+random range that the driver refuses, and were repeated with the corrected
+tool. The table has the six starts of each driver that ran to the end.
+
+| Build | The change | Line 2: bytes of the ROM areas that differ | Line 3: reads of pattern pages that differ | Line 1 with a test build of the control, all RAM |
+| :--- | :--- | :--- | :--- | :--- |
+| the right driver | none | 0 in 6 starts | 0 of 844 to 991 in 6 starts | 0, in the table above |
+| control `c-frame` | a part whose first page has a number that ends in 63 of 64 is mapped one frame too high | 0 in 6 starts | 27 to 38 of 809 to 973 | 4082 bytes on 95 retail, 3991 on 98 SE |
+| control `c-noincr` | every page of a part is mapped to the first frame of the part | 3306800 on 95 retail, 3576800 on 98 SE, in every start | 623 to 687 of 821 to 960 | 8619270 bytes on 95 retail, 23298659 on 98 SE |
+| control `c-offset` | the offset of the address in its page is lost | 0 in 6 starts | 850 to 960 of 860 to 998 | not run |
+| control `c-stale` | every 64th part is not copied, so the answer has the bytes of the part before | 47200 to 95118 | 27 to 38 of 791 to 992 | not run |
+
+The pattern pages detected each of the four control builds in each of its
+six starts. The ROM areas detected the control builds `c-noincr` and `c-stale`
+in every start, and `c-frame` and `c-offset` in none: the parts of these two
+areas do not begin at a page whose number ends in 63 of 64, and they begin at
+the start of a page. With the control build `c-offset` the tool also counted 9
+to 18 reads of a start as reads of a page that had moved; these were wrong
+reads of that driver too.
+
+**The driver `0809aad6`.** On 2026-12-25 the tool ran on the Polish Windows
+95 OSR2 with the driver `0809aad6`, with its test build `daad8be4`, and with
+the four control builds of the same source, in one start each. The control
+builds ran the steps 2 and 3.
+
+| Driver | Line 1 | Line 2 | Line 3 | Exit status |
+| :--- | :--- | :--- | :--- | :--- |
+| `0809aad6`, the driver of the product | not part of the run | PASS: 0 bytes in 100 reads | PASS: 0 of 875 reads | 0 |
+| `daad8be4`, its test build | PASS: 0 of 33218560 bytes in all RAM, 0 of 3981475 in the random ranges | not part of the run | not part of the run | 0 |
+| `c-frame` (`5b060deb`), a control build | not part of the run | PASS: 0 bytes | FAIL: 28 of 886 reads | 1 |
+| `c-noincr` (`0f829994`), a control build | not part of the run | FAIL: 3557650 bytes | FAIL: 643 of 850 reads | 1 |
+| `c-offset` (`1a7b6513`), a control build | not part of the run | PASS: 0 bytes | FAIL: 869 of 879 reads | 1 |
+| `c-stale` (`6b42b27a`), a control build | not part of the run | FAIL: 77505 bytes | FAIL: 30 of 885 reads | 1 |
+
+In the runs with the driver of the product and with its test build every
+other check was as expected. The test build had no ROM byte and no read of a
+pattern page that differed (0 of 1663 reads). With the driver of the product,
+step 1 had 114827 live bytes in 100 pages and 18809 bytes apart in the first
+round in 46 pages, and step 4 had 341 equal answers and none apart. For the
+driver `0809aad6` the three lines were read on this one system; the seven
+systems of the series had the driver `48638919`.
+
+**Statistics.** With the driver of the product the tool also compares the RAM
+of the running system in the steps 1 and 2: a read of the driver, a read of
+the emulator, a second read of the driver. A byte is live when the two reads
+of the driver differ, and apart when they agree and the emulator has another
+value. A block with bytes apart gets four more rounds. The tool prints these
+bytes with their pages, linear addresses and classes. They are no part of the
+criterion and have no limit. The product runs of the series had these counts:
+
+| System | Step 1: bytes read | Live: bytes and pages | Apart in the first round: bytes and pages | Apart in all five rounds: bytes and pages | Step 2: bytes read | Live | Apart in the first round | Apart in all five rounds |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 95 retail | 33222656 | 56010 in 73 | 34408 in 46 | 34330 in 45 | 4047011 | 1718 in 4 | 16 in 4 | 12 in 3 |
+| 95 OSR2 | 33222656 | 119186 in 91 | 27505 in 52 | 26880 in 46 | 4047011 | 3238 in 13 | 9298 in 11 | 8949 in 11 |
+| 95 OSR2 Polish | 33218560 | 58378 in 93 | 19858 in 49 | 17415 in 42 | 4047011 | 303 in 10 | 65 in 8 | 65 in 8 |
+| 98 (4.10.1998) | 66772992 | 62496 in 94 | 30395 in 62 | 29832 in 58 | 4038808 | 25811 in 16 | 187 in 12 | 168 in 10 |
+| 98 SE | 66727936 | 69162 in 100 | 26099 in 57 | 22691 in 51 | 4038808 | 16383 in 9 | 4072 in 3 | 3572 in 2 |
+| 98 SE Polish | 66772992 | 65083 in 88 | 25482 in 62 | 22664 in 55 | 4038808 | 560 in 14 | 107 in 3 | 107 in 3 |
+| Me | 133791744 | 17023 in 83 | 7824 in 59 | 5602 in 47 | 3850392 | 390 in 4 | 0 | 0 |
+
+The live bytes were 0.013 % to 0.359 % of the bytes read in step 1. In step 2
+they were 0.001 % to 1.157 % of the bytes read, in the 7 runs of the table and
+the 6 control runs of the right driver. On Windows 95 retail one block of step
+1 had more than 16 KB apart and got one round; it has 22493 of the 34330 bytes
+that the table has as apart in all five rounds.
+
+The tool gives each page a class. One class is a page that holds bytes of the
+answer at another place than their own after the answer was sent; the other
+classes come from the page tables. The bytes apart of the first round of step
+1 were in these classes, as pages and bytes:
+
+| System | Holds bytes of the answer | Arena of the system | Private arena of the daemon | Shared arena | Page table | First 4 MB | No linear address |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 95 retail | 11 and 28841 | 24 and 4955 | 4 and 498 | 0 | 2 and 30 | 4 and 21 | 1 and 63 |
+| 95 OSR2 | 10 and 22940 | 26 and 3338 | 3 and 492 | 0 | 2 and 30 | 7 and 39 | 4 and 666 |
+| 95 OSR2 Polish | 9 and 18388 | 28 and 838 | 4 and 503 | 0 | 2 and 33 | 4 and 23 | 2 and 73 |
+| 98 (4.10.1998) | 19 and 28035 | 27 and 1310 | 5 and 574 | 0 | 2 and 42 | 3 and 21 | 6 and 413 |
+| 98 SE | 11 and 24171 | 35 and 1209 | 5 and 573 | 0 | 2 and 63 | 3 and 15 | 1 and 68 |
+| 98 SE Polish | 12 and 23725 | 35 and 802 | 5 and 577 | 1 and 184 | 2 and 60 | 4 and 22 | 3 and 112 |
+| Me | 4 and 5257 | 41 and 1266 | 5 and 587 | 1 and 2 | 2 and 74 | 2 and 19 | 4 and 619 |
+
+The page tables are those of the worker of the daemon, which the tool found
+as the current process in each of these runs. A page that only another
+process has in its private arena has no linear address in these tables.
+
+The classes of step 2 are not used: a range that does not begin at the start
+of a page puts a piece of the answer on two pages, and the tool marks only the
+lower one as a page that holds bytes of the answer. Step 2 counts the bytes
+that were compared, and its ranges overlap, so a page can have more than 4096
+of them. Step 1 rests on one start of each system. With the test build, 52006
+to 115053 bytes in 85 to 125 pages of step 1 had another value after the
+answer than at the moment of the copy.
+
+These counts do not tell a right driver from a wrong one. In step 2 the right
+driver had 2 to 13842 bytes apart in the first round, the control build
+`c-frame` 33 to 72993 and the control build `c-stale` 5 to 11596.
+
+**The steps 4 and 5.** Step 4 reads 64 bytes at each of 400 random linear
+addresses of the arena of the system with the command for the memory of the
+system. The tool translates the addresses with the page tables, which it
+reads from the emulator. Its check is that more than 100 answers equal the
+bytes of the emulator. In the seven product runs of the series 279 to 342
+answers were equal, and none differed while the emulator had the same bytes
+before and after the call. The tool prints the number of such answers as a
+statistic, because a right driver can have them:
+
+* The byte 01021004h of Windows 98 SE changes during every call. The emulator
+  returned 01 in 400 of 400 samples without a call, and in 386 of 400 samples
+  during calls it returned 02, the value that the driver returns. An earlier
+  version of the tool, which has the same step 4, met this byte in one of two
+  runs with the right driver on 2026-12-25.
+* The page FF802000h belongs to the page tables of the current process.
+  Windows maps them from FF800000h on. The emulator was asked while another
+  process ran and returned the tables of that one. In a check on Windows 98
+  the daemon read its own entry of the page directory and then the page. The 5
+  pages that were present were equal to the pages that the entries name, in
+  three reads each, and at another moment the emulator returned another entry
+  for each of them. The tool leaves these pages out.
 
 A second measurement used places of Windows 98 SE where the driver returned one
 value and the emulator another one, the same two values in six reads. The
@@ -9234,10 +9390,9 @@ Windows had changed the memory of the last three places before the samples, so
 these three show nothing about the driver. The comparison uses the first byte
 of each place.
 
-The trial was repeated on Windows 98 SE and on Windows 98 with the corrected
-tool and the driver `48638919`. No answer of step 4 was wrong, and all criteria
-were met. The byte 01021004h can still be counted as wrong in another run,
-because the tool compares it when a random address falls on its page.
+Step 5 reads 256 bytes at F0000h 3000 times. Every read returned the bytes of
+the first one, and the median time of the last tenth of the reads was less
+than twice that of the first tenth plus 1 ms, on the seven systems.
 
 ### Programs that end during a call
 
