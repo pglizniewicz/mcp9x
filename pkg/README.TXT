@@ -190,6 +190,12 @@ server at every start:
  * The first Windows 95 can show the question "Do you want to see
    future DHCP messages?" and wait for an answer. In a test the daemon
    did not start before a key was pressed.
+  * If MCP9X.INI has a Bind line, the daemon waits until the machine
+   has the address of that line, and only then listens. /install does
+   not wait: when the machine does not have that address, it stops
+   the daemon that it started and reports the Winsock error 10049.
+   With Log=1, MCP9X.LOG has the line "net: cannot listen yet,
+   Winsock error 10049" while the daemon waits.
 
 A fixed address does not help when the network card or its driver does
 not work after the reset. The machine then cannot be reached, whatever

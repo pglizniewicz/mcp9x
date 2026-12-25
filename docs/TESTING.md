@@ -4686,7 +4686,9 @@ the time:
 
 (This chapter quotes the texts of the build that its measurements used.
 The first daemon of Phase 4 has other wordings for four of them; they are
-in `PLAN.md`, Phase 4.)
+in `PLAN.md`, Phase 4. Since 2026-12-25 the worker writes one more state,
+"later", for the error 10049 and does not end (`PLAN.md` 4.1.1); `/install`
+still returns 4.)
 
 The cause and the next step are two paragraphs of the box. The next step
 for a port in use names the line under `[mcp9x]` because `MCP9X.INI` has
@@ -9021,7 +9023,9 @@ the guest had no network during the start: the network port of the VM was
 removed from the network bridge of the host, and it was added again 60 s after
 the desktop appeared. The daemon was a debug build with `Driver=0`, of commit
 `5c55f87` on Windows 95 retail and a build from before that commit on Windows
-98 SE. `Bind` was the address of the guest.
+98 SE. `Bind` was the address of the guest. A worker of these daemons ends when
+`bind()` fails with the error 10049. "The worker that waits for the address"
+has the trials with the daemon that waits.
 
 The times of the table are emulated seconds after the start of the VM. The
 daemon was asked for the first time when the network was back, so 97, 99 and
@@ -9062,6 +9066,72 @@ on Windows 95 retail.
   pressed, 10 minutes after the start of Windows. The rows of Windows 95 retail
   without a lease are from a guest on which this question had been answered
   with "No" once.
+
+### The worker that waits for the address
+
+The daemon was changed on 2026-12-25 (`PLAN.md` 4.1.1): a worker whose `bind()`
+fails with the error 10049 does not end. It tries again every 2 s until it
+listens, is told to stop, or gets another error of `bind()`. The cases of this
+section ran with a debug build of that daemon, the right build (file
+`ab7c317c`; its `src/daemon/net.c` differs from the committed file in a comment
+only), with `Bind` set to the address of the guest, without the driver and with
+the delivered `MaxRestarts`. The control build has one changed line in
+`src/daemon/net.c`: it treats no error of `bind()` as a sign that the address
+will come later, so its worker ends with the error 10049.
+
+The times are emulated seconds after the start of the VM, as in the first
+table. The script that runs a case asks the daemon again 1 s after each failed
+try, and a try takes up to 2 s. In the second row the guest stayed on the
+network, and the answers of the DHCP server to the guest were dropped until 348
+s after the start, which was 300 s after the desktop appeared. In the third and
+the fourth row the script asked the daemon for the first time when the desktop
+had appeared, so the times of 26 and 38 s are upper limits. In the sixth row
+the guest was off the network until 102 s after the start, and the script asked
+the daemon for the first time then. The saved states of the third and the
+fourth row are those of the rows "kept" of the first table. In the runs of
+these two rows the guests asked the server for a new lease during the start
+(DHCPDISCOVER). In two runs of 2026-12-24 with the same saved states and the
+network connected, which are not in the first table, they had renewed the old
+lease (DHCPREQUEST only). The lease of the saved state of Windows 98 SE had
+ended at 09:51 on 2026-12-25; the DHCP server of the bench gives leases of 12
+hours.
+
+| System | Build | Lease of the saved state | Network | DHCP lease came after | Daemon answers after | Starts of a worker | Log lines "cannot listen yet" |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 98 SE | right build | none | disconnected, connected again 60 s after the desktop | 348 s | 349 s | 1 | 1 |
+| 98 SE | right build | none | connected, DHCP answers dropped until 300 s after the desktop | 354 s | 354 s | 1 | 1 |
+| 98 SE | right build | expired | connected | 26 s | 26 s | 1 | 0 |
+| 95 retail | right build | expired | connected | 38 s | 38 s | 1 | 0 |
+| 95 retail | right build | none | disconnected, connected again 60 s after the desktop | 339 s | 339 s | 1 | 1 |
+| 95 retail | right build | kept | disconnected, connected again 60 s after the desktop | no DHCP message before the answer | 102 s | 1 | 0 |
+| 98 SE | control build | none | disconnected, connected again 60 s after the desktop | 356 s | never | 21 | 0 |
+
+* In the three starts without a lease the log of the right build has one line
+  "net: cannot listen yet, Winsock error 10049" and one line "net: listening on
+  port 9800". The second line follows 302 s and 308 s after the first on
+  Windows 98 SE and 295 s after it on Windows 95 retail. No log has a line
+  "worker: exit code". The daemon answered at most 1 s after the script saw the
+  lease.
+* In the starts of the third and the fourth row each log has the line "net:
+  listening on port 9800" (at the ticks 15950 and 9936) and no line "cannot
+  listen yet": the worker did not have to wait for the address.
+* The control build behaved like the daemons of the first table: 21 workers
+  ended with the error 10049 (exit code 79), and no daemon ran when the lease
+  came.
+* The start of the fifth row used the saved state of Windows 95 retail without
+  a lease in which Windows does not show its question about DHCP messages. A
+  first try on that system used a saved state whose lease had run out in the
+  meantime, and it gave no result: Windows showed its question, no lease came
+  while the script watched, and the daemon did not answer in that time. Its log
+  begins at the tick 493340.
+* In the start of the sixth row Windows 95 retail had kept its lease, which it
+  had taken about a minute earlier, in the start that made the saved state. The
+  log has the line "net: listening on port 9800" 0.2 s after the start of the
+  worker (ticks 13458 and 13678), while the guest was off the network, and no
+  line "cannot listen yet". The daemon answered at the first try after the
+  network was connected again, and the DHCP server of the bench logged no
+  message of the guest before that answer. On Windows 98 SE the right build was
+  not measured with a lease that Windows kept.
 
 ## Phase 4, step 4: physical memory (2026-12-24)
 
@@ -9280,6 +9350,153 @@ probably comes from the data traffic of the daemon. In each of the three runs
 the address of the reservation changed once in the first 10 minutes, so this
 change does not need a call of the driver either.
 
+### Which memory grows
+
+Four more runs on the Polish Windows 98 SE (2026-12-25) examined which counters
+of Windows include the locked pages of the table above. Each ran for 30 minutes
+from a new start with the driver loaded: one with one ping every 10 s, one with
+pings of 4 bytes, one with pings that have the lengths of the calls, and one
+with the calls of the driver. Every run, including the runs with pings, makes
+about 14 calls of the driver at its start and at its end, because the tool
+looks for the top of the RAM and saves 16 bytes. Each reading also sends
+requests of its own. The readings were taken 1 s and 3 s after the start of the
+tool and then every 5 minutes. At each reading a script of the bench read the
+probe driver, then the counters of the memory manager that Windows offers in
+the registry under `HKEY_DYN_DATA\PerfStats`, and then started a small program
+on the guest (`PROCMEM.EXE`) that counted the committed pages and the heap
+bytes in use in the private memory of the two processes of the daemon. The page
+columns of the table give the change from the second reading to the last:
+
+| Run | Requests of the run | Locked pages | Locked pages outside the disk cache (`cpgLockedNoncache`) | Pages of the disk cache (`cpgDiskcache`) | Committed pages of the worker (value at each reading, not the change) |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| One ping every 10 s | 179 | +11 | +1 | +10 | 1188 at every reading |
+| Pings of 4 bytes | 2630380 | +11 | +1 | +10 | 1188 at every reading |
+| Pings with the lengths of the calls | 204392 | +105 | +95 | +10 | 1188 at every reading |
+| Calls of the driver | 396828 | +77 | +67 | +10 | 1188 at every reading |
+
+* The private memory of the two processes of the daemon did not grow in these
+  runs. The worker has 1188 committed pages at every reading of the four runs
+  and between 22380 and 22900 heap bytes in use; the supervisor has 765 pages
+  and 6608 bytes at every reading.
+* Every run has 10 more pages of disk cache at the last reading than at the
+  second. All 10 are there at the reading taken 5 minutes after the start.
+* In the run with one ping every 10 s and in the run with pings of 4 bytes the
+  locked pages outside the disk cache grew by 1, although the second of these
+  runs made 2.6 million requests. They grew by 95 pages with the pings that
+  have the lengths of the calls and by 67 pages with the calls of the driver.
+  At every reading the growth in the run with the calls was smaller than in the
+  run with these pings, so the two runs show no growth that is specific to the
+  driver.
+* In these two runs the count still changed at the last readings. The count
+  outside the disk cache was 702 at the second reading and 754, 757, 759, 789,
+  805 and 797 at the six later ones with the pings; with the calls it was 707
+  and then 748, 761, 763, 769, 771 and 774.
+* In the earlier runs (table above), the pings with the lengths of the calls
+  and the calls of the driver added 68 and 69 locked pages in 30 minutes, and
+  in these runs they added 105 and 77. One run of each kind does not give the
+  size of the growth.
+* The additional pages of these two runs are locked and outside the disk cache.
+  The committed pages that Windows counts (`cpgCommit`) grew by 100 and by 71
+  in these two runs and by 6 in each of the other two, and those of the two
+  processes of the daemon did not change, so these pages are probably not in
+  the private memory of the daemon. Which component of Windows holds them was
+  not measured: the shared memory and the other processes were not counted.
+
+### Memory that a load and unload of the driver adds
+
+On Windows 98 SE `tools/memleak_run.py --loads` made with each of three drivers
+one run of 2000 loads and unloads and one of 4000, each in two halves with a
+reading after each half (2026-12-25): the driver of the reset series
+(`341b5b8c`), the driver with the sector writes (`0809aad6`) and the skeleton
+of commit `fe1931a`, which has only the version query. No command of these
+three drivers is called in these runs, and the daemon runs with `Driver=0`.
+Each run began at a new start of Windows from the saved state. The readings
+were taken in the same way as in "Which memory grows". The table gives the
+growth of the locked and of the committed pages in each half by the counters of
+Windows (`cpgLocked`, `cpgCommit`):
+
+| Loads in each half | Driver | Growth in half 1: locked, committed pages | Growth in half 2: locked, committed pages |
+| ---: | :--- | :--- | :--- |
+| 1000 | driver of the reset series | +4, +11 | +2, +11 |
+| 1000 | skeleton | +1, +8 | +0, +9 |
+| 1000 | driver with the sector writes | +4, +12 | +0, +9 |
+| 2000 | driver of the reset series | +2, +18 | +7, +28 |
+| 2000 | skeleton | +1, +17 | +6, +27 |
+| 2000 | driver with the sector writes | +4, +20 | +7, +30 |
+
+* The committed pages grew with the number of loads, and by about the same
+  amount with the skeleton as with the two other drivers: by 8 to 12 pages in a
+  half of 1000 loads and by 17 to 30 in a half of 2000. Averaged over a half,
+  one load and unload of any of the three drivers added 0.008 to 0.015
+  committed page, which is 33 to 61 bytes. In each of the three runs with 2000
+  loads in each half, the second half added 10 committed pages more than the
+  first. In any half the two larger drivers added at most 4 committed pages
+  more than the skeleton.
+* The locked pages grew by at most 7 in a half of 2000 loads, also with the
+  skeleton.
+* Windows divides the committed pages into two counters, `cpgSwap` and
+  `cpgOther`; in the six runs of the table their sum was `cpgCommit` at every
+  reading. In these six runs `cpgSwap` grew by 8 pages in the first half and by
+  9 in the second with 1000 loads in each half, and by 16 and by 24 or 25 with
+  2000, for each of the three drivers. `cpgOther` grew by 0 to 5 pages in a
+  half, and the locked pages of a half were outside the disk cache
+  (`cpgLockedNoncache`), except 2 pages of the disk cache in the second half of
+  each run with 2000 loads in each half. Nothing below these counters was read,
+  so the runs do not show which heap or which allocation of the memory manager
+  holds the pages that a load and unload adds.
+* The tool ends with the exit status 1 when the address of the reservation is
+  not the same at all readings after the first, or when the locked or the
+  committed pages by the probe grew by more than 64 from the second reading to
+  the last. Runs with 1, 10 and 100 loads in each half were made as well. Of
+  the 15 runs 9 ended with the exit status 1, 2 of them with the skeleton. In
+  all 9 the address of the reservation changed. In 5 of the 9, one of them with
+  the skeleton, the pages by the probe also grew by more than 64. By the
+  counters of Windows only one run grew by more than 64 pages: the run with the
+  driver with the sector writes and 1 load in each half, which grew by 61
+  locked and 177 committed pages in the first half. 51 of these locked pages
+  were in the disk cache. In the three runs with 2000 loads in each half only
+  the address was not as expected; it changed in the second half, by 4, 4 and
+  11 pages.
+* In 6 of the 15 runs the count of the probe driver, which the tool compares
+  with its limit, grew far more in the first half than the counters of Windows
+  between the same two readings. In one of them the probe counted a growth of
+  42 locked and 94 committed pages, and the counters of Windows showed 4 and
+  11. In that run, at the second reading, from which the tool computes the
+  growth, the probe counted 4780 locked pages, and `cpgLocked`, read up to
+  about a second later, showed 4817; at the next reading the two counts were
+  4822 and 4821. In the 6 runs the probe is 6 to 37 pages below `cpgLocked` at
+  the second reading, and in 4 other runs it is 7 to 30 pages below at the
+  first reading. At the other readings of the 15 runs the probe has one page
+  more than `cpgLocked`. The exception is the first reading of one of the 6
+  runs, at which the probe has one page less. The script reads the probe before
+  the counters, so a lower count of the probe fits a number of locked pages
+  that was rising between the two reads. `cpgLocked` itself rose from 4763 to
+  4817 between the first two readings of that run. If the number of locked
+  pages was rising at the second reading of these 6 runs, the tool counted
+  pages that became locked in their first seconds as growth caused by the
+  loads.
+* What locks pages in the first seconds of a run was not examined. It can be
+  the start of Windows, the first run of the programs of the tool, or a step
+  that the script of the bench adds (the read of the counters in the registry,
+  the start of `PROCMEM.EXE`). In 3 of the 4 runs of "Which memory grows" the
+  probe was 14 or 15 pages below `cpgLocked` at the first reading, before
+  `PROCMEM.EXE` had run. The runs of "Memory that the driver does not free"
+  have no reading of the counters of Windows, so they do not show whether the
+  locked pages were rising at their second reading.
+* In this bullet each pair of numbers gives the locked and the committed pages
+  that a half added. On Windows 98 SE, in the first half of the two earlier
+  runs with 2000 loads in each half, the probe counted 61 and 193 pages in one
+  run and 18 and 105 in the other. In their second half it counted 15 committed
+  pages in one run and 17 in the other, and the address of the reservation
+  changed in the first half. In the three runs of this section with 2000 loads
+  in each half, the first half added 2 and 18, 1 and 17, and 4 and 20 pages, by
+  the probe and by the counters of Windows alike. Their second half added 27 to
+  30 committed pages, and the address changed in the second half. In the three
+  runs of this section with 1000 loads in each half, which are among the 6 with
+  a low second reading, the first half added 42 and 94, 17 and 96, and 19 and
+  97 pages by the probe, and 4 and 11, 1 and 8, and 4 and 12 by the counters of
+  Windows.
+
 ### The protections and their controls
 
 Each control is the driver, or the daemon, without one protection. "Slow" is
@@ -9334,8 +9551,8 @@ that the driver keeps the interrupts off.
 ## Phase 4, step 6: sectors of physical disks, the reads (2026-12-25)
 
 `PLAN.md` 4.2.4 describes how the driver reads sectors of a whole disk with
-interrupt 13h. This chapter covers the reads. The driver has no command that
-writes a sector.
+interrupt 13h. This chapter covers the reads. The writes are in "Phase 4:
+sectors of physical disks, the writes".
 
 ### The interrupt from the driver
 
@@ -9654,11 +9871,13 @@ request is sent to the reset that the emulator counts. "The disk at the reset"
 is a copy of the two disk images that the tool makes when the emulator counts
 the reset; 86Box writes a sector to the image when the guest writes it.
 
-The runs have the driver `341b5b8c` and the debug build of the daemon, and two
-runs the release build. Three kinds of test builds of the driver exist
-(`src/vxd/reset.c`, `src/vxd/pulse.asm`): `MCP9X_VXD_HANG` replaces the flush of
-one unit by a wait that does not end (with the value 1 the thread waits for a
-semaphore and the other threads run, with the value 2 it stays in a loop),
+The runs have the driver `341b5b8c`, except those of "The recovery ladder",
+which have the driver `0809aad6` or a test build of its source. All runs use
+the debug build of the daemon, except two runs that use the release build.
+Three kinds of test builds of the driver exist (`src/vxd/reset.c`,
+`src/vxd/pulse.asm`): `MCP9X_VXD_HANG` replaces the flush of one unit by a wait
+that does not end (with the value 1 the thread waits for a semaphore and the
+other threads run, with the value 2 it stays in a loop),
 `MCP9X_VXD_NOTIMER_ARM` and `MCP9X_VXD_NOTIMER_UNIT` let the driver get no
 time-out for the first call or from one unit on, and `NOPULSE` writes a command
 that pulses no line.
@@ -9682,7 +9901,7 @@ the request at once. Its readings:
 The case `stalled` is the same while `HANG16.EXE` holds `Win16Mutex`: the
 daemon reports the stall and refuses a reset of the mode restart with
 `MCP9X_E_UI_STALLED` first. All readings were as expected on the seven
-systems, 15 in `plain` and 17 in `stalled`:
+systems, 14 in `plain` and 16 in `stalled`:
 
 | System | `plain`: the reset after | `stalled`: the reset after |
 | :--- | :--- | :--- |
@@ -9694,7 +9913,7 @@ systems, 15 in `plain` and 17 in `stalled`:
 | 98 SE Polish | 620 ms | 878 ms |
 | Me | 730 ms | 937 ms |
 
-With the release build of the daemon `plain` had the same 15 readings on 95
+With the release build of the daemon `plain` had the same 14 readings on 95
 retail and on 98 SE (1128 and 908 ms).
 
 The requests that the daemon refuses were tried on 95 retail and on 98 SE: a
@@ -9772,7 +9991,7 @@ case was not as expected on both.
 | the check of the driver | `refused` | detected: status 0 |
 | the check of the length | `refused` | detected: the answer is not `MCP9X_E_BAD_ARGS` |
 | the log line and the busy flag after a reset that failed | `nopulse` | detected, each |
-| the wait of 500 ms before the first call | `plain` | not detected: reset after 816 and 879 ms, all 15 readings as expected |
+| the wait of 500 ms before the first call | `plain` | not detected: reset after 816 and 879 ms, all 14 readings as expected |
 
 The wait of 500 ms therefore has no test. Its purpose is that the response
 reaches the client before the machine is reset; on the bench the response
@@ -9780,6 +9999,76 @@ arrived without it. One more rule has none: the flag of `pulse.asm` for a
 time-out whose callback runs between the service that sets it and the store of
 its handle. No test of this series can place a time-out in those few
 instructions.
+
+### The recovery ladder
+
+The Phase 4 list of `PLAN.md` asks for the steps of section 6 in one run, on
+95 retail and on 98 SE. Two cases of the tool run these steps.
+
+In the case `aftersoft` the tool puts 23 characters of text into Notepad,
+marks the text as changed, and sends a reset of the mode restart without
+force. Two readings check this preparation. The other readings before the
+hard reset are these:
+
+* the daemon accepts the reset of the mode restart;
+* 10 s later Windows still runs, and a second reset of the same kind gets
+  `MCP9X_E_BUSY`;
+* the process of Notepad has a dialog window that it did not have before the
+  reset: Notepad asks whether to save the text.
+
+The tool then writes the files and sends the hard reset as in `plain`, and it
+takes the same readings.
+
+The case `ladder` has one more step before the hard reset: `HANG16.EXE` takes
+`Win16Mutex` while Notepad asks, the daemon reports the stall, and a reset of
+the mode restart with force gets `MCP9X_E_UI_STALLED`.
+
+| System | `aftersoft`: readings as expected, the reset after | `ladder`: readings as expected, the reset after |
+| :--- | :--- | :--- |
+| 95 retail | 19 of 19, 767 ms | 21 of 21, 809 ms |
+| 98 SE | 19 of 19, 833 ms | 21 of 21, 863 ms |
+
+Two control builds of the daemon were run on both systems:
+
+| Build | Case | Result |
+| :--- | :--- | :--- |
+| the `hard-reset` thread waits until the soft reset has returned | `aftersoft` | detected on both: the daemon accepts the hard reset, and no reset comes in the 80 s that the tool waits |
+| during a stall the `net` thread does not take the request of the mode `hard` itself: the request goes to `route()` like the other modes, and `route()` refuses a request for the `ui` worker during a stall | `stalled` | detected on both: the request gets `MCP9X_E_UI_STALLED` |
+
+The Phase 4 list of `PLAN.md` asks for a control build that hands the hard
+reset to the `reset` thread. The first control build does not move the hard
+reset to another thread. It keeps the `hard-reset` thread and makes it wait
+until a flag of the daemon shows that the soft reset has returned. The `reset`
+thread stays in `ExitWindowsEx` while Notepad asks. A hard reset that is handed
+to that thread would therefore start only when the call returns, and the
+control build waits for the same moment. That the build which the list asks for
+would behave like the first control build is a conclusion from the code and was
+not measured. By the code, a build that hands the hard reset to the `reset`
+thread and also checks the busy flag of the soft reset for it would answer the
+hard reset with `MCP9X_E_BUSY`. It would then fail the test at the reading of
+that answer and not at the reading of the reset.
+
+The runs of this section have the driver `0809aad6`, which also has the sector
+writes, except the four runs of `ownerclose` and `notimer` in the table below;
+the code of `reset.c` and of `pulse.asm` is the same as in the driver
+`341b5b8c`, with which the runs of the earlier sections were made. Seven cases
+of the earlier sections were run again with the source of the driver `0809aad6`
+on the two systems, with every reading as expected. Five of them ran with the
+driver `0809aad6` itself (`unload` with `Driver=0`, as before). `ownerclose`
+and `notimer` ran with test builds of the same source that have the changes of
+their cases (`4b3cb558` and `b02f643c`). Three first runs of `ownerclose`,
+`unload` and `notimer` on 95 retail had the wrong build or the wrong
+`MCP9X.INI`; they are not counted and not in the table:
+
+| Case | 95 retail: the reset after | 98 SE: the reset after |
+| :--- | :--- | :--- |
+| `plain` | 1103 ms | 1060 ms |
+| `stalled` | 822 ms | 825 ms |
+| `first` | 30511 ms | 30498 ms |
+| `foreign` | 30511 ms | 30496 ms |
+| `ownerclose` | 60057 ms | 60071 ms |
+| `notimer`, unit 2 | 513 ms | 530 ms |
+| `unload` | no reset in 75 s | no reset in 75 s |
 
 ### The log on a FAT16 volume after a reset by the time-out
 
@@ -9790,7 +10079,7 @@ the FAT was 7Fh: Windows 95 OSR2 and later clear the highest bit of the second
 FAT entry while the volume has data to write, and mtools refuses such a FAT16
 volume. After the flush of the driver the bit was set (in `plain` on the same
 guest the log was read); a reset by the time-out comes without a flush. The
-tool now reads with `MTOOLS_SKIP_CHECK=1`. The repeat of the case had all 5
+tool now reads with `MTOOLS_SKIP_CHECK=1`. The repeat of the case had all 4
 readings as expected. Not a finding about the driver or the daemon.
 
 ### The network card of the bench after a reset
@@ -9803,5 +10092,286 @@ names the interrupt line of the card "lost". It then prints a line "BENCH" and
 ends with the exit status 4; after one cold start of the emulator
 `--resume MARK` makes the checks of the next run of Windows. Such a run counts
 for the reset and for the disk at the reset. Any other missing connection is a
-reading that is not as expected. In the 132 runs of this series the state did
-not occur.
+reading that is not as expected. In the 131 runs of this series and in the 22
+runs of "The recovery ladder" the state did not occur.
+
+## Phase 4: sectors of physical disks, the writes (2026-12-25)
+
+`PLAN.md` 4.2.4 has the rule for a write of a sector of a whole disk, and
+`docs/PROTOCOL.md` has the commands `HW_DISK_LOCK`, `HW_DISK_WRITE` and
+`HW_DISK_UNLOCK`. This chapter has the measurements behind the rule, and
+the runs of the commands.
+
+### What Windows does with a write of the driver
+
+`WRPROBE.EXE` (`src/fixtures/wrprobe.c`) makes lock calls through VWIN32
+and lets the driver write sectors, one step after the other.
+`tools/wrprobe_run.py` runs it on a guest and reads the images of the disks
+on the host while the emulator is held. The driver of these measurements
+had no check of a lock.
+
+The second disk of the guest has one FAT16 volume D: with a file of 64
+sectors. The program reads the first sector of the file, so that Windows
+has it in its cache, and writes 16 bytes into the second sector, which
+Windows does not write to the disk at once. The driver then writes four
+sectors: the first two of the file, a free sector of the volume, and sector
+40, which is in front of the volume. After that, and after the unlock calls
+of the case, the program reads the two sectors of the file, at once and 8 s
+later.
+
+| Lock calls before the writes | The driver's question about the disk lock | D: level, flags | The four writes | The disk afterwards | The file afterwards |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| none | not the owner | no lock | succeed | three sectors of the driver; the second sector of the file has the 16 bytes of the program | the old sectors |
+| volume D:, level 0 | not the owner | 0, 00h | succeed | the four sectors of the driver | the old sectors |
+| physical drive, level 0 | the owner | 0, 00h | succeed | the four sectors of the driver | the old sectors |
+| volume D:, level 0, and a second call with the permission bit 2 | not the owner | 0, 04h | succeed | the four sectors of the driver | the sectors of the driver |
+| physical drive, level 0, and a second call with the permission bit 2 | the owner | 0, 04h | succeed | the four sectors of the driver | the sectors of the driver |
+
+The five rows were measured on each of the seven systems (95 retail, 95
+OSR2, 95 OSR2 Polish, 98 (4.10.1998), 98 SE, 98 SE Polish and Me), and the
+lines of WRPROBE and the images were the same on all of them.
+
+Three things follow.
+
+* In these runs Windows refused none of the writes that the driver issued
+  to the second disk with interrupt 13h. The driver has to refuse by
+  itself.
+* Without a lock both dangers of 4.2.4 occurred in one run: a program read
+  the old content of a written sector, and Windows wrote its changed copy
+  of a sector over the sector that the driver had written.
+* A level 0 lock alone does not make Windows discard its cached sectors:
+  the program read the old content of the file after the unlock, at once
+  and 8 s later. When the program had also made the second lock call, which
+  the Win32 SDK has for formatting, it read what the disk holds as soon as
+  both unlock calls had returned.
+
+The "question about the disk lock" is the service `Query_PhysLock` of the
+file system manager. It names the calling process as the owner only after
+the lock of the physical drive. The first of the two unlock calls ends
+that, although the volume stays at level 0 until the second call.
+
+### More about the lock of a physical drive
+
+| Case | What happened |
+| :--- | :--- |
+| the disk that Windows runs from | the lock call of the drive 80h and the level 0 lock of C: return the error 5 |
+| a second disk with two volumes D: and E: | the lock covers both: each is at level 0, and with the second call each has the flags 04h |
+| the same, while a program has a file open on E: | the lock call returns 5, and no volume is locked |
+| a second process, while the first holds the lock with both calls | it is not the owner; it cannot open a file of D: (error 40); its lock calls for D: and for the drive return 5 |
+| the process ends while it holds the lock | 6 s after its start another process finds no lock, reads the sector that the driver wrote, and gets the lock |
+| a second disk without a partition table | both lock calls return 0, and the process is not named as the owner after either |
+
+Each row was measured on each of the seven systems, with the same result on
+each. The lines of WRPROBE differ in two places only: the flags byte of the
+drive map is 00h on Windows Me and 03h on the other systems, and on the
+disk without a partition table the last sector of the image returns the
+error 27 on the three Windows 95 systems. The first row is from the driver
+without a check, like the table above; the other rows are from runs with
+the driver of the commit.
+
+### The check of the driver
+
+The driver refuses a write with the error 158 unless one of two things
+holds (`disk_write()` in `src/vxd/disk.c`):
+
+1. `Query_PhysLock` names the calling process as the owner of the lock of
+   the physical drive.
+2. Windows has no drive on the disk.
+
+The check covers the disks 0 to 7. The driver refuses every write to a disk
+with a higher number.
+
+The second rule covers a disk without a partition table. Windows answers
+both lock calls for such a disk with 0 and names no owner afterwards (the
+last row of the table above), so the first rule would refuse every write to
+it. The lock protects against two dangers: a program may read an old sector
+from the cache, and Windows may write a cached sector over a written one.
+Both need data of the disk in the cache of Windows. That Windows holds no
+such data for a disk without a drive is a conclusion from the drive letters
+and not a measurement of its cache. The second rule allows a write only
+when Windows has no drive on the disk.
+
+For the second rule the driver asks Windows about each of the 26 drive
+letters with Get Drive Map Info (interrupt 21h, function 440Dh, minor code
+6Fh). The driver issues this call in the system virtual machine, as it
+issues its interrupt 13h. The disk counts as a disk without a drive only
+when every answer is one of two (`geom_off_unit()` in `src/vxd/geom.c`):
+the error 15, which Windows returns for a letter that is no drive, or a
+structure of at least 4 bytes whose unit byte names another unit. Any other
+answer, such as another error or a shorter structure, makes the driver
+refuse.
+
+**The answers to the driver and to a program.** The rule depends on the
+driver getting the same answers as a program, and the DDK does not say so
+for a call that a driver issues. The step `kmap` of WRPROBE makes the call
+for each letter itself, through VWIN32, lets the driver make it
+(`MCP9X_IOCTL_DRIVE_MAP`), and compares the two answers byte by byte. Three
+disks were tried on each of the seven systems, 21 runs: in every run the
+two answers were the same for all 26 letters.
+
+| Second disk | Letters that have a drive, with the unit of each | Letters on the unit 81h |
+| :--- | :--- | :--- |
+| one volume | A: 00h, C: 80h, D: 81h, E: FFh | D |
+| two volumes | A: 00h, C: 80h, D: 81h, E: 81h, F: FFh | D, E |
+| no partition table | A: 00h, C: 80h, D: FFh | none |
+
+For the other letters both answers were the error 15. The drive with the
+unit FFh is the CD-ROM drive of the guest; its flags byte is 0Fh. The
+driver takes FFh as another unit, like any number that is not that of the
+disk.
+
+No disk of the bench reaches two lines of `geom_off_unit()`: the line for
+an error other than 15 and the line for a structure shorter than 4 bytes.
+`make hosttest` has cases for them, and it was run on four copies of the
+tree, each with one changed line:
+
+| Changed line | `make hosttest` |
+| :--- | :--- |
+| every error counts as "no drive", unless AX still has the function number 440Dh | 3 checks failed |
+| the length of the structure is not looked at | 2 checks failed |
+| the unit is compared with another number | 1 check failed |
+| the carry flag is not looked at | 4 checks failed |
+
+### The commands against the images
+
+`tools/diskwrite_run.py` runs `HW_DISK_LOCK`, `HW_DISK_WRITE` and
+`HW_DISK_UNLOCK` through the daemon. After each write it reads the image of
+the disk on the host while the emulator is held, and it reads the sectors
+back through the daemon. A second program, WRPROBE, sends the writes of
+"another process" directly to the driver.
+
+**The second disk with the volume D:.** A run has 56 readings, and on each
+of the seven systems all of them were as expected.
+
+| Step | Readings |
+| :--- | :--- |
+| before a lock | a write to disk 1 returns `E_DENIED`, and the image keeps the sector; the lock of disk 0, the disk that Windows runs from, returns `E_WIN32` 5, and a write to it returns `E_DENIED`; the lock of disk 2, which the machine does not have, returns `E_VXD` 20 |
+| under the lock of disk 1 | a second lock call of the session returns `E_BUSY`; four writes succeed, are in the image and are read back: two sectors of a file, 130 sectors in a free part of the volume, sector 40 in front of the volume, the last sector that the driver addresses; a write past the end returns `E_VXD` 27 and changes nothing |
+| another process, during the lock | the driver does not name it as the owner and refuses its write with 158; the image keeps the sector |
+| after the unlock | a read of the file returns the two written sectors, at once and 8 s later; the image still has them 8 s later; the other sectors of the file are as before; a write returns `E_DENIED`; a second unlock returns `E_BAD_ARGS` |
+| the two kinds of lock | while the session holds the volume lock of D:, the lock of disk 1 returns `E_BUSY`; while it holds the lock of disk 1, the volume lock of D: returns `E_BUSY` |
+| the next session | it has no lock (a write returns `E_DENIED`), gets the lock, writes sector 40 and unlocks; the log of the daemon has the release of the lock that the session before it held, and no failed unlock call |
+| at the end | disk 0 is unchanged at the sector that the tool tried to write |
+
+**The second disk without a partition table.** A run has 41 readings, and
+on each of the seven systems all of them were as expected. The numbers of
+Windows Me are from a second run, made after a fault of the tool was
+corrected (see below).
+
+| Step | Readings |
+| :--- | :--- |
+| before a lock call | no letter is on the unit 81h in the driver's answers; a write to disk 1 returns `E_DENIED`: the daemon requires the lock call for this disk too |
+| after the lock call | a second lock call returns `E_BUSY`; four writes succeed, are in the image and are read back: sector 0, sector 40, 130 sectors in the middle of the disk, the last sector that the driver addresses; a write past the end returns `E_VXD` 27 |
+| another process | the driver names no owner of a lock, and it makes the write of the other process: the image has its sector |
+| after the unlock | a write returns `E_DENIED`; a second unlock returns `E_BAD_ARGS` |
+| the next session | the readings are the same as with the volume |
+
+**The size of the disk.** The image has 96768 sectors. The driver addresses
+as many sectors as Windows reports for the disk, and it writes the sectors
+after the geometry by their number (function 43h), as it reads them
+(function 42h).
+
+| System | Volume D:, addressed | Volume D:, in the geometry | No partition table, addressed | No partition table, in the geometry |
+| :--- | ---: | ---: | ---: | ---: |
+| 95 retail | 95760 | 95760 | 95760 | 95760 |
+| 95 OSR2 | 96768 | 95760 | 94752 | 94752 |
+| 95 OSR2 Polish | 96768 | 95760 | 94752 | 94752 |
+| 98 (4.10.1998) | 96768 | 95760 | 96768 | 94752 |
+| 98 SE | 96768 | 95760 | 96768 | 94752 |
+| 98 SE Polish | 96768 | 95760 | 96768 | 94752 |
+| Me | 96768 | 96768 | 96768 | 96768 |
+
+The last sector that the driver addresses was written on every system. The
+driver wrote it by its number where the geometry ends before that sector,
+and by cylinder, head and sector elsewhere. Where the driver addresses
+fewer sectors than the image has, it neither writes nor reads the sectors
+after them ("Phase 4, step 6").
+
+### The protections and their controls
+
+Each rule of the driver and of the daemon was taken out of a copy of the
+tree, one rule in each copy, and `tools/diskwrite_run.py` ran with that
+build. The first copy is the exception: its driver refuses no write at all.
+A control counts when the run fails at the readings of its rule and at no
+other reading. Every control below met that, with the same readings on
+every system on which it ran.
+
+| Build without the rule | Readings not as expected | Systems |
+| :--- | :--- | :--- |
+| the driver refuses no write (`disk_write()` does not use the result of its check, so both rules are gone) | 2 of 56: during the lock of the daemon the driver makes the write of the other process, and the image has its sector | the seven systems |
+| the driver takes every disk for a disk without a drive | the same 2 | the seven systems |
+| the driver without the second rule, on the disk without a partition table | 19 of 41: every write returns `E_VXD` 158, and the readings that need a written sector fail with it | the seven systems |
+| the daemon makes the first lock call only | 5 of 56: a read of the two sectors of the file returns their content from before the write, at once and 8 s after the unlock; so does a read of the first sector after the end of the session | the seven systems |
+| the daemon does not ask the driver for the disk before the lock | 1 of 56: the lock of disk 2, which the machine does not have, returns OK | the seven systems |
+| the daemon does not look at its record of the lock | with the volume, 4 of 56: four writes return `E_VXD` 158 in place of `E_DENIED` (the write before a lock, the write to disk 0, the write after the unlock and the write in the next session); without a partition table, 5 of 41: the writes before the lock call, after the unlock and in the next session return OK, and the image has the sector after the first two | 95 retail, 98 and 98 SE |
+| the daemon does not end the lock with the session | 7 of 56: the next session gets `E_BUSY` for the lock and `E_DENIED` for its write, the file cannot be opened afterwards (`E_WIN32` 32), and the log has no release | 95 retail, 98 and 98 SE |
+| the daemon gives a lock while the session holds a lock of the other kind | 2 of 56: the lock of disk 1 during the volume lock, and the lock of D: during the disk lock, reach Windows and return `E_WIN32` 5 in place of `E_BUSY` | 95 retail, 98 and 98 SE |
+
+The sixth row shows that the refusal of the driver and the refusal of the
+daemon do not depend on each other. On a disk with a volume the driver
+refused every write without a lock that the daemon passed to it, and disk 0
+stayed unchanged. On a disk without a partition table the record of the
+daemon is the only refusal, as "Limits" says.
+
+`tests/live/test_disk.py` has nine tests of the disk commands, four of them
+for the three commands of this chapter. With the right build all nine
+passed on each of the seven systems. On Windows 98 the tests were also run
+with four of the control builds. Two tests failed with the build that does
+not look at the record of the lock. One test failed with each of the other
+three: the build without the second lock call, the build that gives locks
+of both kinds, and the build that does not ask the driver for the disk. The
+other tests passed in each run.
+
+These runs showed a fault of the tool. `tools/diskwrite_run.py` starts
+WRPROBE more than once with the same output file, and it read the file at
+once after a start. In one of the 14 runs of the right build, on Windows Me
+with the disk without a partition table, it read the file that the start
+before it had left, and three readings were not as expected. The tool now
+deletes the file before each start. A run with every reading as expected
+cannot have read an earlier file: the readings about the owner and about
+the write need the lines of their own start. The run was made again with
+the corrected tool, and all 41 readings were as expected.
+
+### Limits
+
+* **The disk that Windows runs from cannot be written.** Windows refuses
+  the level 0 lock of its drive and of the volume C: (error 5 on the seven
+  systems), so `HW_DISK_WRITE` cannot write the partition table of that
+  disk or the sectors in front of its first volume while Windows runs.
+* **Any process can write a disk on which Windows has no drive.** The
+  driver cannot tell the daemon from another program there: no process owns
+  a lock. The daemon still answers `E_DENIED` to a session without a lock
+  call, and that record of the daemon is the only refusal for such a disk
+  (the sixth control above). A program that opens the driver itself, as
+  WRPROBE does, writes the disk without any lock call before it.
+* **The driver uses only the drive letters** to decide whether a disk has
+  no drive. A disk with a partition table whose partitions Windows gives no
+  letter, such as partitions of another system, was not tried; by the rule
+  the driver writes it like a disk without a partition table.
+* **The unit FFh** in an answer about a letter counts as another unit. On
+  the bench it is the CD-ROM drive.
+* **On a disk without a partition table** the driver addresses fewer
+  sectors than the image has on the three Windows 95 systems (95760 and
+  94752 of 96768 sectors): it addresses the sectors that Windows reports,
+  and the sectors after them are neither read nor written.
+* **The lock covers the whole disk.** The driver does not look at the place
+  of a write: under the lock every sector of the disk can be written,
+  including the sectors of a volume, and a write that damages a file system
+  is not refused.
+* **A request that crosses the end of the disk** is checked part by part.
+  The daemon passes the sectors to the driver in parts of at most 7, and
+  the driver checks the range of the part that it gets. If the first parts
+  of a request are on the disk, they are written before a later part
+  returns the error 27; the payload of `E_VXD` has the number of sectors
+  written. In the runs, the only request that crossed the end had one part
+  (2 sectors at the last sector), and nothing of it was written.
+* **A request that runs past its deadline** is answered with `E_TIMEOUT`
+  while the `io` worker may still be writing a part; the worker stops
+  before the next part. The client does not learn how many sectors were
+  written and has to read the sectors back to find out. No run had such a
+  request.
+* **A refused unlock call** was not seen in the runs. According to the
+  code, the record of the lock then stays with the session, which can send
+  the unlock again; the daemon repeats the call by itself only after the
+  session has ended. When the first of the two unlock calls had succeeded,
+  the daemon refuses a write with `E_DENIED`.
