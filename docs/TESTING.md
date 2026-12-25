@@ -10406,3 +10406,63 @@ the corrected tool, and all 41 readings were as expected.
   the unlock again; the daemon repeats the call by itself only after the
   session has ended. When the first of the two unlock calls had succeeded,
   the daemon refuses a write with `E_DENIED`.
+
+## Phase 4: the runs before the exit (2026-12-25)
+
+### A restart of step 9 that did not complete, and the record of the machine
+
+`tools/install_check.py` was run on 2026-12-25 with the release daemon of
+the Phase 4 build on guests without the driver. On the English Windows 98 SE
+one run stopped in step 9, the restart of Windows through `SYS_RESET`: no
+daemon answered in the 600 s after the request. The run had 76 checks, and
+3 of them failed. They were the check of step 9, the line that the run
+stopped, and the check of step 12, which twice found no Run dialog after
+Win+R. The screen at step 12 and the screen before the emulator was stopped,
+13 minutes after the request, showed "Windows is shutting down."
+
+No other state of the machine was read. The guest was stopped and restored
+to its saved state before the state of the emulated network card or of
+Windows was looked at, so the run does not show whether this restart is of
+the kind that item 24 of `PLAN.md`, section 10, describes. The same program
+file passed the tool on Windows 95 retail (124 checks), and so did an
+earlier build whose daemon source differs in comments only (124 checks). A
+control build passed step 9 on the same Windows 98 SE guest about 10
+minutes after the failed run had ended, and the repeat of the failed run
+passed.
+
+Since that day the tool records the machine when step 9 fails
+(`Host.restart_dump()`), before it goes on to step 12. It records, in this
+order:
+
+1. the state of the emulated network card and of the interrupt controller,
+   read from the memory of the emulator process (`tools/picstate.py`), in
+   `step9-card.txt`;
+2. the packet counters of the network devices on the host's side, read
+   twice with 5 s between the readings, in `step9-netdev.txt`;
+3. the screen, in `step9.png`, and what the emulator reports about the
+   machine and about the screen;
+4. three commands typed at Start > Run, which write to files in the
+   directory of the test daemon on the guest's disk: `ipconfig /all`
+   (`S9IPCFG.TXT`), `winipcfg /all /batch` (`S9WIPCFG.TXT`) and
+   `netstat -an` (`S9NETST.TXT`);
+5. the screen after the commands, in `step9-typed.png`.
+
+The first two need no answer of the emulator. When no daemon has answered,
+the tool sends nothing to the guest between the failed check and these two
+parts. Each part runs on its own: a part that ends with an exception prints
+"not recorded", and the next part runs; a command that fails leaves its
+error text in the output of the tool or in the file of its part. The record
+is no check and changes no count of the tool. The tool does not read the
+three files; they are read from the image of the disk after the run.
+
+The record was tried on guests that ran normally, by calling it directly:
+on Windows Me in its first form and on Windows 98 SE in the form above. On
+Windows 98 SE every part was recorded: the card was idle, the screen was
+read as the desktop, and the three files had 1295, 1257 and 710 bytes, with
+the address of the guest and the listening port 9800 of the daemon.
+
+**Not shown:** the trials do not show what the record holds when a restart
+hangs. In the run of
+2026-12-25 Win+R opened no Run dialog, so the three typed commands would not
+have run there; the card, the counters and the screens do not depend on the
+guest.

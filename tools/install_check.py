@@ -61,7 +61,11 @@ The steps, each with its checks:
  8. The program file is replaced after /stop, by a batch file that the
     daemon starts: the daemon that answers afterwards is the new file.
  9. Windows restarts (SYS_RESET): the daemon answers again, started from
-    RunServices.
+    RunServices. When the step fails, the tool records the screen, the
+    state of the emulated network card (tools/picstate.py) and the packet
+    counters of the network devices on the host's side, and types three
+    commands at Start > Run that write the network settings of Windows
+    to files on the guest (PLAN.md section 10, item 24).
 10. /install once more. While its box is open and PORTHOLD.EXE has a
     view of the memory of the daemon, a batch file runs /install /quiet
     in a directory whose MCP9X.INI names a Bind address that the
@@ -547,6 +551,74 @@ class Host:
         code, text = self.vmctl("shot", str(self.out / f"{name}.png"))
         say(f"  screenshot {text}" if code == 0 else f"  no screenshot: {text}")
 
+    def restart_dump(self) -> None:
+        """Records the state of the machine after a failed step 9 (PLAN.md
+        section 10, item 24).
+
+        The state of the network card in the emulator and the packet
+        counters of the network devices on the host's side come first:
+        they need no answer of the emulator, and when no daemon has
+        answered, the tool has sent nothing to the guest since the failed
+        check. Then come the screen and the state that the emulator
+        reports. Then three commands are typed at Start > Run, which
+        works only when the Run dialog opens: they write the network
+        settings and the connections of Windows to files in the directory
+        of the test daemon. Last the screen is saved once more. Nothing
+        here is a check. A part that ends with an exception is reported
+        and does not end the run; a command that fails leaves its error
+        text in the output or in the file of its part.
+        """
+        say("  step 9 failed: the state of the machine is recorded")
+        for what, record in (
+            ("the network card", self.dump_card),
+            ("the packet counters", self.dump_counters),
+            ("the screen", lambda: self.shot("step9")),
+            ("the state of the emulator", self.dump_status),
+            ("the commands at Start > Run", self.dump_typed),
+            ("the screen after the commands", lambda: self.shot("step9-typed")),
+        ):
+            try:
+                record()
+            except Exception as exc:  # noqa: BLE001
+                # After a failure here the tool must still report the
+                # failed check of step 9 and run step 12.
+                say(f"  {what}: not recorded ({type(exc).__name__}: {exc})")
+
+    def dump_card(self) -> None:
+        card = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "tools" / "picstate.py"), self.vm],
+            capture_output=True, text=True, timeout=120, check=False,
+        )  # fmt: skip
+        (self.out / "step9-card.txt").write_text(card.stdout + card.stderr)
+        say(f"  tools/picstate.py: {(card.stdout + card.stderr).strip().splitlines()[-1:]}")
+
+    def dump_counters(self) -> None:
+        counters = ""
+        for _ in range(2):
+            done = subprocess.run(
+                [str(VMNET), "exec", "cat", "/proc/net/dev"],
+                capture_output=True, text=True, timeout=60, check=False,
+            )  # fmt: skip
+            counters += f"{time.strftime('%T')}\n{done.stdout}{done.stderr}\n"
+            time.sleep(5.0)
+        (self.out / "step9-netdev.txt").write_text(counters)
+        say("  the packet counters of the host's side are in step9-netdev.txt")
+
+    def dump_status(self) -> None:
+        for words in (("status",), ("screen",)):
+            say(f"  vmctl {words[0]}: {self.vmctl(*words)[1]}")
+
+    def dump_typed(self) -> None:
+        for line in (
+            f"command /c ipconfig /all > {KIT}\\S9IPCFG.TXT",
+            f"winipcfg /all /batch {KIT}\\S9WIPCFG.TXT",
+            f"command /c netstat -an > {KIT}\\S9NETST.TXT",
+        ):
+            self.type_run(line)
+            time.sleep(8.0)
+        say(f"  the files S9IPCFG.TXT, S9WIPCFG.TXT and S9NETST.TXT are in the directory {KIT} "
+            "on the guest's disk if the commands wrote them")
+
     @staticmethod
     def window_at(rect: tuple[int, int, int, int] | None, width: int,
                   heights: tuple[int, int]) -> bool:
@@ -868,7 +940,10 @@ class Host:
         self.need(self.guest("swap"), 8)
 
         say("=== step 9: restart of Windows")
-        self.need(self.guest("restart"), 9)
+        restarted = self.guest("restart")
+        if not restarted:
+            self.restart_dump()
+        self.need(restarted, 9)
         self.desktop(300)
 
         say("=== step 10: /install /quiet of a daemon that cannot listen, a box open")
