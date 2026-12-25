@@ -10,18 +10,23 @@
 #
 #   1. saves the log and the leases of the DHCP server of vmnet.sh, the
 #      neighbours, the bridge and the counters of the interfaces, and
-#      starts a capture of all frames of the segment;
+#      starts a capture of all frames of the segment; before and after the
+#      commands it also saves the interrupt line of the card, as the
+#      emulator holds it (picstate.py; "lost" in its last line means the
+#      defect of 86Box that PLAN.md section 10, item 26 describes);
 #   2. types commands at Start > Run, which write to D: of the guest:
-#      ipconfig /all and winipcfg /all, arp -a, ipconfig /renew_all, the
-#      first two again, and ping -n 2 10.0.9.1. On the Polish Windows 98
-#      SE of the bench ipconfig /all prints only its options;
+#      netstat -an, ping 127.0.0.1, the list of C:\MCP9X, ipconfig /all
+#      and winipcfg /all, arp -a, ipconfig /renew_all, the two programs for
+#      the configuration again, and ping -n 2 10.0.9.1. On the Polish
+#      Windows 98 SE of the bench ipconfig /all prints only its options;
 #   3. tries the port of the daemon again, shuts Windows down, stops the
-#      VM, and copies the files of D: and MCP9X.LOG out of the images.
+#      VM, copies the files of D: and MCP9X.LOG out of the images, and
+#      checks the file system of C: with fsck.vfat -n.
 #
 # The images of the VM stay as they are after the shutdown; the caller
 # restores them. A guest without the desktop gets no commands: then the
 # VM is stopped without a shutdown, and only the files of the host, the
-# pictures and MCP9X.LOG are saved.
+# pictures, MCP9X.LOG and the result of fsck.vfat are saved.
 set -u
 
 if [ $# -ne 4 ]; then
@@ -50,6 +55,8 @@ host_state() {
         net bridge link
         net bridge fdb show br br0
     } >"$out/$1.host.txt" 2>&1
+    python3 -I "$here/picstate.py" "$vm" >"$out/$1.picstate.txt" 2>&1
+    say "network card $1 the commands: $(tail -n 1 "$out/$1.picstate.txt")"
 }
 # guest SECONDS COMMAND: types the command at Start > Run and waits.
 guest() {
@@ -81,6 +88,9 @@ fi
     say "screen: $words"
     case $words in
     *desktop*)
+        guest 7 'command /c netstat -an > D:\NETSTAT.TXT'
+        guest 8 'command /c ping -n 2 127.0.0.1 > D:\LOOP.TXT'
+        guest 5 'command /c dir C:\MCP9X > D:\DIR.TXT'
         guest 7 'command /c ipconfig /all > D:\IPALL1.TXT'
         guest 7 'winipcfg /all /batch D:\IPCFG1.TXT'
         guest 5 'command /c arp -a > D:\ARP.TXT'
@@ -107,11 +117,15 @@ fi
         sleep 1
         n=$((n + 1))
     done
-    for name in IPALL1 IPCFG1 ARP RENEW IPALL2 IPCFG2 PING; do
+    for name in NETSTAT LOOP DIR IPALL1 IPCFG1 ARP RENEW IPALL2 IPCFG2 PING; do
         mcopy -n -o -i "$dir/scratch.img@@$offset" "::/$name.TXT" "$out/$name.TXT"
     done
     mtype -i "$dir/$image@@$offset" ::/MCP9X/MCP9X.LOG >"$out/MCP9X.LOG"
+    # fsck.vfat takes no offset, so it gets a copy of the partition.
+    dd if="$dir/$image" of="$out/c.img" bs="$offset" skip=1 conv=sparse status=none
+    fsck.vfat -n "$out/c.img" >"$out/fsck.txt" 2>&1
+    rm -f "$out/c.img"
     say "end"
 } >"$out/noanswer.txt" 2>&1
-grep -h 'listens\|no connection' "$out/noanswer.txt"
+grep -h 'listens\|no connection\|network card' "$out/noanswer.txt"
 echo "the state of the network of $vm is in $out"

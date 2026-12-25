@@ -292,10 +292,15 @@ Notes:
   tools/noanswer.sh win98se-p55t2p4-mcp9x 10.0.9.98 win98.img DIRECTORY
   ```
 
-  The script types `ipconfig`, `arp` and `ping` commands at Start > Run
-  and copies their output, `MCP9X.LOG`, the log and the leases of the DHCP
-  server, and a capture of the frames of the segment into the directory. It
-  shuts the guest down and takes about 3 minutes.
+  The script types `netstat`, `ipconfig`, `arp` and `ping` commands at
+  Start > Run and copies their output, `MCP9X.LOG`, the log and the leases
+  of the DHCP server, and a capture of the frames of the segment into the
+  directory. It also saves the interrupt line of the network card, as the
+  emulator holds it (`tools/picstate.py`): `lost` means that the emulator
+  passes no interrupt of the card to the guest. Such a start does not show a
+  fault of Windows or the daemon, but the start before it can have stopped at
+  the logo (`PLAN.md` section 10, item 26). The script shuts the guest down
+  and takes about 4 minutes.
 
 ## Phase 0 exit checks (2026-12-11)
 
