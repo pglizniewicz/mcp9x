@@ -123,6 +123,14 @@ bridge reports it and says what to do (sys_health). To learn the exact
 reason, set Log=1 and start the daemon again: it writes the reason to
 MCP9X.LOG, with the error code when Windows reported an error.
 
+With the driver and the write class for disk sectors, the bridge can
+write the sectors of a whole hard disk (hw_disk_write). It must lock
+the disk first, and Windows gives that lock only while no file is open
+on any drive of the disk. The disk that Windows runs from can
+therefore not be written in this way, and another disk can be written
+only after the programs that use it are closed. Only the first eight
+hard disks can be locked.
+
 After a reset without a shutdown
 --------------------------------
 

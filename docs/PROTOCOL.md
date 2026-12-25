@@ -1493,6 +1493,11 @@ Request of both: `u8 disk`, 0 to 7. Response: empty. The `io` worker
 answers them. The lock needs the write class `W_SECTOR`. The unlock is not
 checked for the class: it ends a lock that the session holds.
 
+Only the first eight hard disks, the units 80h to 87h of Int 13h, can be
+locked and therefore written: the driver learns the owner of a lock with
+the service `Query_PhysLock`, and this service takes no other hard disk.
+`HW_DISK_INFO` and `HW_DISK_READ` take the disks 0 to 127.
+
 The lock is the lock of a physical drive of Windows 9x (Int 21h function
 440Dh, minor code 4Bh, through VWIN32) at level 0. The daemon takes it
 with two calls: the first with the permissions 0, the second with the
@@ -1535,7 +1540,10 @@ calls return 0 as well.
 Request: `u8 disk`, `u32 sector`, `blob data` with 1 to 64 whole sectors of
 512 bytes. Write class `W_SECTOR`. Response: empty. The session must hold
 the lock of the disk (`HW_DISK_LOCK`); without it the daemon answers
-`E_DENIED` and does not call the driver.
+`E_DENIED` and does not call the driver. A disk above 7 has no lock, and
+the disk that Windows runs from gets none. A well-formed request for one of
+these disks is therefore answered with `E_DENIED`. A disk above 127 is
+refused before this check, with `E_BAD_ARGS`.
 
 The driver has a check of its own, because Windows does not check an Int
 13h that a driver issues against any lock: on the bench such a write

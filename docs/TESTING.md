@@ -10372,7 +10372,16 @@ the corrected tool, and all 41 readings were as expected.
 * **On a disk without a partition table** the driver addresses fewer
   sectors than the image has on the three Windows 95 systems (95760 and
   94752 of 96768 sectors): it addresses the sectors that Windows reports,
-  and the sectors after them are neither read nor written.
+  and the sectors after them are neither read nor written. On these
+  systems the number is that of the geometry of the BIOS (cylinders times
+  heads times sectors in a track, function 08h of Int 13h), which leaves
+  out the last cylinder on Windows 95 retail and the last two on the two
+  Windows 95 OSR2 systems; a cylinder of the bench disk has 1008 sectors.
+  This limit is accepted (user decision, 2026-12-25). Disks with a
+  partition table are cut to the geometry in the same way on two systems,
+  as "Phase 4, step 6" has it: each disk on Windows 95 retail, the disk
+  with the volume D: among them (95760 of 96768 sectors), and the first
+  disk on the English Windows 95 OSR2, which lacks 3024 sectors.
 * **The lock covers the whole disk.** The driver does not look at the place
   of a write: under the lock every sector of the disk can be written,
   including the sectors of a volume, and a write that damages a file system
