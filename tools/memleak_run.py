@@ -67,8 +67,9 @@ The conditions, each with a line of its own:
                  --pages above that of the reference run, which is a run
                  with --traffic ping.
   address        (--hours, with --soak) the window of MCP9X.VXD has the
-                 same address in every reading from the base reading on.
-                 "not judged" when one of these readings has no address.
+                 same address in every reading of the run, from the first
+                 one, which is before the warm-up, to the last. "not
+                 judged" when a reading has no address.
   locked outside the disk cache  (--hours, with --soak GROWTH) the growth is
                  at most --pages above GROWTH, or above 0 when GROWTH is
                  negative. GROWTH is the growth of these pages in a run with
@@ -594,11 +595,14 @@ def result_line(run: Run) -> str:
             f"{len(places)} address(es) of the reservation"
         )
     if run.kind != "loads":
-        windows = {r.window for r in run.readings[run.readings.index(base) :]}
+        windows = {r.window for r in run.readings}
         if None in windows:
             parts.append("window of the driver: not read in every reading")
         else:
-            parts.append(f"window of the driver: {len(windows)} address(es)")
+            parts.append(
+                f"window of the driver: {len(windows)} address(es) in the "
+                f"{len(run.readings)} readings of the run"
+            )
     before, after = run.daemon_processes(base), run.daemon_processes(last)
     private = [
         f"{pid} {after[pid] - count:+d}" if pid in after else f"{pid} gone"
@@ -651,11 +655,12 @@ def judge_address(run: Run) -> tuple[str, str]:
         base, last = run.ends()
     except NotJudged as error:
         return UNJUDGED, str(error)
-    readings = run.readings[run.readings.index(base) : run.readings.index(last) + 1]
-    probes = len({r.probe[2] for r in readings if r.probe})
-    beside = (
-        f"; the reservation of the probe driver had {probes} address(es), no condition"
-    )
+    # The driver reserves its window when it is loaded, before the first
+    # reading, so the warm-up is no reason for another address.
+    readings = run.readings[: run.readings.index(last) + 1]
+    since = run.readings[run.readings.index(base) : run.readings.index(last) + 1]
+    probes = len({r.probe[2] for r in since if r.probe})
+    beside = f"; the reservation of the probe driver had {probes} address(es), from the base on, no condition"
     for reading in readings:
         if reading.window is None:
             why = reading.no_window or "the output has no line WINDOW for it"
@@ -665,7 +670,7 @@ def judge_address(run: Run) -> tuple[str, str]:
             )
     places = [(r.number, r.window) for r in readings]
     if len({place for _, place in places}) == 1:
-        text = f"the window of {DEVICE}.VXD at {places[0][1]} in the {len(places)} readings from the base on"
+        text = f"the window of {DEVICE}.VXD at {places[0][1]} in the {len(places)} readings of the run"
         return MET, text + beside
     changes = [
         f"{place} from reading {number} on"
@@ -674,7 +679,7 @@ def judge_address(run: Run) -> tuple[str, str]:
     ]
     return (
         UNMET,
-        f"the window of {DEVICE}.VXD at {places[0][1]} at the base reading, {', '.join(changes)}{beside}",
+        f"the window of {DEVICE}.VXD at {places[0][1]} at the first reading, {', '.join(changes)}{beside}",
     )
 
 
