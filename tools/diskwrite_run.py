@@ -31,7 +31,9 @@ Steps:
    not written. The tool locks the second disk and writes two sectors of the
    file, 130 sectors in a free part of the volume, sector 40 in front of the
    volume, and the last sector that the driver addresses. Each write is compared with the
-   image and with a read through the daemon. The tool then reads the file while
+   image and with a read through the daemon. A request of 9 sectors whose
+   last sector is past the end of the disk is refused, and the image keeps
+   the 8 sectors in front of the end. The tool then reads the file while
    the disk is locked, and prints what the daemon answers.
 3. With the lock held by the daemon, WRPROBE, another process, asks the
    driver for a write: the driver refuses it, and the image is unchanged.
@@ -42,6 +44,20 @@ Steps:
    locked, and no volume lock while a disk is locked.
 6. A lock ends with its session: the next session takes the lock, and the
    log of the daemon has the line of the release.
+7. A second file of D: is in the cache of Windows, with its directory entry
+   and its chain in the FAT. Just before the lock call Windows gets a write
+   to a data sector of the file and makes a new file, so that it may hold a
+   changed data sector and a new directory entry that it has not written;
+   no reading of the step shows whether it does. Under the lock the tool
+   writes the directory sector with another name for the file, the sector
+   of each FAT with the second and the third cluster of the file in the
+   other order, and two data sectors. After the unlock the old name is not
+   found, and a read under the new name returns the written sectors, with
+   the clusters in the order of the new chain, at once and again after
+   Windows has made a new file on the volume and 8 s have passed. The image
+   then has the new name of the file, the names of the two files that were
+   made before the lock and after the unlock, and the changed chain in both
+   FATs: Windows did not write an old copy of a sector over them.
 
 Steps with --blank:
 
@@ -49,7 +65,9 @@ Steps with --blank:
    the second disk. Without a lock call the daemon refuses a write.
 2. The lock call succeeds. The tool writes the first sector, sector 40,
    130 sectors in the middle and the last sector, and compares each with
-   the image and with a read through the daemon.
+   the image and with a read through the daemon. A request of 9 sectors
+   whose last sector is past the end of the disk is refused, and the image
+   keeps the 8 sectors in front of the end.
 3. WRPROBE, another process, asks the driver for a write: the driver makes
    it, because Windows has no drive on the disk. The step shows what the
    rule of the driver allows, and fails with a driver that refuses every
@@ -69,8 +87,9 @@ import asyncio
 import logging
 import re
 import subprocess
+import time
 
-from deploy import read_file
+from deploy import read_file, write_file
 from mcp9x_bridge import fsmsg, hwmsg, proto
 from mcp9x_bridge.client import GuestClient
 from mcp9x_bridge.errors import BridgeError, GuestError
@@ -83,6 +102,12 @@ ERR_NOT_LOCKED = 158
 # The sector in front of the first partition that the tool writes.
 OUTSIDE = 40
 LONG = 130
+# The file of step 7, its name after the step, and the number of its first
+# sector in the pattern of file_sector().
+META = "D:\\WRMETA.DAT"
+MOVED = "D:\\WRMOVED.DAT"
+META_BASE = 0x1000
+META_CLUSTERS = 6
 
 
 def tool_sector(tag: int, lba: int) -> bytes:
@@ -155,8 +180,8 @@ class WriteRun(ProbeRun):
             f.seek(lba * SECTOR)
             return f.read(count * SECTOR)
 
-    async def file_read(self, offset: int) -> tuple[str, int | None, bytes]:
-        status, code, answer = await self.status_of(proto.FS_READ, fsmsg.pack_fs_read(FILE, offset, 24, CODEC))
+    async def file_read(self, offset: int, path: str = FILE) -> tuple[str, int | None, bytes]:
+        status, code, answer = await self.status_of(proto.FS_READ, fsmsg.pack_fs_read(path, offset, 24, CODEC))
         return status, code, fsmsg.parse_fs_read(answer)[1] if status == "OK" else b""
 
     async def written(self, what: str, lba: int, data: bytes) -> None:
@@ -167,6 +192,103 @@ class WriteRun(ProbeRun):
         held = self.image(1, "step", lba, count)
         self.expect(f"{what}: the image has the {count} sectors", held == data)
         self.expect(f"{what}: a read through the daemon returns them", await self.read(1, lba, count) == data)
+
+    async def past_the_end(self, last: int) -> None:
+        """A request of 9 sectors, two calls of the driver, whose last sector is after the end of the disk."""
+        start = last - 7
+        before = self.image(1, "step", start, 8)
+        data = b"".join(tool_sector(0xF0, start + n) for n in range(9))
+        status, code, payload = await self.status_of(proto.HW_DISK_WRITE, hwmsg.pack_disk_write(1, start, data))
+        written = int.from_bytes(payload[4:8], "little") if len(payload) >= 8 else None
+        self.expect(
+            f"a write of 9 sectors from {start:X}h, with the last one past the end, returns E_VXD 27 with 0 sectors written (it returns {status} {code}, written {written})",
+            (status, code, written) == ("E_VXD", 27, 0),
+        )
+        self.expect("the image keeps the 8 sectors in front of the end", self.image(1, "step", start, 8) == before)
+
+    async def directory_and_fat(self) -> None:
+        """Step 7: the directory entry and the chain of a second file change under the lock."""
+        v = self.volume
+        if not self.expect("the tool has the layout of the volume D:", v is not None) or v is None:
+            return
+        per = v.per_cluster
+        data = b"".join(file_sector(META_BASE + n) for n in range(META_CLUSTERS * per))
+        await write_file(self.client, META, data)
+        name = META.rsplit("\\", 1)[1].split(".")
+        short = name[0].ljust(8).encode() + name[1].ljust(3).encode()
+        limit = time.monotonic() + 60
+        while True:
+            # Windows writes the data, the directory entry and the FAT some time after the daemon has answered.
+            content = self.copy(1, "meta").read_bytes()
+            at = content.find(file_sector(META_BASE))
+            first = at // SECTOR
+            c = (first - v.data) // per + 2
+            found = [(s, i) for s in v.root for i in range(0, SECTOR, 32) if content[s * SECTOR + i : s * SECTOR + i + 11] == short]
+            fat_at = c * v.entry
+            chains = [v.chain(content, copy, c, META_CLUSTERS) for copy in range(v.fats)]
+            # The entry of the last cluster is an end mark; on FAT32 only its low 28 bits count.
+            ended = all(chain[-1] & 0x0FFFFFFF >= (0x0FFFFFF8 if v.bits == 32 else 0xFFF8) for chain in chains)
+            usable = (
+                at >= 0 and at % SECTOR == 0 and content[at : at + len(data)] == data
+                and (first - v.data) % per == 0 and len(found) == 1 and v.fats == 2
+                and all(chain[:-1] == [*range(c + 1, c + META_CLUSTERS)] for chain in chains) and ended
+                and fat_at % SECTOR + 3 * v.entry <= SECTOR
+            )  # fmt: skip
+            if usable or time.monotonic() >= limit:
+                break
+            await asyncio.sleep(2)
+        if not self.expect(f"the image has {META} in {META_CLUSTERS} clusters one after the other, from the cluster {c:X}h, with one entry in the root directory and its chain in both FATs", usable):
+            say(f"  sector 0 of the file at byte {at}, entries {found}, FAT entries {chains if at >= 0 else None}")
+            return
+        dir_lba, dir_at = found[0]
+        fourth = first + 3 * per
+
+        # Windows reads the data and the chain. Then a data sector of the file is written and a new file is made. Windows may not have written these changes to the disk when the lock is taken.
+        await self.file_read(0, META)
+        await self.file_read(2 * per * SECTOR, META)
+        await self.client.request(proto.FS_WRITE, fsmsg.pack_fs_write(META, 3 * per * SECTOR, 0, b"\x55" * 16, CODEC))
+        await write_file(self.client, "D:\\WRBEFORE.DAT", b"\x77" * 16)
+        status, code = await self.lock(1)
+        if not self.expect(f"the lock of disk 1 returns OK (it returns {status} {code})", status == "OK"):
+            return
+        sector = await self.read(1, dir_lba, 1)
+        names = v.names(sector, 0)
+        self.expect(f"under the lock the directory sector of the disk has the file that was made just before ({names})", "WRBEFORE.DAT" in names)
+        moved = MOVED.rsplit("\\", 1)[1].split(".")[0].ljust(8).encode()
+        await self.written("the directory sector with the other name", dir_lba, sector[:dir_at] + moved + sector[dir_at + 8 :])
+        swap = b"".join(n.to_bytes(v.entry, "little") for n in (c + 2, c + 3, c + 1))
+        for copy in range(2):
+            lba = v.fat + copy * v.fat_sectors + fat_at // SECTOR
+            held = await self.read(1, lba, 1)
+            at = fat_at % SECTOR
+            await self.written(f"the sector of FAT {copy + 1} with the other order of two clusters", lba, held[:at] + swap + held[at + len(swap) :])
+        await self.written("sector 0 of that file", first, tool_sector(0xA8, first))
+        await self.written("the first sector of its fourth cluster", fourth, tool_sector(0xA9, fourth))
+        status, code = await self.unlock(1)
+        self.expect(f"the unlock returns OK (it returns {status} {code})", status == "OK")
+
+        wanted = (
+            (0, tool_sector(0xA8, first)[:24], "the written sector"),
+            (3 * per * SECTOR, tool_sector(0xA9, fourth)[:24], "the written sector"),
+            (per * SECTOR, file_sector(META_BASE + 2 * per)[:24], "the cluster that was the third"),
+            (2 * per * SECTOR, file_sector(META_BASE + per)[:24], "the cluster that was the second"),
+        )
+        for when in ("at once", "after a new file and 8 s"):
+            status, code, data = await self.file_read(0, META)
+            self.expect(f"{when} the old name is not found (it returns {status} {code})", (status, code) == ("E_WIN32", 2))
+            for offset, want, what in wanted:
+                status, code, data = await self.file_read(offset, MOVED)
+                self.expect(f"{when} the new name at {offset:X}h reads {what} ({status} {code}, {data.hex()})", data == want)
+            if when == "at once":
+                await write_file(self.client, "D:\\WRAFTER.DAT", b"\x66" * 16)
+                await asyncio.sleep(8)
+        content = self.copy(1, "meta").read_bytes()
+        names = v.names(content, dir_lba)
+        ours = all(n in names for n in ("WRMOVED.DAT", "WRBEFORE.DAT", "WRAFTER.DAT")) and "WRMETA.DAT" not in names
+        self.expect(f"the directory sector of the image has the new name and the two new files, and not the old name ({names})", ours)
+        for copy in range(2):
+            got = v.chain(content, copy, c, 4)
+            self.expect(f"FAT {copy + 1} of the image has the changed chain ({' '.join(f'{n:X}' for n in got)})", got == [c + 2, c + 3, c + 1, c + 4])
 
     async def refused(self, what: str, disk: int, lba: int, wanted: str) -> None:
         before = self.image(disk, "step", lba, 1)
@@ -239,6 +361,7 @@ class WriteRun(ProbeRun):
         status, code, _ = await self.status_of(proto.HW_DISK_WRITE, hwmsg.pack_disk_write(1, last, bytes(2 * SECTOR)))
         self.expect(f"a write past the end returns E_VXD 27 (it returns {status} {code})", (status, code) == ("E_VXD", 27))
         self.expect("the last sector is as before that write", self.image(1, "step", last, 1) == tool_sector(0xD0, last))
+        await self.past_the_end(last)
 
         say("step 3: another process asks the driver for a write (Windows has no drive on the disk)")
         done = await self.steps(["ls:1:C", f"w:1:{OUTSIDE + 1:X}:45", f"r:1:{OUTSIDE + 1:X}"], 60)
@@ -293,6 +416,7 @@ class WriteRun(ProbeRun):
         status, code, _ = await self.status_of(proto.HW_DISK_WRITE, hwmsg.pack_disk_write(1, last, bytes(2 * SECTOR)))
         self.expect(f"a write past the end returns E_VXD 27 (it returns {status} {code})", (status, code) == ("E_VXD", 27))
         self.expect("the last sector is as before that write", self.image(1, "step", last, 1) == tool_sector(0xD0, last))
+        await self.past_the_end(last)
         status, code, data = await self.file_read(0)
         say(f"  seen: a read of the file while the session holds the disk returns {status} {code}, {len(data)} bytes {data.hex()}")
 
@@ -340,6 +464,9 @@ class WriteRun(ProbeRun):
         await self.session_end(tool_sector(0xC1, OUTSIDE))
         status, code, data = await self.file_read(0)
         self.expect(f"the file reads after it ({status} {code})", data == tool_sector(0xA0, first)[:24])
+
+        say("step 7: a directory sector and the FAT, written under the lock")
+        await self.directory_and_fat()
         return await self.log_and_disk_0()
 
 

@@ -38,11 +38,16 @@
  *                    number S as 8 digits, and then the bytes (i xor T)
  *   r:K:S            the driver reads the sector S of the hard disk K; the
  *                    line has its first 24 bytes
+ *   wp:K:S:O:HEX     the driver reads the sector S of the hard disk K, the
+ *                    program replaces the bytes from the offset O with the
+ *                    bytes HEX (two digits each), and the driver writes
+ *                    the sector
  *   fr:PATH:O        opens the file PATH, reads 24 bytes at the offset O
  *                    and closes it; PATH has no colon after the drive
  *                    letter, as in D\TEST.DAT
  *   fw:PATH:O:T      opens the file PATH and writes 16 bytes T at the
  *                    offset O
+ *   fn:PATH:T        makes the new file PATH and writes 16 bytes T to it
  *   hold:PATH        opens the file for reading and keeps it open until
  *                    the program ends
  *   flush:N          the driver writes the cached data of the unit N to
@@ -337,6 +342,32 @@ static DWORD disk_call(DWORD code, DWORD disk, DWORD lba, BYTE *data, DWORD tag)
     return ok ? 0 : GetLastError();
 }
 
+/* Writes the sector `data` through the driver. */
+static DWORD disk_put(DWORD disk, DWORD lba, const BYTE *data)
+{
+    WriteCall call;
+    DWORD got = 0;
+
+    call.in.head.size = sizeof(call.in);
+    call.in.head.iface = MCP9X_VXD_INTERFACE;
+    call.in.disk = disk;
+    call.in.lba = lba;
+    call.in.count = 1;
+    memcpy(call.data, data, SECTOR);
+    return DeviceIoControl(s_driver, MCP9X_IOCTL_DISK_WRITE, &call, sizeof(call), NULL, 0, &got,
+                           NULL) ? 0 : GetLastError();
+}
+
+static int digit(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    c |= 0x20;
+    return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/* write: 0 reads, 1 writes to a file that exists, 2 makes the file. */
 static void file_step(const char *p, int write)
 {
     char path[MAX_PATH];
@@ -347,6 +378,7 @@ static void file_step(const char *p, int write)
     DWORD offset;
     DWORD tag;
     HANDLE file;
+    static const char *const kind[] = { "fr", "fw", "fn" };
     int n = 0;
 
     if (*p == ':') {
@@ -358,13 +390,13 @@ static void file_step(const char *p, int write)
         path[n++] = *p++;
     }
     path[n] = '\0';
-    offset = number(&p);
+    offset = write == 2 ? 0 : number(&p);
     tag = number(&p);
     file = CreateFileA(path, write ? GENERIC_WRITE : GENERIC_READ,
-                       FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                       FILE_ATTRIBUTE_NORMAL, NULL);
+                       FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                       write == 2 ? CREATE_NEW : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) {
-        wsprintfA(text, "%s %s: not opened, error %lu\r\n", write ? "fw" : "fr", path,
+        wsprintfA(text, "%s %s: not opened, error %lu\r\n", kind[write], path,
                   GetLastError());
         put(text);
         return;
@@ -381,8 +413,8 @@ static void file_step(const char *p, int write)
         err = GetLastError();
     }
     CloseHandle(file);
-    n = wsprintfA(text, "%s %s at %lX: error %lu, %lu bytes ", write ? "fw" : "fr", path,
-                  offset, err, done);
+    n = wsprintfA(text, "%s %s at %lX: error %lu, %lu bytes ", kind[write], path, offset, err,
+                  done);
     hex(text + n, data, write ? 16 : 24);
     lstrcatA(text, "\r\n");
     put(text);
@@ -404,8 +436,8 @@ static void step(const char *p)
         kmap();
         return;
     }
-    if (p[0] == 'f' && (p[1] == 'r' || p[1] == 'w') && p[2] == ':') {
-        file_step(p + 2, p[1] == 'w');
+    if (p[0] == 'f' && (p[1] == 'r' || p[1] == 'w' || p[1] == 'n') && p[2] == ':') {
+        file_step(p + 2, p[1] == 'r' ? 0 : p[1] == 'w' ? 1 : 2);
         return;
     }
     if (!memcmp(p, "hold:", 5)) {
@@ -485,6 +517,26 @@ static void step(const char *p)
                         "%08lX; call error %lu\r\n", a, (DWORD)state.disk_owner,
                   (int)('A' + b - 1), (DWORD)state.error, (DWORD)state.level,
                   (DWORD)state.flags, (DWORD)state.owner, err);
+    } else if (p[0] == 'w' && p[1] == 'p' && p[2] == ':') {
+        p += 2;
+        a = number(&p);
+        b = number(&p);
+        c = number(&p);
+        if (*p == ':') {
+            p++;
+        }
+        n = 0;
+        err = disk_call(MCP9X_IOCTL_DISK_READ, a, b, data, 0);
+        if (!err) {
+            while (c + (DWORD)n < SECTOR && digit(p[0]) >= 0 && digit(p[1]) >= 0) {
+                data[c + (DWORD)n] = (BYTE)(digit(p[0]) * 16 + digit(p[1]));
+                n++;
+                p += 2;
+            }
+            err = disk_put(a, b, data);
+        }
+        wsprintfA(text, "wp disk %lu sector %lX offset %lX, %d bytes: error %lu\r\n", a, b, c, n,
+                  err);
     } else if (p[0] == 'w' && p[1] == ':') {
         p += 1;
         a = number(&p);

@@ -27,6 +27,22 @@ second disk, and the tool replaces each word with that number:
     @last   the last sector of the first partition
     @after  the sector after the first partition
 
+With --file the tool also reads the layout of the FAT volume from the image
+and gives these words (the file must have 4 clusters or more, one after the
+other; C is its first cluster):
+
+    @dir     the sector of the root directory with the entry of the file
+    @diroff  the offset of that entry in the sector
+    @fat     the sector of the first FAT with the entry of the cluster C
+    @fatb    the same sector of the second FAT
+    @fatoff  the offset of that entry in the sector
+    @swap    the bytes of three FAT entries, for C, C+1 and C+2, that put
+             the third cluster of the file in front of the second
+    @cone    the offset in the file of its second cluster
+    @ctwo    the offset in the file of its third cluster
+    @othree  the offset in the file of its fourth cluster
+    @dthree  the first sector of its fourth cluster
+
 "The image" is a reflink copy of an image file of the VM, made while the
 emulator is held.
 
@@ -69,6 +85,51 @@ def probe_sector(tag: int, lba: int) -> bytes:
     return head + bytes((i ^ tag) & 0xFF for i in range(len(head), SECTOR))
 
 
+class Volume:
+    """The layout of the FAT volume of the first partition, read from an image."""
+
+    def __init__(self, content: bytes, start: int) -> None:
+        boot = content[start * SECTOR : (start + 1) * SECTOR]
+        self.per_cluster = boot[13]
+        reserved, = struct.unpack_from("<H", boot, 14)
+        self.fats = boot[16]
+        root_entries, total16 = struct.unpack_from("<HH", boot, 17)
+        fat16, = struct.unpack_from("<H", boot, 22)
+        total32, fat32, = struct.unpack_from("<I", boot, 32)[0], struct.unpack_from("<I", boot, 36)[0]
+        self.fat_sectors = fat16 or fat32
+        self.fat = start + reserved
+        root_sectors = (root_entries * 32 + SECTOR - 1) // SECTOR
+        self.data = self.fat + self.fats * self.fat_sectors + root_sectors
+        clusters = ((total16 or total32) - (self.data - start)) // self.per_cluster
+        self.bits = 12 if clusters < 4085 else 16 if clusters < 65525 else 32
+        self.entry = self.bits // 8
+        if self.bits == 32:
+            root = struct.unpack_from("<I", boot, 44)[0]
+            first = self.data + (root - 2) * self.per_cluster
+            self.root = range(first, first + self.per_cluster)
+        else:
+            self.root = range(self.fat + self.fats * self.fat_sectors, self.data)
+
+    def text(self) -> str:
+        return (f"FAT{self.bits}, {self.per_cluster} sector(s) in a cluster, {self.fats} FATs of {self.fat_sectors} sectors from sector {self.fat:X}h, "
+                f"root directory from sector {self.root[0]:X}h, data from sector {self.data:X}h")
+
+    def chain(self, content: bytes, copy: int, cluster: int, count: int) -> list[int]:
+        """Returns `count` entries of a FAT, starting with the entry of `cluster`."""
+        at = (self.fat + copy * self.fat_sectors) * SECTOR + cluster * self.entry
+        return [int.from_bytes(content[at + i * self.entry : at + (i + 1) * self.entry], "little") for i in range(count)]
+
+    def names(self, content: bytes, sector: int) -> list[str]:
+        """The short names of the entries in use in a sector of a directory."""
+        out = []
+        for i in range(0, SECTOR, 32):
+            entry = content[sector * SECTOR + i : sector * SECTOR + i + 32]
+            if entry[0] in (0x00, 0xE5) or entry[11] == 0x0F:
+                continue
+            out.append(entry[:8].decode("latin-1").rstrip() + "." + entry[8:11].decode("latin-1").rstrip())
+        return out
+
+
 def describe(data: bytes, lba: int) -> str:
     """What a sector of an image holds."""
     if data == bytes(SECTOR):
@@ -96,6 +157,9 @@ class ProbeRun(Run):
         self.work = Path(args.work) / args.label
         self.work.mkdir(parents=True, exist_ok=True)
         self.words: dict[str, int] = {}
+        self.texts: dict[str, str] = {}
+        self.volume: Volume | None = None
+        self.cluster = 0
 
     def copy(self, disk: int, name: str) -> Path:
         """Holds the emulator, copies the image of a disk and lets the emulator run."""
@@ -144,10 +208,51 @@ class ProbeRun(Run):
         if free <= start + count - 1 and content[free * SECTOR : (free + 1) * SECTOR] == bytes(SECTOR):
             self.words["free"] = free
         say(f"  {FILE}: {sectors} sectors, in the image from sector {first:X}h; @free is {self.words.get('free', -1):X}h")
+        self.layout(content, start, first, sectors)
+
+    def layout(self, content: bytes, start: int, first: int, sectors: int) -> None:
+        """The words for the sectors that hold the directory entry and the FAT entries of the file."""
+        v = Volume(content, start)
+        say(f"  the volume: {v.text()}")
+        if v.bits == 12 or (first - v.data) % v.per_cluster or sectors < 4 * v.per_cluster:
+            say("  no words for the directory and the FAT: FAT12, or the file does not start at a cluster, or it has fewer than 4 clusters")
+            return
+        c = (first - v.data) // v.per_cluster + 2
+        name = FILE.rsplit("\\", 1)[1].upper().split(".")
+        short = name[0].ljust(8).encode() + name[1].ljust(3).encode()
+        found = [(s, i) for s in v.root for i in range(0, SECTOR, 32) if content[s * SECTOR + i : s * SECTOR + i + 11] == short]
+        chains = [v.chain(content, copy, c, 3) for copy in range(v.fats)]
+        at = c * v.entry
+        if len(found) != 1 or v.fats != 2 or chains != [[c + 1, c + 2, c + 3]] * 2 or at % SECTOR + 3 * v.entry > SECTOR:
+            say(f"  no words for the directory and the FAT: entries of the file {found}, FAT entries from the cluster {c:X}h {chains}")
+            return
+        self.volume, self.cluster = v, c
+        self.words.update({
+            "dir": found[0][0], "diroff": found[0][1], "fat": v.fat + at // SECTOR, "fatb": v.fat + v.fat_sectors + at // SECTOR, "fatoff": at % SECTOR,
+            "cone": v.per_cluster * SECTOR, "ctwo": 2 * v.per_cluster * SECTOR, "othree": 3 * v.per_cluster * SECTOR, "dthree": first + 3 * v.per_cluster,
+        })  # fmt: skip
+        self.texts["swap"] = b"".join(n.to_bytes(v.entry, "little") for n in (c + 2, c + 3, c + 1)).hex().upper()
+        say(f"  the file starts at the cluster {c:X}h; its entry is in the sector {found[0][0]:X}h at {found[0][1]:X}h; the FAT entry of the cluster is in the "
+            f"sectors {self.words['fat']:X}h and {self.words['fatb']:X}h at {at % SECTOR:X}h; @swap is {self.texts['swap']}")
+
+    def meta(self, name: str) -> None:
+        """What the directory sector and the two FATs of an image hold for the file."""
+        if not self.volume:
+            return
+        image = self.work / f"{name}-1.img"
+        if not image.exists():
+            image = self.copy(1, name)
+        content = image.read_bytes()
+        v, c = self.volume, self.cluster
+        say(f"  image {name}: the directory sector {self.words['dir']:X}h has the names {v.names(content, self.words['dir'])}")
+        for copy in range(v.fats):
+            say(f"  image {name}: FAT {copy + 1}, entries of the clusters {c:X}h to {c + 3:X}h: " + " ".join(f"{n:X}" for n in v.chain(content, copy, c, 4)))
 
     def replace(self, text: str) -> str:
         def word(match: re.Match[str]) -> str:
             name = match.group(1)
+            if name in self.texts:
+                return self.texts[name]
             if name not in self.words:
                 raise SystemExit(f"the tool has no sector for @{name}")
             return f"{self.words[name]:X}"
@@ -250,15 +355,17 @@ async def main_async(args: argparse.Namespace) -> int:
             start, count = run.partition(run.copy(1, "file"))
             run.words = {"first": start, "last": start + count - 1, "after": start + count}
         second = args.second.split() if args.second else None
-        if any(re.match(r"w:(?!1:)", step) for step in args.steps + (second or [])):
-            raise SystemExit("a step w writes to disk 1 only")
+        if any(re.match(r"wp?:(?!1:)", step) for step in args.steps + (second or [])):
+            raise SystemExit("a step w or wp writes to disk 1 only")
         if not await run.same_disks():
             return 2
         if args.dump:
             run.dump("before", args.dump)
+        run.meta("before")
         done = await run.steps(args.steps, args.deadline, second)
         if args.dump:
             run.dump("after", args.dump)
+        run.meta("after")
         if args.file and "0" in run.words:
             image = run.work / "after-1.img"
             if not image.exists():
