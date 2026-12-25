@@ -244,8 +244,9 @@ daemon will send on this session. The mask replaces the previous one.
 
 ### `SYS_RESET` (0x0008)
 
-Request: `u32 mode` (0 = restart Windows, 1 = shut down, 2 = log off),
-`u8 force` (1 = `EWX_FORCE`: programs are not asked). Needs the write
+Request: `u32 mode` (0 = restart Windows, 1 = shut down, 2 = log off;
+3 is described below), `u8 force` (1 = `EWX_FORCE`: programs are not
+asked). Needs the write
 class `W_GENERAL`. Response: empty. The daemon answers first and calls
 `ExitWindowsEx` 500 ms later on a thread of its own; `E_BUSY` while an
 earlier call has not returned, `E_WIN32` when the daemon could not signal
@@ -264,6 +265,23 @@ Without `force` a program with an unsaved document asks the user, and
 `ExitWindowsEx` returns only after the answer. The dialog is in the
 window tree and can be answered with the `UI` commands.
 `E_UI_STALLED` during a ui stall.
+
+**Mode 3 (`RESET_HARD`)** resets the machine through the driver
+`MCP9X.VXD`, without a shutdown of Windows (`PLAN.md` 4.2.3). The request
+is the same; the daemon does not read `force`. The `net` thread answers
+it, so a ui stall and a call of the modes 0 to 2 that has not returned do
+not refuse it. Statuses, in this order: `E_BAD_ARGS` for a payload that is
+not 5 bytes long, `E_DENIED` without `W_GENERAL`, `E_UNSUPPORTED` when the
+hello lacks `CAP_HARD_RESET`, `E_BUSY` while an earlier call of this mode
+has not ended, `E_WIN32` when the daemon could not signal its thread.
+Response: empty. 500 ms after the answer a thread of the daemon writes its
+log, closes it and calls the driver. The driver writes the changed data of
+the volumes `C:` to `Z:` to the disks, one volume after the other, and then
+makes the keyboard controller pulse the reset line of the processor. A
+volume whose data is not written within 60 s is reset in the middle of the
+write. No program is closed or asked. When the machine still runs after the
+pulse, the daemon writes the error of the driver to its log, and the mode
+can be called again.
 
 ## Common rules of the tool commands
 
@@ -1293,8 +1311,7 @@ These commands need the driver `MCP9X.VXD`. `proto/mcp9x.def` has the
 capabilities that the hello reports for them when the guest has the
 driver. A daemon on a guest without the driver reports none of them and
 answers `E_UNSUPPORTED`. The commands that write a sector of a whole disk
-or lock a disk, and the command for `CAP_HARD_RESET`, are not defined
-(`PLAN.md`, Phase 4).
+or lock a disk are not defined (`PLAN.md`, Phase 4).
 
 A call of the driver that fails gives `E_VXD`; the payload begins with the
 `u32` Win32 error code of the call. The flush of `HW_DISK_READ` is the
@@ -1306,7 +1323,7 @@ give `E_BUSY` when the daemon has no memory for the data.
 | `CAP_HW_PHYSMEM` | reads and writes of physical memory, and reads at linear addresses of the kernel |
 | `CAP_HW_IO_SEQ` | port I/O that the driver makes in Ring 0, where no virtual device driver traps it: single reads and writes, and lists of them that run with interrupts off |
 | `CAP_HW_DISK` | sectors of a whole hard disk, and the lock of the physical drive |
-| `CAP_HARD_RESET` | the reset of the machine by the driver, a further mode of `SYS_RESET` |
+| `CAP_HARD_RESET` | the reset of the machine by the driver, mode 3 of `SYS_RESET` |
 
 `CAP_VXD_DYNAMIC` and `CAP_VXD_STATIC` say how the driver was loaded.
 The commands of "HW (without the driver)" stay as they are when the
@@ -1479,6 +1496,7 @@ answered after 0.8 to 1 s, and on Windows 98 SE the daemon answered nothing duri
 | `DBG_NET_DOWN` (0x00F7) | empty | empty response; on its next pass the `net` thread treats its sockets as failed: it resets every connection, closes the listener and opens it again |
 | `DBG_NET_HOLD` (0x00F8) | `u32 ms`, at most 1000 | the `net` thread sleeps `ms` and then answers with `u32 pass`, the number of the pass of its loop in which it read the command |
 | `DBG_JOB_NOMEM` (0x00F9) | empty | empty response; the daemon then treats the next request for a worker as one that it has no memory to hand over |
+| `DBG_RESET_HOLD` (0x00FA) | `u32 ms` | empty response; at the next `SYS_RESET` with mode 3 the thread that calls the driver sleeps `ms` between its two calls, after it has closed the log |
 
 In a release build these commands answer `E_UNSUPPORTED`.
 

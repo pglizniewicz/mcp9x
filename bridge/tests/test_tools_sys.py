@@ -261,6 +261,73 @@ async def test_the_default_of_wait_s_is_240_for_the_hard_mode_and_0_for_the_othe
     assert WAIT_HARD_S == 240
 
 
+async def test_the_hard_mode_sends_its_number_and_waits_for_the_next_windows(
+    guest: FakeGuest, tmp_path: Path
+) -> None:
+    log = tmp_path / "audit.jsonl"
+    guest.caps |= proto.CAP_HARD_RESET
+    guest.reset_restarts = True
+    guest.restart_delay = 0.3
+    guest.uptime_offset_ms = 600000
+    async with tools_for(guest, audit=AuditLog(log)) as tools:
+        # The force flag is not sent: the daemon does not read it.
+        done = await tools.call("sys_reset", mode="hard", force=True)
+        health = await tools.call("sys_health")
+    assert (done["mode"], done["accepted"], done["restarted"]) == ("hard", True, True)
+    assert 0 < done["seconds"] < 10
+    assert "note" not in done
+    assert health["health"]["restarts"] == 0
+    assert guest.resets == [(proto.RESET_HARD, 0)]
+    assert proto.RESET_HARD == 3
+    (line,) = audit_lines(log)
+    assert (line["tool"], line["status"], line["destructive"]) == (
+        "sys_reset",
+        "OK",
+        True,
+    )
+    assert line["arguments"] == {"mode": "hard", "force": True, "wait_s": WAIT_HARD_S}
+
+
+async def test_the_hard_mode_is_accepted_where_the_other_modes_are_refused(
+    guest: FakeGuest,
+) -> None:
+    guest.caps |= proto.CAP_HARD_RESET
+    guest.reset_holds = True
+    guest.hard_holds = True
+    async with tools_for(guest) as tools:
+        # A reset of another mode has not returned.
+        await tools.call("sys_reset")
+        busy = await tools.error("sys_reset")
+        guest.set_ui_stalled(True)
+        stalled = await tools.error("sys_reset", mode="logoff")
+        hard = await tools.call("sys_reset", mode="hard", wait_s=0)
+        again = await tools.error("sys_reset", mode="hard", wait_s=0)
+    assert "E_BUSY" in busy
+    assert "E_UI_STALLED" in stalled
+    assert (hard["mode"], hard["accepted"]) == ("hard", True)
+    assert "restarted" not in hard
+    assert "writes the cached data of the volumes to disk" in hard["note"]
+    # The busy flag of the mode hard is its own, and so is the hint.
+    assert "E_BUSY" in again
+    assert "An earlier sys_reset with the mode 'hard' has not finished" in again
+    assert "question" not in again
+    assert guest.resets == [(0, 0), (proto.RESET_HARD, 0)]
+
+
+async def test_the_hard_mode_reports_a_machine_that_was_not_reset(
+    guest: FakeGuest,
+) -> None:
+    guest.caps |= proto.CAP_HARD_RESET
+    guest.hard_holds = True
+    guest.uptime_offset_ms = 600000
+    async with tools_for(guest) as tools:
+        done = await tools.call("sys_reset", mode="hard", wait_s=1)
+    assert (done["accepted"], done["restarted"], done["answers"]) == (True, False, True)
+    assert done["daemon"] == "same worker"
+    assert "The machine was not reset within 1 s" in done["note"]
+    assert "up to 60 s for each drive" in done["note"]
+
+
 def test_the_note_after_a_hard_reset_without_an_answer_names_scandisk() -> None:
     silent = {"restarted": False, "answers": False}
     hard = late_note("hard", 240, silent)
@@ -277,4 +344,6 @@ def test_the_note_after_a_hard_reset_that_did_not_happen() -> None:
         note = late_note("hard", 240, {"answers": True, "daemon": daemon})
         assert "The machine was not reset within 240 s" in note
         assert "may still be writing" in note
+        assert "up to 60 s for each drive" in note
+        assert "fails with E_BUSY" in note
         assert "question dialog" not in note

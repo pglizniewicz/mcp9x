@@ -23,7 +23,9 @@ static const IoctlDef s_defs[] = {
     { MCP9X_IOCTL_DISK_INFO, sizeof(Mcp9xVxdDisk), sizeof(Mcp9xVxdDiskInfo), 0, IN_DISK,
       DATA_NONE, 0 },
     { MCP9X_IOCTL_DISK_READ, sizeof(Mcp9xVxdDisk), 0, 0, IN_DISK, DATA_OUT, 0 },
-    { MCP9X_IOCTL_VOL_FLUSH, sizeof(Mcp9xVxdVolume), 0, 0, IN_VOL, DATA_NONE, 0 }
+    { MCP9X_IOCTL_VOL_FLUSH, sizeof(Mcp9xVxdVolume), 0, 0, IN_VOL, DATA_NONE, 0 },
+    { MCP9X_IOCTL_RESET_ARM, sizeof(Mcp9xVxdIn), 0, 0, IN_HEAD, DATA_NONE, 0 },
+    { MCP9X_IOCTL_RESET, sizeof(Mcp9xVxdIn), 0, 0, IN_HEAD, DATA_NONE, 0 }
 };
 
 u32 ioctl_pages(u32 addr, u32 len)

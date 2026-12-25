@@ -99,7 +99,7 @@ KIT      = build/mcp9x-kit.iso
 # or a process, or calls a function that waits for Win16Mutex belongs to
 # OTHER_MODS.
 NET_MODS   = net transport_tcp frame auth sha256 nonce buf mem jobs log sys \
-             dbg_net globals hw_port hw_mem hw_ioseq drvcall
+             dbg_net globals hw_port hw_mem hw_ioseq drvcall hardreset
 OTHER_MODS = main super worker config ini sysinfo driver vxdsum threads routes dbg \
              fs reg proc ui uiinput hw_vol hw_disk com comvar comwire instwait
 MODS       = $(NET_MODS) $(OTHER_MODS)
@@ -162,11 +162,14 @@ obj/dbg/mcp9x.res: src/daemon/mcp9x.rc src/daemon/resid.h obj/version.h | obj/db
 # tests them on the host.
 VXD      = build/MCP9X.VXD
 VXD_PURE = ioctl ioseq geom
-VXD_MODS = main mem io disk pages user $(VXD_PURE)
-VXD_OBJS = $(VXD_MODS:%=obj/vxd/%.obj) obj/vxd/control.obj obj/vxd/int13.obj
+VXD_MODS = main mem io disk pages user reset $(VXD_PURE)
+VXD_ASMS = control int13 pulse
+VXD_OBJS = $(VXD_MODS:%=obj/vxd/%.obj) $(VXD_ASMS:%=obj/vxd/%.obj)
 VXDINCS  = -i=include -i=src/daemon -i=src/vxd -i=obj
 # The code of the C modules goes to the segment of control.asm.
 VXDSEG   = -nt=_LTEXT -nc=LCODE
+# Flags of the assembler for a test build of the driver (src/vxd/pulse.asm).
+VXDAFLAGS =
 
 vxd: $(VXD)
 
@@ -189,8 +192,8 @@ obj/vxd/%.obj: src/vxd/%.c obj/vxdid.h include/mcp9x_proto.h | obj/vxd
 	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
 	$(CC) $(VXDCFLAGS) $(VXDSEG) $(VXDINCS) -ad=obj/vxd/$*.d -adt=$@ -add=$< -fo=$@ $<
 
-obj/vxd/control.obj obj/vxd/int13.obj: obj/vxd/%.obj: src/vxd/%.asm | obj/vxd
-	$(AS) -q -fo=$@ $<
+$(VXD_ASMS:%=obj/vxd/%.obj): obj/vxd/%.obj: src/vxd/%.asm | obj/vxd
+	$(AS) -q $(VXDAFLAGS) -fo=$@ $<
 
 # The rules for the link are the ones of MCPPROBE.VXD below. The driver
 # also has an object for its data, which wlink by default makes neither
@@ -460,7 +463,8 @@ CPPCHECK_SRCS  = $(MODS:%=src/daemon/%.c) src/fixtures/hang32.c \
                  src/fixtures/porthold.c src/fixtures/mcpprobe.c \
                  src/fixtures/vxdcall.c src/fixtures/vxdload.c src/fixtures/memhold.c \
                  src/vxd/main.c src/vxd/mem.c src/vxd/io.c src/vxd/ioctl.c \
-                 src/vxd/ioseq.c src/vxd/user.c src/vxd/disk.c src/vxd/pages.c src/vxd/geom.c
+                 src/vxd/ioseq.c src/vxd/user.c src/vxd/disk.c src/vxd/pages.c src/vxd/geom.c \
+                 src/vxd/reset.c
 
 cppcheck: obj/vxdid.h
 	$(CPPCHECK) $(CPPCHECKFLAGS) $(DEFS) -D_WIN32 -DMCP9X_DEBUG \

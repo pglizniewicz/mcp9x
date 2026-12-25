@@ -41,8 +41,9 @@ typedef struct {
 #define ERR_INVALID_PARAMETER    87UL   /* a wrong value in the input structure, or an overlapped
                                            call */
 #define ERR_INSUFFICIENT_BUFFER  122UL  /* the output buffer is too small */
-#define ERR_BUSY                 170UL  /* another call uses the memory of mem.c, io.c or disk.c, or
-                                           as many threads as main.c has places for are in calls */
+#define ERR_BUSY                 170UL  /* another call uses the memory of mem.c, io.c or disk.c,
+                                           another thread is in the reset of reset.c, or as many
+                                           threads as main.c has places for are in calls */
 #define ERR_NOACCESS             998UL  /* a buffer that the caller cannot use, or
                                            an address without memory */
 #define ERR_REVISION_MISMATCH    1306UL /* another MCP9X_VXD_INTERFACE */

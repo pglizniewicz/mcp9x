@@ -9635,3 +9635,173 @@ answers with a reset, the test measures once more with new connections:
 | limit of 10 s | changed | no | 1 of 1 passed | 1 of 1 passed |
 | control, limit of 60 s | changed | yes | 1 of 1 failed | 1 of 1 failed |
 | control, limit of 60 s | changed | no | 1 of 1 failed | 1 of 1 failed |
+
+## Phase 4, step 7: the reset by the driver (2026-12-25)
+
+`PLAN.md` 4.2.3 describes the mode `hard` of `SYS_RESET`: the `net` thread
+accepts the request, the `hard-reset` thread of the daemon makes two calls of
+the driver, and the driver writes the data of the volumes to the disks and
+pulses the reset line. A time-out of the driver resets the machine when one of
+these steps does not return. `tools/hardreset_run.py` runs one case on one
+guest; its head lists the cases. Start it for a guest whose daemon has the
+driver:
+
+    ~/sw/86box/tools/vmnet.sh exec uv run --project bridge python \
+        tools/hardreset_run.py --guest 10.0.9.98 --vm VM --image IMAGE0 plain
+
+A time in this chapter is the time of the emulator from the moment before the
+request is sent to the reset that the emulator counts. "The disk at the reset"
+is a copy of the two disk images that the tool makes when the emulator counts
+the reset; 86Box writes a sector to the image when the guest writes it.
+
+The runs have the driver `341b5b8c` and the debug build of the daemon, and two
+runs the release build. Three kinds of test builds of the driver exist
+(`src/vxd/reset.c`, `src/vxd/pulse.asm`): `MCP9X_VXD_HANG` replaces the flush of
+one unit by a wait that does not end (with the value 1 the thread waits for a
+semaphore and the other threads run, with the value 2 it stays in a loop),
+`MCP9X_VXD_NOTIMER_ARM` and `MCP9X_VXD_NOTIMER_UNIT` let the driver get no
+time-out for the first call or from one unit on, and `NOPULSE` writes a command
+that pulses no line.
+
+### The reset, and the disk at the reset
+
+In the case `plain` the tool writes a file of 4 MB to C: and to D: and sends
+the request at once. Its readings:
+
+* the daemon answers the request with `MCP9X_OK`, and the reset comes 0.4 to
+  20 s after the request;
+* on the disk at the reset both files have all 8192 sectors at their place,
+  their size in the directory and the end of their cluster chain, and the two
+  copies of each FAT are equal;
+* the log of the daemon is whole there, and its last line is "reset: the
+  driver resets the machine";
+* Windows starts again, its tick count is lower than before, the log has a
+  line of the new run after the line of the reset, and the daemon of the new
+  run reads both files as they were written.
+
+The case `stalled` is the same while `HANG16.EXE` holds `Win16Mutex`: the
+daemon reports the stall and refuses a reset of the mode restart with
+`MCP9X_E_UI_STALLED` first. All readings were as expected on the seven
+systems, 15 in `plain` and 17 in `stalled`:
+
+| System | `plain`: the reset after | `stalled`: the reset after |
+| :--- | :--- | :--- |
+| 95 retail | 1114 ms | 822 ms |
+| 95 OSR2 | 1096 ms | 905 ms |
+| 95 OSR2 Polish | 1113 ms | 862 ms |
+| 98 (4.10.1998) | 1039 ms | 856 ms |
+| 98 SE | 1105 ms | 812 ms |
+| 98 SE Polish | 620 ms | 878 ms |
+| Me | 730 ms | 937 ms |
+
+With the release build of the daemon `plain` had the same 15 readings on 95
+retail and on 98 SE (1128 and 908 ms).
+
+The requests that the daemon refuses were tried on 95 retail and on 98 SE: a
+request of the mode with 4 or with 6 bytes gets `MCP9X_E_BAD_ARGS`, one to a
+daemon with `General=0` gets `MCP9X_E_DENIED`, one to a daemon with `Driver=0`
+gets `MCP9X_E_UNSUPPORTED`, and no reset follows in 45 s.
+
+### The time-out
+
+The first call of the driver sets a time-out of 30 s, which covers the last
+writes to the log. The loop of the second call sets one of 60 s for each unit
+before its flush. The cases of the table place a wait in one of these steps.
+"No reset" is none in 75 s, after which Windows still runs.
+
+| Case | What waits | Systems | The reset after |
+| :--- | :--- | :--- | :--- |
+| `first` | the thread of the daemon sleeps between its two calls (debug build) | 7 | 30496 to 30967 ms |
+| `foreign` | the same, and another program opens and closes a handle of the driver during the sleep | 2 | 30496 and 30506 ms |
+| `own` | a program sets the time-out through its handle, opens and closes a second handle, and waits | 7 | 30017 to 30055 ms after the start of the program |
+| `closed` | a program sets the time-out and closes its handle | 7 | no reset |
+| `exited`, `killed` | the program ends without a close, or the tool ends it | 2 | no reset |
+| `unload` | a program loads the driver, sets the time-out and closes its handle, and Windows unloads the driver | 2 | no reset; the driver is not in memory |
+| `hang`, value 1 | the flush of C: | 7 | 60503 to 60561 ms |
+| `hang`, value 2 | the flush of C:, in a loop | 2 | 60504 and 60520 ms |
+| `armbusy` | the flush of C:; another program asks for the time-out and gets the error 170 | 2 | 60543 and 60589 ms |
+| `runbusy` | the flush of C:; another program asks for the reset and gets the error 170 | 2 | 60529 and 60541 ms |
+| `ownerclose` | a program sets the time-out, asks for the reset in a second thread and closes its handle 5 s later; the flush of C: waits | 2 | 60052 and 60063 ms after the start of the program |
+
+"2" stands for 95 retail and 98 SE, "7" for the seven systems. With the value
+1 the daemon answered during the wait and refused each further request of the
+mode with `MCP9X_E_BUSY`.
+
+So the handle that set the time-out is told apart from other handles, also
+from a second handle of the same process: the driver compares the two fields of
+the device control parameters that Windows passes with the call and with the
+close message. The close of that handle cancels the time-out of the first
+call, and no longer after the loop has started.
+
+When Windows sets no time-out, the driver does not flush:
+
+| Case | No time-out for | Systems | The reset after |
+| :--- | :--- | :--- | :--- |
+| `notimer`, unit 2 | C: and the units after it; the flush of C: would not return | 7 | 510 to 543 ms |
+| `notimer`, unit 3 | D: and the units after it; the flush of D: would not return | 2 | 524 and 618 ms; the file on C: is whole |
+| `noarm` | the first call | 2 | 502 and 528 ms: the thread of the daemon makes the second call at once, without the log and without the sleep that the debug build was asked for |
+
+In the case `nopulse` the pulse resets nothing. On the seven systems no reset
+came in 30 s, the daemon still answered, the log has the lines "reset: the
+driver resets the machine" and "reset: the machine was not reset, error 31",
+and the daemon accepted a second request of the mode.
+
+### The protections and their controls
+
+Each control build is the right build without the lines of one rule, and its
+case was run on 95 retail and on 98 SE. "Detected" means that a reading of the
+case was not as expected on both.
+
+| Without | Case | Result |
+| :--- | :--- | :--- |
+| the time-out of a unit, value 1 and value 2 | `hang` | detected: no reset |
+| the time-out of the first call | `first` | detected: no reset |
+| the comparison of the handle at a close: any close cancels | `foreign`, `own` | detected: no reset |
+| the cancel at the close of the handle | `closed`, `killed` | detected: a reset after 30014 to 30030 ms |
+| the same | `unload` | not detected: the unload of the driver cancels too |
+| the cancel at the close and at the unload | `unload` | detected: on 98 SE a reset after 30044 ms; on 95 retail the daemon answered nothing after the unload |
+| the rule "no time-out, no flush", unit 2 and unit 3 | `notimer` | detected: no reset |
+| the rule "no time-out of the first call, no log" | `noarm` | detected: no reset |
+| the flush of the volumes | `plain` | detected: reset after 517 and 531 ms; the file on D: is not whole on the disk at the reset, and the next run of Windows does not have it |
+| the close of the log before the second call | `plain` | detected: the log does not end with the line of the reset |
+| the refusal of the first call during the reset | `armbusy` | detected: the call of the other program returns 0, and no reset comes |
+| the refusal of a second reset call | `runbusy` | detected: reset after 68021 and 68051 ms |
+| the rule that the time-out of the loop belongs to no handle | `ownerclose` | detected: no reset |
+| the busy flag of the daemon | `hang`, value 1 | detected: none of 11 further requests gets `MCP9X_E_BUSY` |
+| the check of the write class | `refused` | detected: status 0 and a reset after 528 and 550 ms |
+| the check of the driver | `refused` | detected: status 0 |
+| the check of the length | `refused` | detected: the answer is not `MCP9X_E_BAD_ARGS` |
+| the log line and the busy flag after a reset that failed | `nopulse` | detected, each |
+| the wait of 500 ms before the first call | `plain` | not detected: reset after 816 and 879 ms, all 15 readings as expected |
+
+The wait of 500 ms therefore has no test. Its purpose is that the response
+reaches the client before the machine is reset; on the bench the response
+arrived without it. One more rule has none: the flag of `pulse.asm` for a
+time-out whose callback runs between the service that sets it and the store of
+its handle. No test of this series can place a time-out in those few
+instructions.
+
+### The log on a FAT16 volume after a reset by the time-out
+
+On 95 OSR2 Polish, where C: is a FAT16 volume, the first run of `first` could
+not read the log from the disk at the reset: `mtype` of mtools answered "Error
+reading FAT". The chain of the log was whole. The fourth byte of both copies of
+the FAT was 7Fh: Windows 95 OSR2 and later clear the highest bit of the second
+FAT entry while the volume has data to write, and mtools refuses such a FAT16
+volume. After the flush of the driver the bit was set (in `plain` on the same
+guest the log was read); a reset by the time-out comes without a flush. The
+tool now reads with `MTOOLS_SKIP_CHECK=1`. The repeat of the case had all 5
+readings as expected. Not a finding about the driver or the daemon.
+
+### The network card of the bench after a reset
+
+After a reset the emulated network card of the bench can stay without
+interrupts while Windows runs ("Phase 4: starts that stop at the logo, and
+starts without the network"). The tool recognizes that state: no daemon
+listens after the reset, the screen shows the desktop, and `tools/picstate.py`
+names the interrupt line of the card "lost". It then prints a line "BENCH" and
+ends with the exit status 4; after one cold start of the emulator
+`--resume MARK` makes the checks of the next run of Windows. Such a run counts
+for the reset and for the disk at the reset. Any other missing connection is a
+reading that is not as expected. In the 132 runs of this series the state did
+not occur.

@@ -530,6 +530,45 @@ def test_unknown_opcode_is_answered_e_unsupported(session: Link, cmd_id: int) ->
     assert session.call(proto.SYS_PING, b"next").payload == b"next"
 
 
+# -- the mode hard of SYS_RESET ------------------------------------------
+#
+# No test sends a request that the daemon can accept: it would reset the
+# guest. tools/hardreset_run.py makes the resets.
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        U32.pack(proto.RESET_HARD),
+        struct.pack("<IBB", proto.RESET_HARD, 0, 0),
+        struct.pack("<IB8x", proto.RESET_HARD, 1),
+    ],
+    ids=["no force byte", "one byte more", "eight bytes more"],
+)
+def test_a_hard_reset_request_of_a_wrong_length_is_refused(
+    session: Link, payload: bytes
+) -> None:
+    answer = session.call(proto.SYS_RESET, payload)
+    assert answer.status == proto.E_BAD_ARGS
+    assert answer.payload == b""
+    # The guest runs on, and the same daemon answers.
+    time.sleep(1.5)
+    assert session.call(proto.SYS_PING, b"still here").payload == b"still here"
+
+
+def test_a_hard_reset_without_the_driver_is_refused(session: Link) -> None:
+    assert session.hello is not None
+    if session.hello.caps & proto.CAP_HARD_RESET:
+        pytest.skip("the daemon has the driver: the request would reset the guest")
+    answer = session.call(proto.SYS_RESET, struct.pack("<IB", proto.RESET_HARD, 0))
+    if session.hello.write_classes & proto.W_GENERAL:
+        assert answer.status == proto.E_UNSUPPORTED
+    else:
+        assert answer.status == proto.E_DENIED
+    time.sleep(1.5)
+    assert session.call(proto.SYS_PING, b"still here").payload == b"still here"
+
+
 # -- one session -------------------------------------------------------
 
 

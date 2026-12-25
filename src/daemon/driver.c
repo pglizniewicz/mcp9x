@@ -57,19 +57,20 @@ static DWORD get_version(HANDLE driver, Mcp9xVxdVersion *v)
 
 /* Sets the capabilities of the hello for what the driver can do. A driver
    with the interface of this daemon can always run a list of port reads and
-   writes, but it may have got no memory for its window and its buffer. The
-   first page of the ROM of the BIOS exists on every machine, and the driver
-   reads it without the flag for device memory. ERROR_BUSY means that another
-   program is in a memory call of the driver, so the driver has both, or that
-   as many threads as the driver has places for are in calls. The daemon does
-   not tell the two apart and reports the capability. */
+   writes and reset the machine, but it may have got no memory for its window
+   and its buffer. The first page of the ROM of the BIOS exists on every
+   machine, and the driver reads it without the flag for device memory.
+   ERROR_BUSY means that another program is in a memory call of the driver,
+   so the driver has both, or that as many threads as the driver has places
+   for are in calls. The daemon does not tell the two apart and reports the
+   capability. */
 static void find_caps(HANDLE driver)
 {
     Mcp9xVxdMem in;
     DWORD err;
     u8 byte;
 
-    g_sys.caps |= MCP9X_CAP_HW_IO_SEQ | MCP9X_CAP_HW_DISK;
+    g_sys.caps |= MCP9X_CAP_HW_IO_SEQ | MCP9X_CAP_HW_DISK | MCP9X_CAP_HARD_RESET;
     in.addr = 0xF0000UL;
     in.len = 1;
     in.flags = 0;

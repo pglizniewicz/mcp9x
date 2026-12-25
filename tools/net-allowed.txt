@@ -21,8 +21,8 @@
 
 # --- time, waiting, events ---
 kernel32!GetTickCount               # loop
-kernel32!Sleep                      # loop (NETPROBE /sleep mode); the daemon calls it only at startup and exit
-kernel32!WaitForSingleObject        # loop (zero timeout on an event)
+kernel32!Sleep                      # loop (NETPROBE /sleep mode); the net thread calls it only at startup and exit, the hard-reset thread before its calls of the driver
+kernel32!WaitForSingleObject        # loop (zero timeout on an event); the hard-reset thread waits for its event without a limit
 kernel32!SetEvent                   # loop; probe event
 kernel32!CreateEventA               # probe event; called at startup only
 kernel32!OpenEventA                 # called at startup only
@@ -41,9 +41,10 @@ kernel32!HeapAlloc                  # probe alloc
 kernel32!HeapFree                   # probe alloc
 kernel32!HeapReAlloc                # daemon
 
-# --- log file (log.c): opened at startup, written by the io worker and by a thread that ends the process ---
-kernel32!CreateFileA                # probe open; called at startup only
-kernel32!SetFilePointer             # probe read; called at startup only
+# --- log file (log.c): opened at startup, written by the io worker and by a thread that ends the process; closed by the hard-reset thread before a reset, and opened again when the reset failed ---
+kernel32!CreateFileA                # probe open; called at startup, and by the hard-reset thread after a reset that failed
+kernel32!SetFilePointer             # probe read; called together with CreateFileA
+kernel32!CloseHandle                # probe open; the hard-reset thread closes the log before the reset
 kernel32!WriteFile                  # probe append
 kernel32!FlushFileBuffers           # probe append
 

@@ -19,6 +19,7 @@
 #include "ioctl.h"
 #include "ioseq.h"
 #include "mem.h"
+#include "reset.h"
 #include "user.h"
 #include "vxdid.h"
 
@@ -85,6 +86,10 @@ static u32 run(const Dioc *p, const IoctlDef *def, const IoctlIn *in)
         return disk_read(in->disk.disk, in->disk.lba, in->disk.count, p->out_buf);
     case MCP9X_IOCTL_VOL_FLUSH:
         return ifsmgr_vol_flush(in->vol.unit, 0);
+    case MCP9X_IOCTL_RESET_ARM:
+        return reset_arm(p->device, p->process);
+    case MCP9X_IOCTL_RESET:
+        return reset_run();
     }
     return ERR_NOT_SUPPORTED;
 }
@@ -155,6 +160,7 @@ u32 __cdecl vxd_ioctl(const Dioc *from)
 
     if (p.code == DIOC_CLOSE) {
         s_open -= s_open != 0;
+        reset_closed(p.device, p.process);
         return 0;
     }
     if (s_closing) {
@@ -212,6 +218,7 @@ u32 __cdecl vxd_exit(void)
         }
     }
     s_closing = 1;
+    reset_exit();
     mem_exit();
     disk_exit();
     return 1;

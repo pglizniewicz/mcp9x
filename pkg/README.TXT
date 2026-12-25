@@ -174,6 +174,27 @@ The first Windows 95 (version 4.00.950) has no AutoScan. After such a
 reset, run ScanDisk there yourself: click Start, click Run, type
 SCANDSKW and press Enter.
 
+Give a machine that is reset while nobody is there a fixed IP address:
+in the Control Panel open Network, select TCP/IP for the network card,
+click Properties and choose "Specify an IP address". A machine that
+gets its address from a DHCP server depends on that server at every
+start:
+
+ * Windows waits for the server before it starts the daemon. In a test
+   with Windows 98 SE the daemon started about 23 seconds later when
+   the server did not answer.
+ * When the server did not answer and Windows 98 SE had no address
+   from an earlier start, it gave itself an address that begins with
+   169.254. The daemon ran, and the bridge could not reach it. Windows
+   98 and Windows Me were not tested for this.
+ * The first Windows 95 can show the question "Do you want to see
+   future DHCP messages?" and wait for an answer. In a test the daemon
+   did not start before a key was pressed.
+
+A fixed address does not help when the network card or its driver does
+not work after the reset. The machine then cannot be reached, whatever
+its address is.
+
 C:\MSDOS.SYS is a hidden, read-only system file. To change it, open
 an MS-DOS window and type these two lines:
 

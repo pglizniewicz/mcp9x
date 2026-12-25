@@ -862,6 +862,7 @@ static void test_ioctl_disk(void)
     IoctlIn in;
     Dioc p;
     u32 n;
+    u32 code;
 
     CHECK(sizeof(in.disk) == 20 && sizeof(Mcp9xVxdDiskInfo) == 24);
     memset(&in, 0, sizeof(in));
@@ -904,6 +905,27 @@ static void test_ioctl_disk(void)
     in.vol.unit = 2;
     p.in_size = 13;
     CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+
+    /* The two calls of the reset take a Mcp9xVxdIn only, and no caller with
+       another interface. */
+    p.code = MCP9X_IOCTL_RESET_ARM;
+    p.in_size = in.head.size = 8;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 0);
+    p.code = MCP9X_IOCTL_RESET;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 0);
+    p.in_size = 9;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    p.in_size = 8;
+    for (code = MCP9X_IOCTL_RESET_ARM; code <= MCP9X_IOCTL_RESET; code++) {
+        const IoctlDef *def = 0;
+
+        p.code = code;
+        CHECK(ioctl_check(&p, &def) == 0 && def && def->code == code);
+        CHECK(def && ioctl_check_in(def, &p, &in, in.head.iface + 1, &n) ==
+                         ERR_REVISION_MISMATCH);
+    }
+    p.code = 12;
+    CHECK(call_check(&p, &in, &n) == ERR_NOT_SUPPORTED);
 
     p.code = MCP9X_IOCTL_DISK_INFO;
     p.in_size = in.head.size = 20;

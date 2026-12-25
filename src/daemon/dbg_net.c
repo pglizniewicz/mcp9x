@@ -41,6 +41,13 @@ int dbg_net_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status,
     case MCP9X_DBG_NET_DOWN:
         InterlockedExchange((LONG *)&g_dbg_net_down, 1);
         return 1;
+    case MCP9X_DBG_RESET_HOLD:
+        if (len != 4) {
+            *status = MCP9X_E_BAD_ARGS;
+        } else {
+            InterlockedExchange((LONG *)&g_dbg_reset_hold, (LONG)get_u32(payload));
+        }
+        return 1;
     case MCP9X_DBG_NET_HOLD: {
         u32 ms;
 

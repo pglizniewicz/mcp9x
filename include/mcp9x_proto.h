@@ -221,6 +221,7 @@
 #define MCP9X_HW_DISK_READ         0x0431        /* sectors of a whole hard disk (io worker) */
 
 #define MCP9X_PHYS_DEVICE          0x01          /* HW_PHYS_READ: read device memory too */
+#define MCP9X_RESET_HARD           3             /* SYS_RESET: the mode of the reset by the driver (net thread) */
 #define MCP9X_DISK_FLUSH           0x01          /* HW_DISK_READ: first write the cached data of the volumes */
 #define MCP9X_DISK_EXTENDED        0x01          /* HW_DISK_INFO: `sectors` comes from the function 48h of the BIOS */
 #define MCP9X_DISK_BIOS_ERROR      0x20001300UL  /* E_VXD of HW_DISK_*: this plus the status of interrupt 13h */
@@ -238,6 +239,7 @@
 #define MCP9X_DBG_NET_DOWN         0x00F7        /* the net thread treats its sockets as failed and opens them again */
 #define MCP9X_DBG_NET_HOLD         0x00F8        /* the net thread sleeps inside the pass of its loop that reads the command */
 #define MCP9X_DBG_JOB_NOMEM        0x00F9        /* the net thread finds no memory for the next job */
+#define MCP9X_DBG_RESET_HOLD       0x00FA        /* the hard-reset thread sleeps between its two calls of the driver */
 #define MCP9X_EVT_UI_STALL         0x0501        /* the ui stall began or ended */
 
 /* Bytes 'M','C','9','X' on the wire. */

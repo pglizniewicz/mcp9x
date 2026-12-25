@@ -148,4 +148,25 @@ void vmm_sleep(u32 ms);
 #define WAIT_HERE  ((void)0)
 #endif
 
+/* Test builds with MCP9X_VXD_HANG (reset.c). */
+#ifdef MCP9X_VXD_HANG
+#define BLOCK_SVC_INTS  1UL     /* events run while the thread waits */
+
+/* Create_Semaphore: returns the handle, or 0 when that failed. The service
+   reports a failure with the carry flag. */
+u32 vmm_sem_create(u32 tokens);
+#pragma aux vmm_sem_create = \
+    0xCD 0x20 0x25 0x00 0x01 0x00 \
+    "jnc short made" \
+    "xor eax,eax" \
+    "made:" \
+    parm [ecx] value [eax] modify exact [eax];
+
+/* Wait_Semaphore */
+void vmm_sem_wait(u32 semaphore, u32 flags);
+#pragma aux vmm_sem_wait = \
+    0xCD 0x20 0x27 0x00 0x01 0x00 \
+    parm [eax] [ecx] modify exact [eax ecx edx];
+#endif
+
 #endif

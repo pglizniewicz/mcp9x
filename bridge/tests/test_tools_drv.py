@@ -84,6 +84,7 @@ SERVED = {
     "hw_disk_read",
     "hw_port_read",
     "hw_port_write",
+    "sys_reset",
 }
 UNSERVED = [call for call in CALLS if call[0] not in SERVED]
 

@@ -142,6 +142,8 @@ void log_text_u(const char *text, u32 v);   /* text, then v in decimal */
 void log_text_x(const char *text, u32 v);   /* text, then v as 8 hex digits */
 void log_flush(void);                       /* io thread; a thread that ends
                                                the process */
+void log_close(void);                       /* writes the ring and closes the file */
+void log_reopen(void);                      /* after log_close() */
 
 /* ---- jobs.c ------------------------------------------------------- */
 
@@ -358,6 +360,10 @@ int  hw_port_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status)
 int  hw_mem_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status);
 /* The same for HW_IO_SEQ. */
 int  hw_ioseq_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status);
+/* The same for SYS_RESET with the mode MCP9X_RESET_HARD (hardreset.c). */
+int  hard_reset_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status);
+/* Creates the event of the hard-reset thread. Returns 0 on success. */
+int  hard_reset_init(void);
 
 #ifdef MCP9X_DEBUG
 /* Milliseconds that the pulse thread sleeps before its next USER call;
@@ -368,6 +374,9 @@ extern volatile LONG g_dbg_pulse_hold;
 extern volatile LONG g_dbg_net_down;
 /* Set by DBG_JOB_NOMEM, taken by the next job_new(), which returns NULL. */
 extern volatile LONG g_dbg_job_nomem;
+/* Milliseconds that the hard-reset thread sleeps between its two calls of
+   the driver; set by DBG_RESET_HOLD, taken (and zeroed) by that thread. */
+extern volatile LONG g_dbg_reset_hold;
 /* Net thread. Returns 1 when cmd was a debug command it handled. */
 int  dbg_net_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status,
                      u32 *exit_code);
@@ -386,6 +395,8 @@ unsigned __stdcall exec_thread(void *arg);
 unsigned __stdcall com_thread(void *arg);
 /* ui.c: calls ExitWindowsEx when sys_reset() asks for it. */
 unsigned __stdcall reset_thread(void *arg);
+/* hardreset.c: calls the driver when hard_reset_command() asks for it. */
+unsigned __stdcall hard_reset_thread(void *arg);
 
 /* ---- processes ---------------------------------------------------- */
 

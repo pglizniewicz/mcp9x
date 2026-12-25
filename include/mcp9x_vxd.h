@@ -32,6 +32,9 @@
                                            0, out: a Mcp9xVxdDiskInfo */
 #define MCP9X_IOCTL_DISK_READ    8UL    /* in: a Mcp9xVxdDisk, out: count sectors */
 #define MCP9X_IOCTL_VOL_FLUSH    9UL    /* in: a Mcp9xVxdVolume */
+#define MCP9X_IOCTL_RESET_ARM    10UL   /* in: a Mcp9xVxdIn */
+#define MCP9X_IOCTL_RESET        11UL   /* in: a Mcp9xVxdIn; returns only when
+                                           the machine was not reset */
 
 typedef struct {
     MCP9X_U32 size;         /* size of the input structure of the call */
@@ -119,6 +122,27 @@ typedef struct {
     Mcp9xVxdIn head;
     MCP9X_U32 unit;         /* 0 for A: */
 } Mcp9xVxdVolume;
+
+/* The reset of the machine without a shutdown of Windows (PLAN.md 4.2.3).
+   RESET writes the changed data of the volumes C: to Z: to the disks, one
+   volume after the other, and then makes the keyboard controller pulse the
+   reset line of the processor. The driver has a time-out that sends the
+   same pulse: RESET sets it to MCP9X_RESET_UNIT_MS before each volume, so
+   a volume whose data is not written in that time is reset in the middle of
+   the write. When Windows sets no time-out, RESET does not flush the
+   volumes that are left and sends the pulse at once.
+   RESET_ARM sets the time-out to MCP9X_RESET_ARM_MS for what the caller
+   does before RESET, and returns ERROR_NOT_ENOUGH_MEMORY of Win32 when
+   Windows set none. The driver cancels this time-out when the handle of
+   that call is closed.
+   RESET returns only when the machine still runs after the pulse
+   (ERROR_GEN_FAILURE of Win32), or when the keyboard controller did not
+   take the command (MCP9X_VXD_ERR_KBC, ERROR_TIMEOUT of Win32). Both calls
+   return ERROR_BUSY while another thread is in RESET. */
+#define MCP9X_RESET_ARM_MS   30000UL
+#define MCP9X_RESET_UNIT_MS  60000UL
+#define MCP9X_RESET_FIRST    2UL        /* the unit of C: */
+#define MCP9X_VXD_ERR_KBC    1460UL
 
 /* Errors of the DISK calls: the disk does not exist (ERROR_BAD_UNIT of
    Win32), a sector is past the end of the disk (ERROR_SECTOR_NOT_FOUND),

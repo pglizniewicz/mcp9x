@@ -3,7 +3,7 @@
  * (src/vxd). It is not part of the product.
  *
  * Usage: VXDCALL.EXE outfile [seconds | cseconds | iseconds | rseconds | dseconds |
- *                            uloads | k1]
+ *                            uloads | k1 | acase]
  *
  * The program opens the loaded driver by its name, "\\.\MCP9X", and makes
  * the calls of s_cases, s_mem, s_io and s_disk one after the other. It writes one
@@ -66,6 +66,27 @@
  * opens the driver by its name and closes the first handle. The last line
  * has the error of a call with the second handle, and whether the driver is
  * still there after the close of that one. The program does not unload it.
+ *
+ * With acase, the program sets the time-out of the reset through a handle
+ * of its own (MCP9X_IOCTL_RESET_ARM) and never asks for the reset. The
+ * driver has to cancel the time-out when that handle is closed, and only
+ * then; the test watches whether the machine is reset. Each case writes a
+ * line for each step:
+ *
+ *   a1  sets the time-out, opens and closes a second handle, and waits
+ *       without an end: the time-out resets the machine
+ *   a2  sets it, closes the handle and writes "done" 60 s later
+ *   a3  sets it and waits without an end; the test ends the program
+ *   a4  sets it and ends without a close of the handle
+ *   a5  the driver must not be loaded: loads it from the directory of the
+ *       program, sets the time-out, closes the handle, so that Windows
+ *       unloads the driver, and writes "done" 60 s later
+ *   a6  opens the driver, asks for its version and closes the handle; it
+ *       sets no time-out
+ *   a7  sets the time-out; a second thread asks for the reset through the
+ *       same handle, and 5 s later the first thread closes the handle
+ *   a8  asks for the reset through a handle of its own, without the
+ *       time-out, and writes the error of the call
  */
 #include <windows.h>
 
@@ -608,6 +629,105 @@ static DWORD WINAPI read_until_closed(LPVOID to)
     return 0;
 }
 
+static int is_loaded(void);
+static HANDLE load(void);
+
+static DWORD WINAPI ask_for_reset(void *arg)
+{
+    Mcp9xVxdIn in;
+    DWORD got, err = 0;
+    char text[80];
+
+    in.size = sizeof(in);
+    in.iface = MCP9X_VXD_INTERFACE;
+    if (!DeviceIoControl((HANDLE)arg, MCP9X_IOCTL_RESET, &in, sizeof(in), NULL, 0, &got, NULL)) {
+        err = GetLastError();
+    }
+    wsprintfA(text, "reset: returned, error %lu\r\n", err);
+    put(text);
+    return 0;
+}
+
+/* The cases of the time-out of the reset (acase). */
+static void arm_case(DWORD number)
+{
+    Mcp9xVxdVersion v;
+    Mcp9xVxdIn in;
+    HANDLE driver, second;
+    DWORD got, err = 0;
+    char text[160];
+
+    driver = number == 5 ? load() : CreateFileA(LOADED, 0, 0, NULL, 0, 0, NULL);
+    if (driver == INVALID_HANDLE_VALUE) {
+        wsprintfA(text, "not opened, error %lu\r\n", GetLastError());
+        put(text);
+        return;
+    }
+    in.size = sizeof(in);
+    in.iface = MCP9X_VXD_INTERFACE;
+    if (number == 6) {
+        if (!DeviceIoControl(driver, GV, &in, sizeof(in), &v, sizeof(v), &got, NULL)) {
+            err = GetLastError();
+        }
+        CloseHandle(driver);
+        wsprintfA(text, "done, version: error %lu\r\n", err);
+        put(text);
+        return;
+    }
+    if (number == 8) {
+        ask_for_reset(driver);
+        CloseHandle(driver);
+        return;
+    }
+    if (!DeviceIoControl(driver, MCP9X_IOCTL_RESET_ARM, &in, sizeof(in), NULL, 0, &got, NULL)) {
+        err = GetLastError();
+    }
+    wsprintfA(text, "time-out set, error %lu\r\n", err);
+    put(text);
+    if (number == 1) {
+        second = CreateFileA(LOADED, 0, 0, NULL, 0, 0, NULL);
+        err = second == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        if (!err) {
+            CloseHandle(second);
+        }
+        wsprintfA(text, "second handle opened and closed, error %lu\r\n", err);
+        put(text);
+    }
+    if (number == 1 || number == 3) {
+        Sleep(INFINITE);
+    }
+    if (number == 7) {
+        DWORD id;
+        BOOL closed;
+
+        /* The thread runs until the reset, and the program does not end
+           before it: the handle of the thread is not kept. */
+        /* cppcheck-suppress leakReturnValNotUsed */
+        if (!CreateThread(NULL, 0, ask_for_reset, driver, 0, &id)) {
+            put("no second thread\r\n");
+            return;
+        }
+        Sleep(5000);
+        put("closes the handle during the reset\r\n");
+        closed = CloseHandle(driver);
+        wsprintfA(text, "handle closed: %d, error %lu\r\n", closed, closed ? 0 : GetLastError());
+        put(text);
+        Sleep(INFINITE);
+    }
+    if (number == 4) {
+        put("ends without a close\r\n");
+        ExitProcess(0);
+    }
+    /* The case that closes the handle during the reset does not get here:
+       its Sleep(INFINITE) does not return. */
+    /* cppcheck-suppress doubleFree */
+    CloseHandle(driver);
+    wsprintfA(text, "handle closed, driver in memory: %d\r\n", is_loaded());
+    put(text);
+    Sleep(60000);
+    put("done, 60 s after the close\r\n");
+}
+
 static int is_loaded(void)
 {
     HANDLE h = CreateFileA(LOADED, 0, 0, NULL, 0, 0, NULL);
@@ -866,7 +986,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     }
     if (*p) {
         *p++ = '\0';
-        if (*p == 'c' || *p == 'd' || *p == 'i' || *p == 'k' || *p == 'r' || *p == 'u') {
+        if (*p == 'a' || *p == 'c' || *p == 'd' || *p == 'i' || *p == 'k' || *p == 'r' ||
+            *p == 'u') {
             mode = *p++;
         }
         for (; *p >= '0' && *p <= '9'; p++) {
@@ -894,6 +1015,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     }
     if (mode == 'k') {
         two_handles();
+        return 0;
+    }
+    if (mode == 'a') {
+        arm_case(seconds);
         return 0;
     }
     s_driver = CreateFileA(LOADED, 0, 0, NULL, 0, 0, NULL);

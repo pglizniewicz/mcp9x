@@ -1,4 +1,5 @@
-"""The tool sys_reset: restart, shut down or log off the guest."""
+"""The tool sys_reset: restart, shut down or log off the guest, or reset the
+machine through the driver of the Full profile."""
 
 from __future__ import annotations
 
@@ -14,20 +15,20 @@ from .client import GuestClient
 from .errors import BridgeError
 from .runtime import (
     DESTRUCTIVE,
-    NO_COMMAND_YET,
     Bridge,
     Guest,
     Refusal,
-    ToolFailure,
     in_range,
 )
 
-MODES = {"restart": 0, "shutdown": 1, "logoff": 2}
-# The mode 'hard' is the reset by the driver of the Full profile. The
-# bridge has it before the driver exists (tools_drv): such a call needs
-# CAP_HARD_RESET, and on a guest that has that capability it fails with
-# NO_COMMAND_YET.
+# The mode 'hard' is the reset by the driver of the Full profile: such a
+# call needs CAP_HARD_RESET. The net thread of the daemon accepts it, so it
+# is not refused during a ui stall, and it has a busy flag of its own.
 MODE_HARD = "hard"
+MODES = {"restart": 0, "shutdown": 1, "logoff": 2, MODE_HARD: proto.RESET_HARD}
+# The modes after which a call with `wait_s` waits for the next run of
+# Windows.
+RESTARTS = ("restart", MODE_HARD)
 # Longest wait of one sys_reset call for the guest to answer again.
 WAIT_MAX_S = 900
 # The wait of the mode 'hard' when the call names none. After such a reset
@@ -176,9 +177,11 @@ def late_note(mode: str, wait_s: int, result: Mapping[str, object]) -> str:
         return (
             f"The machine was not reset within {wait_s} s: the tick count of "
             "Windows continued to rise. The driver may still be writing the "
-            "cached data to disk, which can take up to 30 s for each drive. If "
-            "the reset failed, the log of the daemon (MCP9X.LOG, when Log=1 "
-            "is set in MCP9X.INI) has the error that the driver returned."
+            "cached data to disk, which can take up to 60 s for each drive; "
+            "another sys_reset with the mode 'hard' fails with E_BUSY in that "
+            "time. If the reset failed, the log of the daemon (MCP9X.LOG, "
+            "when Log=1 is set in MCP9X.INI) has the error that the driver "
+            "returned."
         )
     if result["daemon"] == NEW_WORKER:
         return (
@@ -229,12 +232,16 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "With `wait_s` 0 (the default, except in the mode 'hard') call "
             "sys_health later to see when the guest answers again. After a shutdown the guest does not answer until someone "
             "starts it again. `mode` 'hard' resets the machine through the "
-            "driver and does not ask Windows: the driver writes the cached "
-            "data of the volumes to disk where it can and then resets the "
-            "machine. Use it "
+            "driver and does not ask Windows: half a second after the answer "
+            "of the daemon the driver writes the cached data of the volumes "
+            "C: to Z: to disk and then resets the machine. A volume whose "
+            "data is not written within 60 seconds is reset in the middle of "
+            "the write. Use it "
             "when the desktop is blocked (sys_health reports ui_stalled) and "
             "the other modes fail with E_UI_STALLED, or when an earlier "
-            "restart has not finished (E_BUSY). No program is closed: "
+            "restart has not finished (E_BUSY). A second call with the mode "
+            "'hard' gives E_BUSY while the driver still writes. No program "
+            "is closed: "
             "unsaved data is lost, and a file that is open during the reset "
             "can keep an old size, so that the data written to it last is "
             "missing. `force` "
@@ -255,26 +262,28 @@ def register(server: MCPServer, bridge: Bridge) -> None:
         wait = wait_s if wait_s is not None else WAIT_HARD_S if mode == MODE_HARD else 0
 
         async def body(guest: Guest) -> dict[str, Any]:
-            if mode != MODE_HARD and mode not in MODES:
+            if mode not in MODES:
                 raise Refusal("mode must be 'restart', 'shutdown', 'logoff' or 'hard'.")
             in_range(wait, 0, WAIT_MAX_S, "wait_s")
-            if mode == MODE_HARD:
-                raise ToolFailure(NO_COMMAND_YET)
-            # The mode 'hard' gets this wait too when it gets its command.
-            waits = wait > 0 and mode == "restart"
+            waits = wait > 0 and mode in RESTARTS
             before: Mapping[str, object] = {}
             if waits:
                 before = await bridge.client.health()
+            # The daemon does not read the force flag of the mode 'hard'.
+            flag = 1 if force and mode != MODE_HARD else 0
             await guest.request(
-                proto.SYS_RESET,
-                _RESET_REQUEST.pack(MODES[mode], 1 if force else 0),
-                changes=True,
+                proto.SYS_RESET, _RESET_REQUEST.pack(MODES[mode], flag), changes=True
             )
             result: dict[str, Any] = {"mode": mode, "force": force, "accepted": True}
             if not waits:
                 result["note"] = (
-                    "The daemon accepted the call and starts the action half a "
-                    "second later. Call sys_health to follow the guest."
+                    "The daemon accepted the call. Half a second later its "
+                    "driver writes the cached data of the volumes to disk and "
+                    "then resets the machine. Call sys_health to follow the "
+                    "guest."
+                    if mode == MODE_HARD
+                    else "The daemon accepted the call and starts the action "
+                    "half a second later. Call sys_health to follow the guest."
                 )
                 return result
             result.update(await wait_for_restart(bridge.client, before, wait))
@@ -291,7 +300,12 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             caps=proto.CAP_HARD_RESET if mode == MODE_HARD else 0,
             hints={
                 proto.E_BUSY: (
-                    "One of two causes. An earlier sys_reset has not finished: "
+                    "An earlier sys_reset with the mode 'hard' has not "
+                    "finished: the driver is still writing the cached data of "
+                    "the volumes to disk, which can take up to 60 s for each "
+                    "drive, and resets the machine after that."
+                    if mode == MODE_HARD
+                    else "One of two causes. An earlier sys_reset has not finished: "
                     "Windows is still closing programs, or a program is "
                     "asking about unsaved data (ui_get_window_tree shows its "
                     "dialog). Or a worker of the daemon is still in an "

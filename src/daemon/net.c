@@ -609,7 +609,8 @@ static void dispatch(int link)
         buf_init(&out);
         if (hw_port_command(cmd, payload, len, &out, &status) ||
             hw_mem_command(cmd, payload, len, &out, &status) ||
-            hw_ioseq_command(cmd, payload, len, &out, &status)) {
+            hw_ioseq_command(cmd, payload, len, &out, &status) ||
+            hard_reset_command(cmd, payload, len, &out, &status)) {
             respond(link, cmd, req_id, status, out.data, out.len);
             buf_free(&out);
             return;

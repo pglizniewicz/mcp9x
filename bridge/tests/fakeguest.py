@@ -217,6 +217,11 @@ class FakeGuest:
         # data), so the next SYS_RESET is answered with E_BUSY.
         self.reset_holds = False
         self._reset_running = False
+        # True: the driver does not reset the machine after an accepted
+        # SYS_RESET with the mode hard (it still writes the data of a
+        # volume), so the next one is answered with E_BUSY.
+        self.hard_holds = False
+        self._hard_running = False
         # Added to the uptime of SYS_HEALTH until the worker restarts.
         self.uptime_offset_ms = 0
         # Speed of the clock of the guest against the clock of the host: the
@@ -841,11 +846,15 @@ class FakeGuest:
         self._respond(conn, req, _U32.pack(conn.mask))
 
     def _reset(self, conn: _Conn, req: _Request) -> None:
-        # u32 mode (0 = restart, 1 = shut down, 2 = log off), u8 force.
+        # u32 mode (0 = restart, 1 = shut down, 2 = log off, 3 = reset by
+        # the driver), u8 force.
         if len(req.payload) != _RESET_REQUEST.size:
             self._respond(conn, req, status=proto.E_BAD_ARGS)
             return
         mode, force = _RESET_REQUEST.unpack(req.payload)
+        if mode == proto.RESET_HARD:
+            self._hard_reset(conn, req, force)
+            return
         if mode > 2:
             self._respond(conn, req, status=proto.E_BAD_ARGS)
             return
@@ -860,6 +869,23 @@ class FakeGuest:
         if self.reset_holds:
             self._reset_running = True
         elif self.reset_restarts and mode == 0:
+            self._windows_restarts = True
+            self._end_worker(0, 0.0)
+
+    def _hard_reset(self, conn: _Conn, req: _Request, force: int) -> None:
+        # The net thread of the daemon accepts the mode hard: a ui stall and
+        # a reset of another mode that has not returned do not refuse it.
+        if not self.caps & proto.CAP_HARD_RESET:
+            self._respond(conn, req, status=proto.E_UNSUPPORTED)
+            return
+        if self._hard_running:
+            self._respond(conn, req, status=proto.E_BUSY)
+            return
+        self.resets.append((proto.RESET_HARD, force))
+        self._respond(conn, req)
+        if self.hard_holds:
+            self._hard_running = True
+        elif self.reset_restarts:
             self._windows_restarts = True
             self._end_worker(0, 0.0)
 
@@ -941,6 +967,7 @@ class FakeGuest:
         self._started = time.monotonic()
         self.uptime_offset_ms = 0
         self._reset_running = False
+        self._hard_running = False
         if self._windows_restarts:
             self._windows_restarts = False
             self.tick_base_ms = 0

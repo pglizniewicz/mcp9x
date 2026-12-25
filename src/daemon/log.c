@@ -7,6 +7,11 @@
  * through an open handle were measured to return while Win16Mutex is held
  * (docs/STALL.md). A thread that ends the process writes the ring itself
  * first.
+ *
+ * Before the driver resets the machine, the thread of hardreset.c closes
+ * the file: after such a reset a closed file is complete on the disk, and
+ * an open one can have its old size (PLAN.md 4.2.3). Lines that arrive
+ * while the file is closed stay in the ring.
  */
 #include "mcp9x.h"
 
@@ -18,17 +23,12 @@ static char             s_ring[RING_SIZE];
 static u32              s_used;
 static HANDLE           s_file = INVALID_HANDLE_VALUE;
 static int              s_ready;
+static int              s_on;           /* log_init() has opened the file */
 
-void log_init(void)
+static void open_file(void)
 {
     char path[MAX_PATH + 16];
 
-    InitializeCriticalSection(&s_lock);
-    InitializeCriticalSection(&s_flush_lock);
-    s_ready = 1;
-    if (!g_cfg.log) {
-        return;
-    }
     str_put(str_put(path, g_exe_dir), "MCP9X.LOG");
     s_file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
                          FILE_ATTRIBUTE_NORMAL, NULL);
@@ -37,13 +37,25 @@ void log_init(void)
     }
 }
 
+void log_init(void)
+{
+    InitializeCriticalSection(&s_lock);
+    InitializeCriticalSection(&s_flush_lock);
+    s_ready = 1;
+    if (!g_cfg.log) {
+        return;
+    }
+    open_file();
+    s_on = s_file != INVALID_HANDLE_VALUE;
+}
+
 void log_text(const char *text)
 {
     char stamp[16];
     u32 n = str_len(text);
     u32 sn;
 
-    if (!s_ready || s_file == INVALID_HANDLE_VALUE) {
+    if (!s_ready || !s_on) {
         return;
     }
     sn = (u32)(str_put(str_put_u(stamp, GetTickCount()), " ") - stamp);
@@ -89,16 +101,14 @@ void log_text_x(const char *text, u32 v)
     log_text(line);
 }
 
-void log_flush(void)
+/* Writes the ring to the file. The caller holds s_flush_lock. Returns 1
+   when it wrote something. */
+static int write_ring(void)
 {
     static char copy[RING_SIZE];
     DWORD put;
     u32 n;
 
-    if (s_file == INVALID_HANDLE_VALUE) {
-        return;
-    }
-    EnterCriticalSection(&s_flush_lock);
     EnterCriticalSection(&s_lock);
     n = s_used;
     mem_copy(copy, s_ring, n);
@@ -111,6 +121,47 @@ void log_flush(void)
        FlushFileBuffers writes the size too. */
     if (n && WriteFile(s_file, copy, n, &put, NULL) && put) {
         FlushFileBuffers(s_file);
+        return 1;
+    }
+    return 0;
+}
+
+void log_flush(void)
+{
+    if (!s_on) {
+        return;
+    }
+    EnterCriticalSection(&s_flush_lock);
+    if (s_file != INVALID_HANDLE_VALUE) {
+        write_ring();
+    }
+    LeaveCriticalSection(&s_flush_lock);
+}
+
+void log_close(void)
+{
+    if (!s_on) {
+        return;
+    }
+    EnterCriticalSection(&s_flush_lock);
+    if (s_file != INVALID_HANDLE_VALUE) {
+        if (!write_ring()) {
+            FlushFileBuffers(s_file);
+        }
+        CloseHandle(s_file);
+        s_file = INVALID_HANDLE_VALUE;
+    }
+    LeaveCriticalSection(&s_flush_lock);
+}
+
+void log_reopen(void)
+{
+    if (!s_on) {
+        return;
+    }
+    EnterCriticalSection(&s_flush_lock);
+    if (s_file == INVALID_HANDLE_VALUE) {
+        open_file();
     }
     LeaveCriticalSection(&s_flush_lock);
 }

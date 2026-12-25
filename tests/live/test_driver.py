@@ -71,6 +71,7 @@ LOADED_CAPS = (
     | proto.CAP_HW_PHYSMEM
     | proto.CAP_HW_DISK
     | proto.CAP_HW_IO_SEQ
+    | proto.CAP_HARD_RESET
 )
 # At most one of these flags is set.
 DRIVER_HEALTH = (
@@ -338,7 +339,7 @@ def test_without_the_file_the_daemon_has_the_minimal_profile(
 
 def test_the_worker_loads_the_driver_beside_the_program(daemon: Daemon) -> None:
     """The hello has the capability of the load and those of the memory,
-    port and disk commands, but not CAP_HARD_RESET."""
+    port and disk commands and of the reset by the driver."""
     caps, log = daemon.start_with(VXD.read_bytes())
     assert caps & DRIVER_CAPS == LOADED_CAPS
     assert log == [
