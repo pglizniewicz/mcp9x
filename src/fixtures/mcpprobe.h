@@ -26,6 +26,9 @@
  *   MCPPROBE_MEM          output buffer: a McpProbeMem, counters of the
  *                         memory manager and the address of a reservation
  *                         that the driver makes and gives back
+ *   MCPPROBE_FIND         reads 4 bytes that the code of another loaded
+ *                         driver names. Input buffer: a McpProbeFind;
+ *                         output buffer: a McpProbeFound
  *
  * The two pulse codes run the same code of the driver and differ only in
  * the command byte. The input buffer of the pulse codes, of MCPPROBE_FAULT
@@ -70,6 +73,7 @@
 #define MCPPROBE_FLUSHED     6UL
 #define MCPPROBE_RELEASE     7UL
 #define MCPPROBE_MEM         8UL
+#define MCPPROBE_FIND        9UL
 
 /* Flags of a McpProbeFlush. */
 #define MCPPROBE_PULSE_AFTER 0x01UL     /* the pulse FEh after the last _VolFlush */
@@ -84,6 +88,7 @@
 #define MCPPROBE_MEM_PAGES   16UL
 #define MCPPROBE_MEM_INFO    16
 #define MCPPROBE_UNITS       26
+#define MCPPROBE_CODE        20
 
 #define MCPPROBE_FAULT_AT    0xFFFFF000UL
 
@@ -145,5 +150,34 @@ typedef struct {
                                    0xFFFFFFFF. An address that rises from call to
                                    call shows that reserved pages are not freed */
 } McpProbeMem;
+
+/* MCPPROBE_FIND reads a static variable of a loaded driver whose address no
+ * file lists: an instruction of the driver that uses the variable has its
+ * address after the load. The caller names the device, where the 4 bytes
+ * of that address are (an offset from the device descriptor block, which
+ * is in the same object as the code), and the bytes of code before them. */
+typedef struct {
+    unsigned long key;          /* MCPPROBE_KEY */
+    char name[8];               /* the name of the device, padded with blanks */
+    long offset;                /* of the address, from the start of the block */
+    unsigned char code[MCPPROBE_CODE];  /* the bytes before the address */
+    unsigned char mask[MCPPROBE_CODE];  /* 0 where a byte may differ */
+} McpProbeFind;
+
+/* step tells how far the call came; the fields of later steps are 0:
+ *   0  the service Get_DDB knows no device of that name
+ *   1  the block is known, and the code is not in committed pages
+ *   2  the code was read and differs from the bytes of the caller
+ *   3  the code is the same; the address is not in a committed page
+ *   4  value has the 4 bytes at the address
+ */
+typedef struct {
+    unsigned long step;
+    unsigned long block;        /* the address of the device descriptor block */
+    unsigned long control;      /* its field with the control procedure */
+    unsigned long at;           /* the address that the code has */
+    unsigned long value;
+    unsigned char code[MCPPROBE_CODE];  /* the bytes before the address */
+} McpProbeFound;
 
 #endif

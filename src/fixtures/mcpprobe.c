@@ -104,6 +104,8 @@ void __cdecl probe_sem_destroy(DWORD handle);
 void __cdecl probe_page_info(DWORD *info);
 DWORD __cdecl probe_reserve(DWORD pages);
 DWORD __cdecl probe_page_free(DWORD address);
+DWORD __cdecl probe_get_ddb(const char *name);
+DWORD __cdecl probe_check_range(DWORD page, DWORD pages);
 
 static DWORD get_state(const DiocParams *p)
 {
@@ -304,6 +306,77 @@ static DWORD get_mem(const DiocParams *p)
     return 0;
 }
 
+/* Not 0 when the n bytes at addr are in committed pages. */
+static DWORD committed(DWORD addr, DWORD n)
+{
+    DWORD first = addr >> 12;
+    DWORD last = (addr + n - 1) >> 12;
+
+    if (addr + n - 1 < addr) {
+        return 0;
+    }
+    return probe_check_range(first, last - first + 1) == last - first + 1;
+}
+
+/* The block comes from Windows and is memory of a loaded driver. The code
+ * and the address in it are read only from committed pages, and the
+ * address only when the code before it is the code that the caller
+ * expects, so a file of another build does not make the driver read at a
+ * number that is no address. */
+static DWORD find(const DiocParams *p)
+{
+    const McpProbeFind *in = (const McpProbeFind *)p->in_buf;
+    McpProbeFound *to = (McpProbeFound *)p->out_buf;
+    McpProbeFind ask;
+    McpProbeFound found;
+    const unsigned char *code;
+    DWORD i, same;
+
+    if (in == 0 || p->in_size < sizeof(McpProbeFind) || in->key != MCPPROBE_KEY) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    if (to == 0 || p->out_size < sizeof(McpProbeFound)) {
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+    for (i = 0; i < sizeof(ask); i++) {
+        ((unsigned char *)&ask)[i] = ((const unsigned char *)in)[i];
+    }
+    for (i = 0; i < sizeof(found); i++) {
+        ((volatile unsigned char *)&found)[i] = 0;
+    }
+    found.block = probe_get_ddb(ask.name);
+    if (found.block != 0) {
+        found.step = 1;
+        found.control = ((const DWORD *)found.block)[6];
+        code = (const unsigned char *)(found.block + (DWORD)ask.offset - MCPPROBE_CODE);
+        if (committed((DWORD)code, MCPPROBE_CODE + 4)) {
+            found.step = 2;
+            same = 1;
+            for (i = 0; i < MCPPROBE_CODE; i++) {
+                found.code[i] = code[i];
+                if (ask.mask[i] && code[i] != ask.code[i]) {
+                    same = 0;
+                }
+            }
+            if (same) {
+                found.step = 3;
+                found.at = *(const DWORD *)(code + MCPPROBE_CODE);
+                if (committed(found.at, 4)) {
+                    found.step = 4;
+                    found.value = *(const DWORD *)found.at;
+                }
+            }
+        }
+    }
+    for (i = 0; i < sizeof(found); i++) {
+        ((unsigned char *)to)[i] = ((const unsigned char *)&found)[i];
+    }
+    if (p->returned != 0) {
+        *(DWORD *)p->returned = sizeof(McpProbeFound);
+    }
+    return 0;
+}
+
 DWORD __cdecl probe_dioc(const DiocParams *p)
 {
     DWORD code = p->code;
@@ -340,6 +413,9 @@ DWORD __cdecl probe_dioc(const DiocParams *p)
     }
     if (code == MCPPROBE_MEM) {
         return get_mem(p);
+    }
+    if (code == MCPPROBE_FIND) {
+        return find(p);
     }
     return ERROR_NOT_SUPPORTED;
 }

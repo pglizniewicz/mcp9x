@@ -20,6 +20,12 @@
  *
  * The name ? opens MCPPROBE.VXD in the same directory and writes one line
  * with what its call MCPPROBE_MEM returns (mcpprobe.h).
+ *
+ * The name ?DEVICE:OFFSET:CODE:MASK does that and, while MCPPROBE.VXD is
+ * still loaded, writes a second line with what its call MCPPROBE_FIND
+ * returns for the device DEVICE. OFFSET is a decimal number, which can
+ * have a minus sign; CODE and MASK are MCPPROBE_CODE bytes each, as two
+ * hexadecimal digits a byte.
  */
 #include <windows.h>
 #include "mcpprobe.h"
@@ -120,7 +126,94 @@ static void run(const char *dir, const char *name, DWORD count)
     }
 }
 
-static void put_memory(const char *dir)
+static DWORD digit(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return (DWORD)(c - '0');
+    }
+    if (c >= 'A' && c <= 'F') {
+        return (DWORD)(c - 'A' + 10);
+    }
+    if (c >= 'a' && c <= 'f') {
+        return (DWORD)(c - 'a' + 10);
+    }
+    return 16;
+}
+
+/* Reads `count` bytes of two digits each; returns the place after them and
+ * after one colon, or NULL. */
+static const char *take_bytes(const char *s, unsigned char *to, DWORD count)
+{
+    DWORD i;
+
+    for (i = 0; i < count; i++) {
+        if (digit(s[0]) > 15 || digit(s[1]) > 15) {
+            return NULL;
+        }
+        to[i] = (unsigned char)(digit(s[0]) * 16 + digit(s[1]));
+        s += 2;
+    }
+    return *s == ':' ? s + 1 : s;
+}
+
+/* what is DEVICE:OFFSET:CODE:MASK. Returns 0 when it is not. */
+static int take_find(const char *what, McpProbeFind *ask)
+{
+    DWORD i, n = 0;
+    int minus;
+
+    ZeroMemory(ask, sizeof(*ask));
+    ask->key = MCPPROBE_KEY;
+    for (i = 0; i < sizeof(ask->name); i++) {
+        ask->name[i] = *what && *what != ':' ? *what++ : ' ';
+    }
+    if (*what++ != ':') {
+        return 0;
+    }
+    minus = *what == '-';
+    what += minus;
+    for (; digit(*what) < 10; what++) {
+        n = n * 10 + digit(*what);
+    }
+    ask->offset = minus ? -(long)n : (long)n;
+    if (*what++ != ':') {
+        return 0;
+    }
+    what = take_bytes(what, ask->code, MCPPROBE_CODE);
+    if (what) {
+        what = take_bytes(what, ask->mask, MCPPROBE_CODE);
+    }
+    return what && *what == '\0';
+}
+
+static void put_found(HANDLE h, const char *what)
+{
+    McpProbeFind ask;
+    McpProbeFound found;
+    char text[200];
+    char code[2 * MCPPROBE_CODE + 1];
+    DWORD got, i;
+
+    if (!take_find(what, &ask)) {
+        put("@: the name is not DEVICE:OFFSET:CODE:MASK\r\n");
+        return;
+    }
+    ZeroMemory(&found, sizeof(found));
+    if (!DeviceIoControl(h, MCPPROBE_FIND, &ask, sizeof(ask), &found, sizeof(found), &got, NULL)) {
+        wsprintfA(text, "@: error %lu\r\n", GetLastError());
+        put(text);
+        return;
+    }
+    for (i = 0; i < MCPPROBE_CODE; i++) {
+        wsprintfA(code + 2 * i, "%02X", (unsigned)found.code[i]);
+    }
+    wsprintfA(text, "@: step %lu, block %08lX, control %08lX, code %s, address %08lX, value %08lX\r\n",
+              found.step, found.block, found.control, (LPSTR)code, found.at, found.value);
+    put(text);
+}
+
+/* what is empty, or the device of a second line. */
+static void put_memory(const char *dir, const char *what)
 {
     McpProbeMem mem;
     char text[200];
@@ -130,11 +223,8 @@ static void put_memory(const char *dir)
     ZeroMemory(&mem, sizeof(mem));
     h = load_vxd(dir, "MCPPROBE", &err);
 
-    if (h != INVALID_HANDLE_VALUE) {
-        if (!DeviceIoControl(h, MCPPROBE_MEM, NULL, 0, &mem, sizeof(mem), &got, NULL)) {
-            err = GetLastError();
-        }
-        CloseHandle(h);
+    if (h != INVALID_HANDLE_VALUE && !DeviceIoControl(h, MCPPROBE_MEM, NULL, 0, &mem, sizeof(mem), &got, NULL)) {
+        err = GetLastError();
     }
     if (err) {
         wsprintfA(text, "?: error %lu\r\n", err);
@@ -144,6 +234,12 @@ static void put_memory(const char *dir)
                   mem.info[1], mem.info[2], mem.info[1] - mem.info[3], mem.info[13], mem.at);
     }
     put(text);
+    if (h != INVALID_HANDLE_VALUE) {
+        if (*what) {
+            put_found(h, what);
+        }
+        CloseHandle(h);
+    }
 }
 
 /* Cuts *N off the name and returns N, or 0 when there is none. */
@@ -198,7 +294,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
             *next++ = '\0';
         }
         if (*name == '?') {
-            put_memory(dir);
+            put_memory(dir, name + 1);
         } else if (*name) {
             run(dir, name, split_count(name));
         }

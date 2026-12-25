@@ -77,6 +77,8 @@
         public _probe_page_info
         public _probe_reserve
         public _probe_page_free
+        public _probe_get_ddb
+        public _probe_check_range
 
 MSGS            equ 64              ; MCPPROBE_MSGS of mcpprobe.h
 UNITS           equ 26              ; MCPPROBE_UNITS of mcpprobe.h
@@ -95,10 +97,12 @@ Set_Global_Time_Out     equ 003Ch
 Cancel_Time_Out         equ 003Eh
 Get_System_Time         equ 003Fh
 PageFree                equ 0055h
+PageCheckLinRange       equ 0067h
 GetDemandPageInfo       equ 006Fh
 Set_Async_Time_Out      equ 00FEh
 PageReserve             equ 011Dh
 Get_System_Time_Address equ 0144h
+Get_DDB                 equ 0146h
 IFSMGR                  equ 0040h
 VolFlush                equ 004Ch
 BLOCK_SVC_INTS          equ 1       ; events run while the thread waits
@@ -362,6 +366,33 @@ _probe_page_free proc near
         add esp, 8
         ret
 _probe_page_free endp
+
+; unsigned long __cdecl probe_get_ddb(const char *name);
+; Returns the device descriptor block of the device with that name of 8
+; characters, or 0. The service takes the identifier of a device in EAX (0:
+; find by name) and the name at EDI, and returns the block in ECX.
+_probe_get_ddb proc near
+        push edi
+        mov edi, [esp + 8]
+        xor eax, eax
+        service VMM, Get_DDB
+        mov eax, ecx
+        pop edi
+        ret
+_probe_get_ddb endp
+
+; unsigned long __cdecl probe_check_range(unsigned long page, unsigned long pages);
+; Returns how many pages from that page number on are committed.
+_probe_check_range proc near
+        mov eax, [esp + 8]
+        mov ecx, [esp + 4]
+        push 0
+        push eax
+        push ecx
+        service VMM, PageCheckLinRange
+        add esp, 12
+        ret
+_probe_check_range endp
 
 _LTEXT  ends
 
