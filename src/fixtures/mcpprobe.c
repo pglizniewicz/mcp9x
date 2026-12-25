@@ -22,8 +22,8 @@
  *     runs while a call does not return (MCPPROBE_FLUSH);
  *   - whether another driver fails to free memory or linear addresses
  *     (MCPPROBE_MEM);
- *   - the value of a variable of another loaded driver, found through the
- *     code of that driver that names it (MCPPROBE_FIND).
+ *   - the value of a variable of another loaded driver, whose address is
+ *     in the code of that driver (MCPPROBE_FIND).
  *
  * Outside a MCPPROBE_FLUSH call it has no time-out and no semaphore, so it
  * has nothing to release when Windows unloads it. The program must not

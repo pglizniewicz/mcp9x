@@ -140,8 +140,8 @@ static DWORD digit(char c)
     return 16;
 }
 
-/* Reads `count` bytes of two digits each; returns the place after them and
- * after one colon, or NULL. */
+/* Reads `count` bytes of two digits each; returns the place after them,
+ * and after the colon when one follows, or NULL. */
 static const char *take_bytes(const char *s, unsigned char *to, DWORD count)
 {
     DWORD i;
@@ -156,7 +156,8 @@ static const char *take_bytes(const char *s, unsigned char *to, DWORD count)
     return *s == ':' ? s + 1 : s;
 }
 
-/* what is DEVICE:OFFSET:CODE:MASK. Returns 0 when it is not. */
+/* The argument `what` is DEVICE:OFFSET:CODE:MASK. Returns 0 when it is
+ * not. */
 static int take_find(const char *what, McpProbeFind *ask)
 {
     DWORD i, n = 0;
@@ -212,7 +213,7 @@ static void put_found(HANDLE h, const char *what)
     put(text);
 }
 
-/* what is empty, or the device of a second line. */
+/* The argument `what` is empty, or the device of a second line. */
 static void put_memory(const char *dir, const char *what)
 {
     McpProbeMem mem;

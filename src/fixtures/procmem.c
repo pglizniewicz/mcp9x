@@ -5,10 +5,11 @@
  *
  * Usage: PROCMEM.EXE outfile name...
  *
- * For each process whose file name ends with one of the names, one line:
- * the pages of its private arena (00400000h to 7FFFFFFFh) that are
- * committed and that are only reserved, the number of committed areas, and
- * the bytes of the used and of the free blocks of its heaps (Toolhelp).
+ * The program writes one line for each process whose file name ends with
+ * one of the names. The line has the pages of its private arena (00400000h
+ * to 7FFFFFFFh) that are committed and that are only reserved, the number
+ * of committed areas, and the bytes of the used and of the free blocks of
+ * its heaps (Toolhelp).
  * The last line is "done".
  */
 #include <windows.h>

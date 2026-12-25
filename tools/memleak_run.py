@@ -26,19 +26,21 @@ them:
          without code of MCP9X, for each call of the trace. The message and
          its answer have the lengths of the two frames of the call.
 
-ping and tcp send message i of the N of the trace not before i / N of the
-time, and they send fewer than N when they are slower than the calls were.
+ping and tcp send the N messages of the trace in order, and message i not
+before the fraction i / N of the time has passed. They send fewer than N
+when they are slower than the calls were.
 
-The order of a run: the first use of what the run uses later (with calls the
+A run has these steps. It uses once what it uses later (with calls the
 search for the top of the RAM, with tcp the start of TCPPEER.EXE and five
-messages), a first reading, --warm seconds of SYS_PING with data, --rest
-seconds without traffic, a reading, the same rest, the base reading, the
-work, the same rest, the last reading. With --hours there is a reading every
---every minutes too, and with --loads one after the first half. With
---warm-calls the warm-up is made of the calls of the run, after one read of
-physical memory and one of memory of the system with the largest length, in
-place of SYS_PING. A leak of the calls that stops growing within the warm-up
-is then before the base reading and does not show.
+messages) and takes a first reading. Then follow --warm seconds of SYS_PING
+with data, --rest seconds without traffic, a reading, the same rest, the
+base reading, the work, the same rest and the last reading. With --hours
+there is a reading every --every minutes too, and with --loads there is one
+after the first half. With --warm-calls the warm-up is made of the calls of
+the run, after one read of physical memory and one of memory of the system
+with the largest length, in place of SYS_PING. A leak of the calls that
+stops growing within the warm-up is then before the base reading and does
+not show.
 
 A reading is the line of the probe driver MCPPROBE.VXD (its counts of pages
 and the address of a reservation that it makes and gives back,
@@ -47,9 +49,10 @@ and the lines of PROCMEM.EXE (src/fixtures/procmem.c) for the processes of
 the daemon and, with --traffic tcp, of TCPPEER.EXE. With --hours a reading
 also has the address of the window of MCP9X.VXD, in a line "WINDOW" (see
 below). On Windows 98 SE cpgLockedNoncache is a number of pages and the
-other counters are bytes, which the tool divides by 4096; the tool has not
-run on another system. The growth of a counter is its value at the last
-reading minus its value at the base reading. The locked pages
+other counters are bytes, which the tool divides by 4096. Windows 95 retail
+has no counter cpgLockedNoncache, and its other counters are bytes too; the
+tool has not run on another system. The growth of a counter is its value at
+the last reading minus its value at the base reading. The locked pages
 outside the disk cache are cpgLocked minus cpgDiskcache. A line "SAMPLE" has
 the numbers of a reading in pages.
 
@@ -61,9 +64,9 @@ The conditions, each with a line of its own:
                  a failure does not show here.
   private pages  (--hours) the daemon has two processes or more, and each
                  has the same process id at the base and at the last
-                 reading, and no more committed private pages. "Not
-                 judged" when PROCMEM.EXE lists fewer than two at the
-                 base reading or none at the last.
+                 reading, and no more committed private pages. The
+                 condition is "not judged" when PROCMEM.EXE lists fewer
+                 than two at the base reading or none at the last.
   cpgCommit, cpgSwap  (--loads, with a reference run) the growth is at most
                  --pages above that of the reference run, which loads a
                  driver that has no memory of its own.
@@ -73,8 +76,8 @@ The conditions, each with a line of its own:
                  tool does not check the kind of traffic or the length.
   address        (--hours, with --soak) the window of MCP9X.VXD has the
                  same address in every reading of the run, from the first
-                 one, which is before the warm-up, to the last. "not
-                 judged" when a reading has no address.
+                 one, which is before the warm-up, to the last. The
+                 condition is "not judged" when a reading has no address.
   locked outside the disk cache  (--hours, with --soak GROWTH) the growth is
                  at most --pages above GROWTH, or above 0 when GROWTH is
                  negative. GROWTH is the growth of these pages in a run with
@@ -84,14 +87,16 @@ The reference run is the output of another run of this tool, given with
 --reference. --compare judges the output of a run that has ended, without a
 guest. A condition whose readings are missing or do not fit their units is
 "not judged". The number of addresses of the reservation of the probe
-driver is printed and is no condition: addresses that a driver reserves
-without memory and does not free change it, and so does Windows itself
-during a series of loads and between two readings of a run without any.
+driver is printed and is no condition. Addresses that a driver reserves
+without memory and does not free change this number. Windows itself also
+changes it during a series of loads, and between two readings of a run that
+has no loads.
 
 The window: MCP9X.VXD reserves 4 pages of addresses once, when it is loaded,
-and does not tell where. The instruction of its mem_init() that stores the
-result of the service _PageReserve has the address of that static variable
-after the load. The tool finds the instruction in the driver file (--driver,
+and keeps the address in a static variable that no command returns. Once
+the driver is loaded, the instruction of its mem_init() that stores the
+result of the service _PageReserve holds the address of that variable. The
+tool finds the instruction in the driver file (--driver,
 build/MCP9X.VXD of the tree when not given) and the device descriptor block
 in its map file (--map), and the probe driver (its call MCPPROBE_FIND) reads
 the block of the loaded device MCP9X, the code and the variable. No address
@@ -100,22 +105,22 @@ on the guest is not the --driver file, the driver or the map file is not
 as the tool expects, no such device is loaded, the control procedure is
 not at its place in the block, the code before the address is not that of
 the driver file or is not in committed pages, or the value is no page of
-the system arena. With --no-window the tool does
-not ask the probe driver for it.
+the system arena. With --no-window the tool does not ask the probe driver
+for it.
 
 The line "traffic" has the longest time that one message and its answer
-took, and when in the traffic that was.
+took, and the time in the traffic at which that message was sent.
 
 The line "run" names the build of the daemon that runs on the guest (the
 release or the debug build of the tree, by the content of its file) with
 the start of the SHA-256 of that file, and the start of the SHA-256 of
 MCP9X.VXD in the directory of the daemon. The result line repeats them.
 
-Exit status: 0 when every condition that was judged is met; 1 when one is
-not met; 2 for wrong arguments; 3 when none is unmet and one was not judged;
-4 when the run did not reach its end. Without --reference the conditions on
-cpgCommit, cpgSwap and cpgLocked are "not compared" and do not change the
-status, so the status 0 of such a run says nothing about them.
+The exit status is 0 when every condition that was judged is met. It is 1
+when one is not met, 2 for wrong arguments, 3 when none is unmet and one was
+not judged, and 4 when the run did not reach its end. Without --reference
+the conditions on cpgCommit, cpgSwap and cpgLocked are "not compared" and do
+not change the status, so the status 0 of such a run does not cover them.
 """
 
 from __future__ import annotations
@@ -252,10 +257,10 @@ class Reading:
 
 @dataclass
 class Run:
-    """What the output of a run says."""
+    """What the tool reads from the output of a run."""
 
-    kind: str = ""  # loads, calls, ping or tcp; "hours" when the output does not say
-    amount: float = 0  # the COUNT of --loads or the HOURS of --hours, 0 when not said
+    kind: str = ""  # loads, calls, ping or tcp; "hours" when the output has no kind
+    amount: float = 0  # the COUNT of --loads or the HOURS of --hours; 0 without one
     daemon: str = ""
     build: str = ""  # which build of the daemon, with the start of its SHA-256
     driver: str = ""  # the start of the SHA-256 of MCP9X.VXD on the guest
@@ -267,8 +272,8 @@ class Run:
     slowest: tuple[float, int] | None = None  # seconds, and when in the traffic
 
     def ends(self) -> tuple[Reading, Reading]:
-        """The base and the last reading. An output without marks is of an
-        earlier version of the tool, whose base was the second reading."""
+        """The base and the last reading. In an output without marks, the
+        second reading is the base."""
         if not self.marked:
             if len(self.readings) < 3:
                 raise NotJudged(f"{len(self.readings)} readings")
@@ -352,8 +357,8 @@ def parse(text: str) -> Run:
 
 @dataclass
 class Place:
-    """Where the code of the driver file names the variable with the
-    address of the window."""
+    """The place in the code of the driver file that holds the address of
+    the variable with the address of the window."""
 
     offset: int  # of the address in the code, from the device descriptor block
     static: int  # of the variable, from the start of its object
@@ -893,7 +898,7 @@ class Trial:
         values, missing = {}, []
         for name in STATS:
             try:
-                # A counter has a value after its start was asked for.
+                # A counter has a value only once the tool has requested its start.
                 for key in ("PerfStats\\StartStat", "PerfStats\\StatData"):
                     answer = await self.client.request(
                         proto.REG_GET,
@@ -1017,7 +1022,7 @@ class Trial:
             raise Stop(f"{PEER} did not answer: {error!r}") from error
 
     async def first_use(self) -> None:
-        """What the run uses later, used once before the first reading."""
+        """Uses once, before the first reading, what the run uses later."""
         session = await self.client.connect()
         self.largest = session.max_payload
         if self.args.loads:
@@ -1027,7 +1032,7 @@ class Trial:
         if self.args.traffic == "calls":
             if not session.caps & proto.CAP_HW_PHYSMEM:
                 raise Stop("the hello has no CAP_HW_PHYSMEM")
-            # The highest address of the RAM: the memory manager knows no
+            # The highest address of the RAM: the memory manager has no
             # page above it, so the driver refuses a read there.
             low, high = 2, 4096
             while high - low > 1:
@@ -1141,7 +1146,7 @@ class Trial:
                 await self.reading()
 
     async def last_use(self) -> None:
-        """After the last reading: the 16 bytes as they were, and the end of
+        """After the last reading, restores the 16 bytes and ends
         TCPPEER.EXE."""
         if self.saved:
             await self.client.request(

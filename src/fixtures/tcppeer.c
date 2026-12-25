@@ -15,13 +15,14 @@
  * the peer closes the connection between two messages or sends a message
  * whose first number is 0. It sets no option of the socket. The daemon
  * sets one, SO_LINGER, when it closes a connection; its sockets are also
- * non-blocking, and those of this program are not. It has no window.
+ * non-blocking, and those of this program are not. TCPPEER has no window.
  *
- * Exit status: 0 when the connection ends or fails between two messages,
- * or after a message whose first number is 0; 2 for a wrong PORT, or when
- * Winsock could not be started or the port could not be opened; 3 when no
- * connection could be accepted, after a wrong length, or when the
- * connection ends or fails inside a message or an answer.
+ * The exit status is 0 when the connection ends or fails between two
+ * messages, or after a message whose first number is 0. It is 2 for a
+ * wrong PORT, or when Winsock could not be started or the port could not
+ * be opened. It is 3 when no connection could be accepted, after a wrong
+ * length, or when the connection ends or fails inside a message or an
+ * answer.
  */
 #include <windows.h>
 #include <winsock.h>
