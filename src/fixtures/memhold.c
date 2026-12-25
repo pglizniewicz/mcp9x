@@ -4,15 +4,19 @@
  *
  * Usage: MEMHOLD.EXE outfile seconds
  *
- * The program allocates PAGES pages. Page n begins with the 16 characters
- * "MCP9X-MEMHOLD-nn", and each further byte is 7 * offset + n. It reads
- * every page 20 times a second, so that Windows keeps the pages in memory.
- * After the given time it writes the pages, as they are then, to outfile.
+ * The program allocates PAGES pages. Page n begins with the 16 bytes of the
+ * text "MCP9X-HOLD-nnnn" and its end. From byte 16 on it holds the 32-bit
+ * values of the generator xorshift32 that starts from (n + 1) * 9E3779B1h,
+ * so no two pages have the same 32-bit value at the same offset. The program
+ * reads every page 20 times a second, so that Windows keeps the pages in
+ * memory; VirtualLock does nothing on Windows 9x. After the given time it
+ * writes the first SAVED pages, as they are then, to outfile.
  */
 #include <windows.h>
 
 #define PAGE   4096UL
-#define PAGES  20UL
+#define PAGES  1024UL
+#define SAVED  20UL
 
 static DWORD number(const char *s)
 {
@@ -48,15 +52,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         return 3;
     }
     for (n = 0; n < PAGES; n++) {
-        BYTE *page = area + n * PAGE;
+        DWORD *page = (DWORD *)(area + n * PAGE);
+        DWORD value = (n + 1) * 0x9E3779B1UL;
 
-        for (i = 16; i < PAGE; i++) {
-            page[i] = (BYTE)(7 * i + n);
+        for (i = 4; i < PAGE / 4; i++) {
+            value ^= value << 13;
+            value ^= value >> 17;
+            value ^= value << 5;
+            page[i] = value;
         }
-        /* The name comes last and in two parts, so that this program file
-           does not contain the text that the tool looks for. */
-        wsprintfA((char *)page, "MCP9X-%s-%02lu", (LPSTR)"MEMHOLD", n);
-        page[16] = (BYTE)(7 * 16 + n);
+        /* The text has 15 characters and is written in two parts, so that
+           this program file does not contain the text that the tool looks
+           for. */
+        wsprintfA((char *)page, "MCP9X-%s-%04lu", (LPSTR)"HOLD", n);
     }
     while ((LONG)(end - GetTickCount()) > 0) {
         for (n = 0; n < PAGES; n++) {
@@ -68,7 +76,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (out == INVALID_HANDLE_VALUE) {
         return 4;
     }
-    WriteFile(out, area, PAGES * PAGE, &written, NULL);
+    WriteFile(out, area, SAVED * PAGE, &written, NULL);
     CloseHandle(out);
-    return written == PAGES * PAGE ? 0 : 5;
+    return written == SAVED * PAGE ? 0 : 5;
 }
