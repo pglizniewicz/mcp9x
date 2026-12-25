@@ -9892,8 +9892,9 @@ the reset; 86Box writes a sector to the image when the guest writes it.
 
 The runs have the driver `341b5b8c`, except those of "The recovery ladder" and
 of "The wait before the first call", which have the driver `0809aad6` or a test
-build of its source. All runs use the debug build of the daemon, except two
-runs that use the release build. Three kinds of test builds of the driver exist
+build of its source. All runs use the debug build of the daemon, except those
+that the text calls runs of the release build. Three kinds of test builds of
+the driver exist
 (`src/vxd/reset.c`, `src/vxd/pulse.asm`): `MCP9X_VXD_HANG` replaces the flush
 of one unit by a wait that does not end (with the value 1 the thread waits for
 a semaphore and the other threads run, with the value 2 it stays in a loop),
@@ -10116,37 +10117,47 @@ readings:
 The lower limit of 450 ms is the user's (2026-12-25): the wait less 50 ms, to
 allow for the clock of Windows 95, whose readings were multiples of 55 ms in
 one measurement ("Phase 4, step 3", "The flush itself"). The case was run on 95
-retail and on 98 SE with the daemon of the product and with a control build
-that has `Sleep(0)` in place of the wait:
+retail and on 98 SE with the daemon of the unchanged source and with a control
+build that has `Sleep(0)` in place of the wait, both as debug builds:
 
 | Daemon | 95 retail | 98 SE |
 | :--- | :--- | :--- |
-| the daemon of the product | 4 of 4 readings as expected; the reset after 509 ms | 4 of 4; 521 ms |
+| the daemon of the unchanged source | 4 of 4 readings as expected; the reset after 509 ms | 4 of 4; 521 ms |
 | control build with `Sleep(0)` | the reset after 10 ms, not as expected; the 3 other readings as expected | the reset after 11 ms, not as expected; the 3 others as expected |
 
 The control build is detected by the time alone: its response arrived, and its
 log was whole on the disk at the reset.
 
-**Which programs each reading had.** The limit of 450 ms and its control with
-`Sleep(0)` were measured with the daemon of the product, or its control build,
-and a test build of the driver (`b02f643c`), which makes no flush. They were
-not measured with the driver of the product. With the daemon and the driver of
-the product (`0809aad6`), the case `plain` was run again on both systems, and
-the reset came after 1107 and 1151 ms, about 600 ms later than with the test
-driver. Less the wait of 500 ms, these times are still above 450 ms, so with
-the driver of the product the limit cannot tell a daemon without the wait
-from the daemon of the product. The run with the programs of the product
-shows the two other readings with that driver as well: the response with
-`MCP9X_OK` arrived, and the last line of the log was on the disk at the reset
-(14 of 14 readings as expected on both systems).
+**Which programs were used for each reading.** The runs of the table had the
+debug build of the daemon and a test build of the driver (`b02f643c`), which
+makes no flush. The limit of 450 ms and its control with `Sleep(0)` were not
+measured with the driver of the product. The case was run again with the
+release build of the daemon and the same test driver: 4 of 4 readings as
+expected, and the reset after 523 ms on 95 retail and after 540 ms on 98 SE.
+With the release build of the control the reset came after 11 ms on both
+systems, and the 3 other readings were as expected.
+
+With the driver of the product (`0809aad6`) and the daemon of the unchanged
+source, the case `plain` was run again on both systems. The reset came after
+1107 and 1151 ms with the debug build of the daemon, and after 1114 and
+1089 ms with the release build (95 retail, then 98 SE). That is 549 to 630 ms
+later than with the test driver. Less the wait of 500 ms, these times are
+still above 450 ms, so with the driver of the product a daemon without the
+wait would pass the limit as well. These four runs show the three other
+readings of the case `delay` with the driver of the product: the daemon
+accepted the request with `MCP9X_OK`, the chain of the log was as long as its
+size needs, and the last line of the log was on the disk at the reset (14 of
+14 readings as expected in each run).
 
 The wait is one statement of the `hard-reset` thread, `Sleep(DELAY_MS)` in
 `src/daemon/hardreset.c`. It comes after the wait for the event of the thread
 and before the first call of the driver, so every accepted request has it,
-whatever the driver answers to that call. The first call sets the time-out of
-30 s and succeeds with the test driver as with the driver of the product; the
-test driver gets no time-out only for the flush of a unit. The user accepted
-this evidence in two parts on 2026-12-25.
+whatever the driver returns from that call. The first call sets the time-out
+of 30 s and succeeds with the test driver as with the driver of the product;
+the only time-out that the test driver does not get is the one for the flush
+of a unit. The user accepted this two-part evidence on 2026-12-25, when the
+runs with the debug build of the daemon had been made; the runs with the
+release build were made after that.
 
 ### The log on a FAT16 volume after a reset by the time-out
 
