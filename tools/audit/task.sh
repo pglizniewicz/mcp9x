@@ -92,7 +92,10 @@ if [ -n "${NO_AGENT:-}" ]; then
     echo "== $(date '+%F %T') no agent" >> "$log"
 else
     STATE=$state "$here/agent.sh" "$out" "$guest" "$n"
-    echo "== $(date '+%F %T') agent exit=$?" >> "$log"
+    # Kept in a variable: after the $(date) of the next line, $? is the
+    # status of date.
+    agent=$?
+    echo "== $(date '+%F %T') agent exit=$agent" >> "$log"
 fi
 # The bridge of the session ends with the client. One that is left would
 # keep the one session that the daemon gives, and post.py would wait.
