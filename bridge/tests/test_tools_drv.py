@@ -18,6 +18,7 @@ from mcp import Client
 from mcp.server.mcpserver import MCPServer
 from mcp9x_bridge import proto, tools_drv
 from mcp9x_bridge.audit import AuditLog
+from mcp9x_bridge.errors import GuestError
 from mcp9x_bridge.runtime import FULL_PROFILE_CAPS
 from mcp9x_bridge.tools_sys import WAIT_HARD_S
 from support import Tools, audit_lines, audit_summaries, tool_commands, tools_for
@@ -763,7 +764,9 @@ async def test_the_daemon_holds_locks_of_one_kind(guest: FakeGuest) -> None:
     assert "E_BUSY" in volume
 
 
-async def test_a_failed_part_of_a_write_says_what_was_written(guest: FakeGuest) -> None:
+async def test_the_error_of_a_failed_part_states_what_was_written(
+    guest: FakeGuest,
+) -> None:
     guest.caps |= DRIVER
     guest.write_classes = ALL
     # The second request holds the sectors 164 to 227; the driver writes
@@ -790,6 +793,29 @@ async def test_a_failed_part_of_a_write_says_what_was_written(guest: FakeGuest) 
     assert "E_VXD 27" in behind
     assert "past the end of the disk" in behind
     assert sorted(guest.hw.disk_written) == [(1, n) for n in range(100, 171)]
+
+
+def test_only_a_refusal_before_the_first_part_means_that_nothing_was_written() -> None:
+    """A request that the daemon answers with E_TIMEOUT may have written
+    parts: the note must not say that none of its sectors was written."""
+    for status in (proto.E_BAD_ARGS, proto.E_DENIED, proto.E_UNSUPPORTED, proto.E_BUSY):
+        note = tools_drv.disk_written_note(100, 64, 64, GuestError(status))
+        assert "The daemon refused it, and it wrote none of them." in note
+    for status in (proto.E_TIMEOUT, proto.E_CANCELLED, proto.E_WIN32):
+        note = tools_drv.disk_written_note(100, 64, 64, GuestError(status))
+        assert "wrote none" not in note
+        assert "does not report how many of them were written" in note
+        assert (
+            "the request that failed, which held the 64 sectors from sector 164 on"
+            in note
+        )
+        assert "No sector behind those was written." in note
+    # E_VXD without the count of the written sectors is not a refusal either.
+    short = tools_drv.disk_written_note(
+        100, 0, 64, GuestError(proto.E_VXD, b"\x1d\0\0\0")
+    )
+    assert "wrote none" not in short
+    assert "does not report how many of them were written" in short
 
 
 async def test_the_lock_of_a_disk_ends_with_the_session(guest: FakeGuest) -> None:

@@ -9,7 +9,8 @@
  * first.
  *
  * Before the driver resets the machine, the thread of hardreset.c closes
- * the file: after such a reset a closed file is complete on the disk, and
+ * the file, when the driver has set its time-out for that (hardreset.c):
+ * after such a reset a closed file is complete on the disk, and
  * an open one can have its old size (PLAN.md 4.2.3). Lines that arrive
  * while the file is closed stay in the ring.
  */

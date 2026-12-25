@@ -21,7 +21,7 @@
 
 # --- time, waiting, events ---
 kernel32!GetTickCount               # loop
-kernel32!Sleep                      # loop (NETPROBE /sleep mode); the net thread calls it only at startup and exit, the hard-reset thread before its calls of the driver
+kernel32!Sleep                      # loop (NETPROBE /sleep mode); the net thread calls it while its sockets are closed (the wait between two tries to open them) and at exit, the hard-reset thread before its calls of the driver
 kernel32!WaitForSingleObject        # loop (zero timeout on an event); the hard-reset thread waits for its event without a limit
 kernel32!SetEvent                   # loop; probe event
 kernel32!CreateEventA               # probe event; called at startup only

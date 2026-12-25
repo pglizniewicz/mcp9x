@@ -11,9 +11,10 @@ int inst_verdict(u32 state, u32 error, int ended, u32 elapsed_ms, u32 limit_ms)
     }
     /* A worker that gives up, or that goes on trying for its address,
        writes an error that is not 0, and writes it before the state. With
-       one of these states and the error 0, the state was read before the
-       supervisor cleared the two fields for its next worker, and the error
-       after that: there is no result yet. */
+       one of these states and the error 0, the fields changed between the
+       two reads: the supervisor cleared them for its next worker, or a
+       worker that waited for its address has it now and writes the state
+       "open" next. There is no result yet. */
     if ((state == SH_LISTEN_FAILED || state == SH_LISTEN_LATER) && error != 0) {
         if (error == INST_WSAEADDRNOTAVAIL) {
             return INST_BAD_ADDRESS;

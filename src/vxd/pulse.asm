@@ -23,13 +23,13 @@
 ; u32 __cdecl reset_guard_set(u32 ms)
 ;
 ; Sets a time-out of `ms` milliseconds. Returns its handle, or 0 when
-; Windows set none. No time-out may be left when it is called
+; Windows set none. No time-out may be pending when it is called
 ; (reset_guard_cancel). The routine of the probe stores the handle without a
 ; look at reset_fired.
 ;
 ; void __cdecl reset_guard_cancel(void)
 ;
-; Cancels the time-out that is left. The interrupts are off from the read of
+; Cancels a pending time-out. The interrupts are off from the read of
 ; the handle to the end of the cancellation: the callback cannot run in
 ; between.
 ;

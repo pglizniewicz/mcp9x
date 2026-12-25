@@ -7,8 +7,8 @@
  * The time-out limits that wait: its callback sends the pulse while the
  * call is still in the flush. No flush is made without the time-out.
  *
- * The callback is code of the driver, so no time-out may be left when the
- * driver is unloaded.
+ * The callback is code of the driver, so no time-out may be pending when
+ * the driver is unloaded.
  *
  * The code and the data of the driver are locked, and reset_arm(),
  * reset_closed() and reset_exit() call only the two services of the
@@ -30,18 +30,18 @@ u32 __cdecl reset_pulse(void);
 /* 1 while a thread is in reset_run(). */
 static u32 s_busy = 0;
 
-/* The handle through which reset_arm() was called, while its time-out can
-   be left. */
+/* The handle through which reset_arm() was called, while its time-out may
+   be pending. */
 static u32 s_owned = 0;
 static u32 s_device = 0;
 static u32 s_process = 0;
 
 /* Test builds, for the tests of the time-out (docs/TESTING.md).
-   MCP9X_VXD_HANG: the flush of the unit MCP9X_VXD_HANG_UNIT (without that
-   name, of C:) is replaced by a wait that does not end. With the value 1
-   the thread waits for a semaphore that nothing signals, and the other
-   threads run. With the value 2 it stays in a loop with the interrupts
-   enabled.
+   MCP9X_VXD_HANG: the flush of the volume with the unit number
+   MCP9X_VXD_HANG_UNIT (0 is A:; C: when that macro is not defined) is
+   replaced by a wait that does not end. With the value 1 the thread waits
+   for a semaphore that nothing signals, and the other threads run. With
+   the value 2 it stays in a loop with the interrupts enabled.
    MCP9X_VXD_NOTIMER_ARM: reset_arm() gets no time-out.
    MCP9X_VXD_NOTIMER_UNIT: reset_run() gets none from this unit on. */
 #ifdef MCP9X_VXD_HANG
@@ -92,7 +92,8 @@ u32 reset_arm(u32 device, u32 process)
 {
     u32 armed;
 
-    /* The time-out is the limit of a flush of that thread. */
+    /* While a thread is in reset_run(), the time-out limits its flush, and
+       this call must not replace it. */
     if (s_busy) {
         return ERR_BUSY;
     }
@@ -117,7 +118,7 @@ u32 reset_run(void)
     s_owned = 0;
     for (unit = MCP9X_RESET_FIRST; unit < MCP9X_UNITS_MAX; unit++) {
         reset_guard_cancel();
-        /* When Windows sets no time-out, the volumes that are left are not
+        /* When Windows sets no time-out, the remaining volumes are not
            flushed: a flush that did not return would have no limit, and the
            machine would not be reset. */
         if (!set_for_unit(unit)) {

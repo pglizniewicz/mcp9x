@@ -35,8 +35,11 @@ Cases with the driver of the product:
     ladder     As aftersoft, and then HANG16.EXE takes Win16Mutex: a
                further reset of the mode restart is refused, and the reset
                of the mode hard resets the machine.
-    refused    Sends requests that the daemon refuses, and the one that
-               --status names. No reset.
+    refused    Sends two requests of a wrong length, which the daemon
+               refuses, and a well-formed one, whose expected status
+               --status names. With another status than OK the case
+               expects no reset; with OK, the default, the machine is
+               reset.
     own        VXDCALL sets the time-out through a handle of its own, opens
                and closes a second handle, and waits: the reset comes after
                the time of MCP9X_RESET_ARM_MS.
@@ -49,7 +52,7 @@ Cases with the driver of the product:
 
 Cases with a debug build of the daemon:
 
-    first      DBG_RESET_HOLD lets the thread of the daemon sleep between
+    first      DBG_RESET_HOLD makes the thread of the daemon sleep between
                its two calls of the driver: the reset comes after the time
                of MCP9X_RESET_ARM_MS.
     foreign    The same, and VXDCALL opens and closes a handle of its own
@@ -68,7 +71,7 @@ Cases with a test build of the driver (src/vxd/reset.c, src/vxd/pulse.asm):
     noarm      MCP9X_VXD_NOTIMER_ARM, and a debug build of the daemon with
                DBG_RESET_HOLD: the first call of the driver returns an
                error, and the thread of the daemon makes the second call
-               without the log and without the sleep.
+               without writing and closing the log and without the sleep.
     nopulse    NOPULSE: the pulse resets nothing. The log of the daemon has
                the error of the driver, and a second request is accepted.
     armbusy    MCP9X_VXD_HANG=1: while the flush waits, VXDCALL asks for
@@ -84,19 +87,22 @@ Cases with a test build of the driver (src/vxd/reset.c, src/vxd/pulse.asm):
 
 After a reset the emulated network card of the bench can stay without
 interrupts while Windows runs (docs/TESTING.md, "Phase 4: starts that stop
-at the logo, and starts without the network"). When the daemon does not
-listen after the reset, the screen shows the desktop and tools/picstate.py
-names the state "lost", the tool prints a line "BENCH", writes the mark of
-the test files to mark.txt and ends with the exit status 4. After a cold
-start of the emulator, --resume MARK makes the checks of the next run of
-Windows.
+at the logo, and starts without the network"). The tool looks for that
+state after the reset: when the daemon does not listen while the screen
+shows the desktop and tools/picstate.py names the state "lost", the tool
+prints a line "BENCH" and ends with the exit status 4, or with 1 when
+another reading was not as expected. The mark of the test files is in
+mark.txt, which the tool writes before the request. After a cold start of
+the emulator, the case resume with --resume MARK makes the checks of the
+next run of Windows.
 
 --expect none|early|unit|arm|late names what the case must see: no reset
-in --quiet seconds, a reset at once, one after the time of a volume or of
-the first call, or none in --quiet seconds and one after that. Each case
-has a default, which is right for the builds named above; a control build
-is run with the expectation of the right build, and its readings are then
-not as expected.
+in --quiet seconds (none), a reset at once (early), a reset after the
+time-out of a volume (unit) or of the first call (arm), or a reset after
+the sleep of DBG_RESET_HOLD, 120 to 140 s after the request (late). Each
+case has a default, which is right for the builds named above; a control
+build is run with the expectation of the right build, and its readings
+are then not as expected.
 """
 
 from __future__ import annotations
@@ -130,7 +136,8 @@ DELAY_MS = 500
 # volumes. The longest flush of one volume after a write of 8 MB took 1.8 s
 # with the usual disk speed of the bench (docs/TESTING.md, "Phase 4, step 3").
 EARLY_MS = (DELAY_MS - 100, 20000)
-# The windows around a time-out. The start of the wait is the moment before
+# The ranges of time in which a reset after a time-out is expected. The
+# start of the wait is the moment before
 # the request is sent; the driver sets the time-out DELAY_MS later, and
 # after the reads of the keyboard controller the pulse follows.
 SLACK_MS = (-500, 4000)
@@ -446,7 +453,7 @@ async def soft_that_waits(run: ResetRun) -> bool:
 
 
 async def soft_that_waits_then_stall(run: ResetRun) -> bool:
-    """The soft reset waits for the answer to Notepad, then HANG16 takes Win16Mutex."""
+    """A reset of the mode restart waits until the question of Notepad is answered, then HANG16 takes Win16Mutex."""
     return await soft_that_waits(run) and await stall(run)
 
 

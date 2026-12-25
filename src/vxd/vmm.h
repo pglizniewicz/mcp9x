@@ -129,9 +129,10 @@ u32 ifsmgr_vol_flush(u32 unit, u32 flags);
 
 /* Query_PhysLock of the file system manager: returns 1 when the process
    that runs owns the lock of the physical disk with this unit number of
-   interrupt 13h (80h to 87h), and 0 when it does not. The service returns
-   the answer in the carry flag. IFSMGR.INC of the DDK says that it keeps
-   EBX and EDI only, so EBP is saved here. */
+   interrupt 13h (IFSMGR.INC of the DDK: 0 to 7 or 80h to 87h), and 0 when
+   it does not. The service returns
+   the answer in the carry flag. IFSMGR.INC of the DDK says that the
+   service preserves EBX and EDI only, so EBP is saved here. */
 u32 ifsmgr_phys_lock(u32 unit);
 #pragma aux ifsmgr_phys_lock = \
     0x55 \

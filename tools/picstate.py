@@ -9,7 +9,8 @@ the guest clears the count and not the state of the card (docs/TESTING.md,
 "Phase 4: starts that stop at the logo, and starts without the network"). In
 the start after such a restart, a guest whose card asserted its line at that
 moment had no network. By the code of 86Box the card then raises no interrupt
-until a hard reset or a cold start of the emulator; that end was not measured.
+until a hard reset or a cold start of the emulator; the end of that state
+was not measured.
 
 The tool reads the memory of the emulator process and does not stop it. It
 takes COUNT samples, 2 ms apart, and prints each different state with the

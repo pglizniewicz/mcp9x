@@ -17,7 +17,8 @@
 #define SH_LISTEN_FAILED 3      /* the worker has given up; listen_error has its error */
 #define SH_LISTEN_LATER  4      /* the machine does not have the Bind address;
                                    listen_error has the error; the worker tries
-                                   again until it listens or is stopped */
+                                   again until it listens, is stopped, or gets
+                                   another error of bind(), with which it ends */
 
 /* The two Winsock errors that /install names in words. */
 #define INST_WSAEADDRINUSE    10048UL

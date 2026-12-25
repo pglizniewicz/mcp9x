@@ -174,11 +174,11 @@ The first Windows 95 (version 4.00.950) has no AutoScan. After such a
 reset, run ScanDisk there yourself: click Start, click Run, type
 SCANDSKW and press Enter.
 
-Give a machine that is reset while nobody is there a fixed IP address:
-in the Control Panel open Network, select TCP/IP for the network card,
-click Properties and choose "Specify an IP address". A machine that
-gets its address from a DHCP server depends on that server at every
-start:
+If a machine may be reset while nobody is at it, give it a fixed IP
+address: in the Control Panel open Network, select TCP/IP for the
+network card, click Properties and choose "Specify an IP address". A
+machine that gets its address from a DHCP server depends on that
+server at every start:
 
  * Windows waits for the server before it starts the daemon. In a test
    with Windows 98 SE the daemon started about 23 seconds later when

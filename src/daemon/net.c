@@ -667,8 +667,9 @@ static int   s_reopen_error;
 static DWORD s_check_tick;
 static DWORD s_reopen_tick;
 
-/* 1 for the error of bind() that can end by itself: the machine does not
-   have the Bind address yet, as with a DHCP lease that comes after
+/* 1 for the error of bind() whose cause can go away without an action of
+   the daemon: the machine does not have the Bind address yet, as with a
+   DHCP lease that comes after
    RunServices has run (PLAN.md section 10, item 25). The lease came minutes
    after the start of Windows in the measurements, so the worker does not
    give up. */

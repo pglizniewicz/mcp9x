@@ -53,12 +53,13 @@ int hard_reset_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *statu
 }
 
 /*
- * Two calls of the driver. The first sets the time-out of the driver, which
- * resets the machine when the thread does not reach the second call: the
- * log is written and closed in between, and these calls of Windows could
- * wait. Without that time-out the thread leaves the log as it is. The
- * second call writes the data of the volumes to the disks and resets the
- * machine. It returns only when the machine was not reset.
+ * The thread makes two calls of the driver. The first sets the time-out of
+ * the driver, which resets the machine when the thread does not reach the
+ * second call: the log is written and closed in between, and the calls of
+ * Windows that write and close the file could wait. Without that time-out
+ * the thread leaves the log as it is. The second call writes the data of
+ * the volumes to the disks and resets the machine. It returns only when
+ * the machine was not reset.
  */
 unsigned __stdcall hard_reset_thread(void *arg)
 {
@@ -74,13 +75,14 @@ unsigned __stdcall hard_reset_thread(void *arg)
         Sleep(DELAY_MS);
         err = driver_call(g_driver, MCP9X_IOCTL_RESET_ARM, &in, sizeof(in), sizeof(in), NULL, 0);
         if (err) {
-            /* This line stays in memory: the io worker writes it. */
+            /* This thread does not write the line to the file: the line
+               stays in the ring of the log until the io worker writes it. */
             log_text_u("reset: the driver set no time-out, error ", err);
         } else {
             log_text("reset: the driver resets the machine");
             log_close();
 #ifdef MCP9X_DEBUG
-            /* Stands for a call of the log that waits. */
+            /* The sleep takes the place of a log call that waits. */
             Sleep((DWORD)InterlockedExchange((LONG *)&g_dbg_reset_hold, 0));
 #endif
         }

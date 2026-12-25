@@ -99,8 +99,8 @@ above `max_response` is not sent: the request is answered with
    replaces the open session: the daemon closes the old connection and
    abandons its requests. (A bridge that lost its connection without a
    TCP reset can so return without waiting for the old one to time out.)
-   The COM objects and the volume locks of the old session are released
-   (sections COM and HW).
+   The COM objects and the locks of volumes and of disks of the old
+   session are released (sections COM and HW).
 6. A frame with a wrong magic or version, a `kind` other than `REQUEST`,
    a `req_id` of 0, or a `payload_len` above the cap closes the connection
    without an answer. The cap is 64 bytes until `SYS_AUTH` has succeeded
@@ -246,11 +246,12 @@ daemon will send on this session. The mask replaces the previous one.
 
 Request: `u32 mode` (0 = restart Windows, 1 = shut down, 2 = log off;
 3 is described below), `u8 force` (1 = `EWX_FORCE`: programs are not
-asked). Needs the write
-class `W_GENERAL`. Response: empty. The daemon answers first and calls
-`ExitWindowsEx` 500 ms later on a thread of its own; `E_BUSY` while an
-earlier call has not returned, `E_WIN32` when the daemon could not signal
-that thread. A failure of `ExitWindowsEx` is written to the log only. The caller sees the result from outside: the connection ends,
+asked). Needs the write class `W_GENERAL`. Response: empty. The daemon
+answers first and calls `ExitWindowsEx` 500 ms later on a thread of its
+own; `E_BUSY` while an earlier call has not returned, `E_WIN32` when the
+daemon could not signal that thread. A failure of `ExitWindowsEx` is
+written to the log only. The caller sees the result from outside: the
+connection ends,
 and after a restart the daemon of the next run of Windows answers.
 Three fields of `SYS_HEALTH` tell which daemon answers, without a clock
 of the caller: `tick` starts at zero with Windows; `tick - uptime_ms` is
@@ -269,16 +270,20 @@ window tree and can be answered with the `UI` commands.
 **Mode 3 (`RESET_HARD`)** resets the machine through the driver
 `MCP9X.VXD`, without a shutdown of Windows (`PLAN.md` 4.2.3). The request
 is the same; the daemon does not read `force`. The `net` thread answers
-it, so a ui stall and a call of the modes 0 to 2 that has not returned do
-not refuse it. Statuses, in this order: `E_BAD_ARGS` for a payload that is
-not 5 bytes long, `E_DENIED` without `W_GENERAL`, `E_UNSUPPORTED` when the
-hello lacks `CAP_HARD_RESET`, `E_BUSY` while an earlier call of this mode
-has not ended, `E_WIN32` when the daemon could not signal its thread.
-Response: empty. 500 ms after the answer a thread of the daemon writes its
-log, closes it and calls the driver. The driver writes the changed data of
-the volumes `C:` to `Z:` to the disks, one volume after the other, and then
-makes the keyboard controller pulse the reset line of the processor. A
-volume whose data is not written within 60 s is reset in the middle of the
+it, so the daemon does not refuse it because of a ui stall or of a call of
+the modes 0 to 2 that has not returned. Statuses, in this order:
+`E_BAD_ARGS` for a payload that is not 5 bytes long, `E_DENIED` without
+`W_GENERAL`, `E_UNSUPPORTED` when the hello lacks `CAP_HARD_RESET`,
+`E_BUSY` while an earlier call of this mode has not ended, `E_WIN32` when
+the daemon could not signal its thread. Response: empty. 500 ms after the
+answer a thread of the daemon has the driver set a time-out of 30 s,
+writes its log, closes it and calls the driver again. The time-out resets
+the machine when the thread does not reach that second call; when the
+driver could set none, the thread leaves the log as it is. In the second
+call the driver writes the changed data of the volumes `C:` to `Z:` to
+the disks, one volume after the other, and then makes the keyboard
+controller pulse the reset line of the processor. If the data of a volume
+is not written within 60 s, the machine is reset in the middle of that
 write. No program is closed or asked. When the machine still runs after the
 pulse, the daemon writes the error of the driver to its log, and the mode
 can be called again.
@@ -1310,7 +1315,8 @@ after every request of the `io` worker and at least once a second.
 These commands need the driver `MCP9X.VXD`. `proto/mcp9x.def` has the
 capabilities that the hello reports for them when the guest has the
 driver. A daemon on a guest without the driver reports none of them and
-answers `E_UNSUPPORTED`.
+answers `E_UNSUPPORTED`; `HW_DISK_UNLOCK` answers `E_BAD_ARGS` there, as
+for every disk on which the session holds no lock.
 
 A call of the driver that fails gives `E_VXD`; the payload begins with the
 `u32` Win32 error code of the call. The flush of `HW_DISK_READ` is the
@@ -1483,8 +1489,9 @@ answered after 0.8 to 1 s, and on Windows 98 SE the daemon answered nothing duri
 
 ### `HW_DISK_LOCK` (0x0433), `HW_DISK_UNLOCK` (0x0434)
 
-Request of both: `u8 disk`, 0 to 7. Write class `W_SECTOR`. Response:
-empty. The `io` worker answers them.
+Request of both: `u8 disk`, 0 to 7. Response: empty. The `io` worker
+answers them. The lock needs the write class `W_SECTOR`. The unlock is not
+checked for the class: it ends a lock that the session holds.
 
 The lock is the lock of a physical drive of Windows 9x (Int 21h function
 440Dh, minor code 4Bh, through VWIN32) at level 0. The daemon takes it
@@ -1507,21 +1514,21 @@ physical disks, the writes"):
   `E_WIN32` 32.
 * Without the second call Windows keeps what it has cached of the volumes:
   after the unlock a program read the old content of a sector that
-  `HW_DISK_WRITE` had written, 8 s later too. With it, files read what the
-  disk holds as soon as the lock has ended.
+  `HW_DISK_WRITE` had written, 8 s later too. With it, a program that
+  reads a file gets what the disk holds as soon as the lock has ended.
 * Windows releases the lock of a process that ends.
 
-Windows answers the two calls with 0 for a disk on which it has no drive,
-such as a disk without a partition table. Nothing is locked then, and the
-unlock calls return 0 as well.
+Both calls return 0 for a disk on which Windows has no drive, such as a
+disk without a partition table. Nothing is locked then, and the unlock
+calls return 0 as well.
 
 | Status | When |
 | :--- | :--- |
 | `E_BAD_ARGS` | `disk` above 7, or more bytes in the request; for the unlock: the session holds no lock on the disk |
 | `E_BUSY` | lock: the disk is locked already, or a volume is locked with `HW_VOL_LOCK`. The daemon holds locks of one kind at a time; `HW_VOL_LOCK` returns `E_BUSY` while a disk is locked |
 | `E_VXD` | lock: the daemon asks the driver for the disk before the first call, and the driver has no hard disk with this number (error 20) or cannot use the disk (the errors of `HW_DISK_INFO`); payload `u32 error`. No lock call is made. Windows 98 answered the lock call for a drive that the machine does not have with 0 |
-| `E_WIN32` | Windows refused a call; the payload has its error. After a refused second lock call the daemon gives the first one back. After a refused unlock call the session still holds the lock |
-| `E_CANCELLED` | the session ended before the worker took the request |
+| `E_WIN32` | Windows refused a call; the payload has its error. After a refused second lock call the daemon gives the first one back. After a refused unlock call the lock stays recorded for the session, and the unlock can be repeated; the unlock is two calls, and when the first of them succeeded, `HW_DISK_WRITE` returns `E_DENIED` |
+| `E_CANCELLED` | lock: the session ended before the worker took the request |
 
 ### `HW_DISK_WRITE` (0x0432)
 
@@ -1537,16 +1544,18 @@ the sector from the cache of Windows, and Windows later wrote its own copy
 of a changed sector over the written one (`docs/TESTING.md`). The driver
 writes in two cases only:
 
-* the process that calls owns the lock of the physical drive (the service
+* the process that calls owns the lock of the disk (the service
   `Query_PhysLock` of the file system manager, for the units 80h to 87h);
 * or Windows has no drive on the disk: for each of the 26 drive letters
   Get Drive Map Info (Int 21h function 440Dh, minor code 6Fh), which the
-  driver issues, answers that the letter is no drive or that the drive is
-  on another unit of Int 13h. One answer of another kind refuses the
-  write. A drive whose unit Windows does not know (FFh, as for a CD-ROM
-  drive) counts as a drive on another unit.
+  driver issues, reports that the letter is no drive or that the drive is
+  on another unit of Int 13h. The driver refuses the write when the
+  result for one letter is of another kind. A drive whose unit Windows
+  does not know (FFh, as for a CD-ROM drive) counts as a drive on another
+  unit.
 
-In every other case the driver returns 158, and `E_VXD` has that error.
+In every other case the driver returns 158, and the payload of `E_VXD`
+has that error.
 
 The daemon passes the sectors to the driver in parts of at most 7, as the
 reads. When a part fails, the earlier parts stay written: the payload of
@@ -1557,7 +1566,7 @@ part, and the client does not learn how many sectors were written.
 | Error of `E_VXD` | Meaning |
 | :--- | :--- |
 | 8, 20, 50, 170 and `DISK_BIOS_ERROR` plus a status | as for `HW_DISK_READ` |
-| 27 | the range goes past the size that `HW_DISK_INFO` reports; nothing is written |
+| 27 | a part goes past the size that `HW_DISK_INFO` reports; that part is not written, the parts before it are (`written`) |
 | 29 | the BIOS wrote fewer sectors than the driver asked for |
 | 158 | the check of the driver: the process of the daemon does not own the lock of the disk, and Windows has a drive on the disk, or did not answer for every letter |
 

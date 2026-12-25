@@ -101,8 +101,11 @@ _DISK_HINTS = {
 
 _DISK_WRITE_HINTS = {
     proto.E_VXD: (
-        "Error 158 means that Windows no longer has the daemon as the owner "
-        "of the lock of the disk; nothing was written by that request. "
+        "Error 158 means that the driver refused a part of the request, "
+        "and that part was not written. Either Windows does not have the "
+        "daemon as the owner of the lock of the disk, or, for a disk on "
+        "which Windows had no drive, Windows now has one or did not answer "
+        "for every drive letter. "
         "Release the lock with hw_disk_unlock and take it again. Error 29 "
         "means that the BIOS wrote fewer sectors than the driver asked for. "
         "Error 27 means that a sector is past the end of the disk, and error "
@@ -129,14 +132,15 @@ _DISK_LOCK_HINTS = {
         "moment; the call can be repeated."
     ),
     proto.E_WIN32: (
-        "Windows refused the lock of the disk. Error 5 is its answer while a "
+        "Windows refused the lock of the disk. It returns error 5 while a "
         "program has a file open on a volume of the disk, which is always "
         "the case for the disk that Windows runs from, and while another "
         "program holds the lock of the disk. Close the programs that use "
         "the volumes of the disk and call the tool again."
     ),
     proto.E_BUSY: (
-        "The daemon holds locks of one kind at a time. Either this disk is "
+        "The daemon holds locks of volumes or locks of disks, not both at a "
+        "time. Either this disk is "
         "locked already, by this session or by an earlier one whose unlock "
         "call Windows has refused so far (the log of the daemon has 'an "
         "unlock call failed'), or a session holds the lock of a volume. "
@@ -146,14 +150,24 @@ _DISK_LOCK_HINTS = {
 _DISK_UNLOCK_HINTS = {
     proto.E_BAD_ARGS: "The session holds no lock on this disk.",
     proto.E_WIN32: (
-        "Windows refused an unlock call. The session still holds the lock; "
-        "call the tool again. The daemon also makes the call again when the "
-        "session ends."
+        "Windows refused an unlock call. The lock stays recorded for the "
+        "session: call the tool again. The unlock is two calls; when the "
+        "first of them succeeded, hw_disk_write returns E_DENIED until the "
+        "disk is unlocked and locked again. The daemon also makes the call "
+        "again when the session ends."
     ),
 }
 # Bytes of an HW_DISK_WRITE request before the data: disk, sector and the
 # length of the blob.
 _DISK_WRITE_HEAD = 9
+# The statuses with which the daemon refuses an HW_DISK_WRITE request before
+# it passes the first part to the driver.
+_DISK_WRITE_REFUSED = (
+    proto.E_BAD_ARGS,
+    proto.E_DENIED,
+    proto.E_UNSUPPORTED,
+    proto.E_BUSY,
+)
 
 
 def disk_written_note(lba: int, done: int, part: int, exc: BridgeError) -> str:
@@ -182,8 +196,16 @@ def disk_written_note(lba: int, done: int, part: int, exc: BridgeError) -> str:
             f"the request that failed, which held the {part} sectors from "
             f"sector {failed} on. "
         )
-        if exc.status != proto.E_VXD or len(exc.payload) < 8:
+        if exc.status in _DISK_WRITE_REFUSED:
             return text + "The daemon refused it, and it wrote none of them."
+        if exc.status != proto.E_VXD or len(exc.payload) < 8:
+            return text + (
+                "With this status the daemon does not report how many of "
+                "them were written: a request that runs past its deadline "
+                "is answered while the driver may still write. Read the "
+                "sectors back with hw_disk_read. No sector behind those was "
+                "written."
+            )
         inside = int.from_bytes(exc.payload[4:8], "little")
         return text + (
             f"The driver writes at most {hwmsg.DISK_PART} sectors in one call "
@@ -750,10 +772,11 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "that Windows runs from cannot be locked. While the session holds "
             "the lock, no program of the guest can open a file on these "
             "volumes, and the daemon cannot either. After the lock has ended, "
-            "files read what the disk holds, the written sectors included. "
+            "a program that reads a file gets what the disk holds, the "
+            "written sectors included. "
             "On a disk on which Windows has no drive there is nothing to "
-            "lock: the call succeeds, and the driver writes such a disk "
-            "because no drive letter is on it. "
+            "lock: the call succeeds, and the driver writes to such a disk "
+            "because Windows has no drive on it. "
             "Release the lock with hw_disk_unlock as soon as the writes are "
             "done; the daemon releases it when the session ends. " + _FULL + " "
             "Needs the write class sector."

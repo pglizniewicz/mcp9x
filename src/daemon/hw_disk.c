@@ -168,7 +168,7 @@ void hw_disk_read(Job *job)
 /*
  * The session must hold the lock of the disk (HW_DISK_LOCK): that lock
  * covers every volume on the disk, and Windows reads the volumes anew when
- * it ends. The driver checks the lock again by itself.
+ * the lock ends. The driver checks the lock again by itself.
  *
  * The daemon passes the sectors in parts of at most 7. A part that the
  * driver has written stays written when a later part fails: the response

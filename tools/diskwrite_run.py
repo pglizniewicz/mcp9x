@@ -2,7 +2,8 @@
 """Checks the commands HW_DISK_LOCK, HW_DISK_WRITE and HW_DISK_UNLOCK on one guest against the disk images (PLAN.md 4.2.4).
 
     uv run --project bridge python tools/diskwrite_run.py \\
-        --guest 10.0.9.97 --vm win98-p55t2p4-mcp9x --image disk.img --label win98
+        --guest 10.0.9.97 --vm win98-p55t2p4-mcp9x --image disk.img --label win98 \\
+        --work .cache/diskwrite
 
 The tool runs where the guest is reachable, as tools/wrprobe_run.py does,
 whose class ProbeRun it uses. The guest has the daemon with Driver=1 and the
@@ -13,10 +14,11 @@ has no volume (an image without a partition table), and the tool makes the
 steps at the end of this text.
 
 "The image" is a reflink copy of an image file of the VM, made while the
-emulator is held. Before the first write the tool reads sector 0 of both
-disks through the daemon and compares them with the two images. When they
-are not the sectors of these images, or when the two are equal, the tool
-ends without a write.
+emulator is held. Before the first write of a sector the tool reads sector
+0 of both disks through the daemon and compares them with the two images.
+When they are not the sectors of these images, or when the two are equal,
+the tool ends without a write of a sector. Without --blank it has written
+its file on D: through the file commands of the daemon by then.
 
 Steps:
 
@@ -29,7 +31,7 @@ Steps:
    not written. The tool locks the second disk and writes two sectors of the
    file, 130 sectors in a free part of the volume, sector 40 in front of the
    volume, and the last sector that the driver addresses. Each write is compared with the
-   image and with a read through the daemon. It then reads the file while
+   image and with a read through the daemon. The tool then reads the file while
    the disk is locked, and prints what the daemon answers.
 3. With the lock held by the daemon, WRPROBE, another process, asks the
    driver for a write: the driver refuses it, and the image is unchanged.
@@ -45,18 +47,19 @@ Steps with --blank:
 
 1. The answers about the drive letters are the same, and no letter is on
    the second disk. Without a lock call the daemon refuses a write.
-2. The lock call succeeds. The tool writes the first sector, sector 40, a
-   sector in the middle and the last sector, and compares each with the
-   image and with a read through the daemon.
+2. The lock call succeeds. The tool writes the first sector, sector 40,
+   130 sectors in the middle and the last sector, and compares each with
+   the image and with a read through the daemon.
 3. WRPROBE, another process, asks the driver for a write: the driver makes
    it, because Windows has no drive on the disk. The step shows what the
    rule of the driver allows, and fails with a driver that refuses every
    process that does not own a lock.
 4. After the unlock the daemon refuses a write.
-5. The lock record of the daemon ends with its session.
+5. The daemon's record of the lock ends with the session that took the lock.
 
 The exit status is 0 when every reading was as expected, 1 otherwise, and 2
-when the disks are not the expected ones.
+when the disks are not the expected ones or the tool does not find its file
+or the free sectors in the image.
 """
 
 from __future__ import annotations
@@ -184,7 +187,7 @@ class WriteRun(ProbeRun):
             self.expect(f"in the driver's answers no letter is on the unit 81h (letters on it: {' '.join(there) or 'none'})", not there)
 
     async def no_such_disk(self) -> None:
-        """The lock of the first number that is no disk: the daemon asks the driver, Windows would give the lock."""
+        """The lock of the first number that is no disk: the daemon asks the driver first, because Windows would give the lock."""
         status, code = await self.lock(self.disks)
         self.expect(f"the lock of disk {self.disks}, which the machine does not have, returns E_VXD 20 (it returns {status} {code})", (status, code) == ("E_VXD", 20))
         if status == "OK":

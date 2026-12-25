@@ -29,15 +29,16 @@ int geom_from_block(Mcp9xVxdDiskInfo *g, const u8 *block);
 u32 geom_check(const Mcp9xVxdDiskInfo *g, u32 lba, u32 count);
 
 /* The number of the sectors that the geometry of function 08h covers. The
-   driver reads them with function 02h, and only those after them with
-   function 42h. */
+   driver reads them with function 02h and writes them with 03h, and uses
+   the functions 42h and 43h only for the sectors after them. */
 u32 geom_by_chs(const Mcp9xVxdDiskInfo *g);
 
 /* How many of the `count` sectors from `lba` on one call of interrupt 13h
-   transfers: a call of function 02h does not go past the end of a track. */
+   transfers: a call of function 02h or 03h does not go past the end of a
+   track. */
 u32 geom_part(const Mcp9xVxdDiskInfo *g, u32 lba, u32 count);
 
-/* Returns CX for function 02h and stores the head. */
+/* Returns CX for the functions 02h and 03h and stores the head. */
 u32 geom_cx(const Mcp9xVxdDiskInfo *g, u32 lba, u32 *head);
 
 /* The error with which Get Drive Map Info (Interrupt 21h Function 440Dh,

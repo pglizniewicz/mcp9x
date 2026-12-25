@@ -8,9 +8,9 @@
 
 The tool runs where the guest is reachable, as tools/vxdprobe_run.py does,
 whose class Run it uses. The guest has the daemon and the driver in --dir.
-The tool measures and judges nothing: it prints what WRPROBE wrote to its
-output file, what the screen shows, and what the images hold before and
-after the steps.
+The tool judges nothing: it prints what WRPROBE wrote to its output file,
+what the screen shows, and what the images hold before and after the
+steps.
 
 With --file N the tool first writes the file D:\\WRTEST.DAT of N sectors
 through the daemon and waits until the image of the second disk has all of
@@ -18,7 +18,7 @@ them. Sector K of the file starts with the text "WRTFILE" and the number K
 as 8 digits.
 
 In a step and in --dump these words stand for the number of a sector of the
-second disk, which the tool writes in their place:
+second disk, and the tool replaces each word with that number:
 
     @K      sector K of the file (K is decimal)
     @free   a sector of the volume, 20000 sectors after the start of the

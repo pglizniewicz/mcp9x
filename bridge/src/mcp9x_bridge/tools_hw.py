@@ -464,7 +464,7 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             write_class=proto.W_SECTOR,
             hints={
                 proto.E_BUSY: (
-                    "One of three causes. The session holds a lock on this "
+                    "One of four causes. The session holds a lock on this "
                     "drive already: release it with hw_volume_unlock before "
                     "you take another one. Or an earlier session took the "
                     "lock, and Windows has refused the unlock call of the "
@@ -473,7 +473,9 @@ def register(server: MCPServer, bridge: Bridge) -> None:
                     "the worker of the daemon is still in an "
                     "earlier request that ran past its deadline: sys_health "
                     "then names a busy worker; repeat the call when it is "
-                    "free."
+                    "free. Or, on a guest with the driver, a session holds "
+                    "the lock of a whole disk: the daemon holds locks of "
+                    "volumes or locks of disks, not both at a time."
                 ),
                 proto.E_UNSUPPORTED: (
                     "The daemon offers level 1 on Windows 98 SE only, the only "

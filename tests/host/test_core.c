@@ -906,8 +906,8 @@ static void test_ioctl_disk(void)
     p.in_size = 13;
     CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
 
-    /* The two calls of the reset take a Mcp9xVxdIn only, and no caller with
-       another interface. */
+    /* The two calls of the reset take only a Mcp9xVxdIn, and refuse a
+       caller with another interface. */
     p.code = MCP9X_IOCTL_RESET_ARM;
     p.in_size = in.head.size = 8;
     CHECK(call_check(&p, &in, &n) == 0 && n == 0);
@@ -981,9 +981,8 @@ static void test_ioctl_disk(void)
     CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
 }
 
-/* The size and the geometry of a disk (src/vxd/geom.c). The registers and
-   the block of the first disk are those that Windows 98 SE returned on the
-   bench. */
+/* What a result of Get Drive Map Info shows about a unit of interrupt 13h
+   (geom_off_unit of src/vxd/geom.c). */
 static void test_drive_answers(void)
 {
     u8 info[16];
@@ -1003,14 +1002,15 @@ static void test_drive_answers(void)
     /* A drive without a unit, such as a CD-ROM drive. */
     info[3] = 0xFF;
     CHECK(geom_off_unit(0, 0x440D, info, 0x81) == 1);
-    /* A structure that Windows did not fill up to the unit says nothing. */
+    /* A structure that Windows did not fill up to the unit is no evidence
+       of another unit. */
     info[1] = 3;
     CHECK(geom_off_unit(0, 0x440D, info, 0x81) == 0);
     info[1] = 0;
     CHECK(geom_off_unit(0, 0x440D, info, 0x81) == 0);
     info[1] = 4;
     CHECK(geom_off_unit(0, 0x440D, info, 0x81) == 1);
-    /* Only the error "no such drive" says that the letter is no drive. The
+    /* Only the error "no such drive" means that the letter is no drive. The
        unit in the structure does not count then. */
     info[3] = 0x80;
     CHECK(geom_off_unit(1, 0x000F, info, 0x81) == 1);
@@ -1021,6 +1021,9 @@ static void test_drive_answers(void)
     CHECK(geom_off_unit(1, 0x1234000FUL, info, 0x81) == 1);     /* AX is 16 bits */
 }
 
+/* The size and the geometry of a disk (src/vxd/geom.c). The registers and
+   the block of the first disk are those that Windows 98 SE returned on the
+   bench. */
 static void test_geom(void)
 {
     static const u8 bench[26] = { 0x1A, 0, 2, 0, 0x20, 8, 0, 0, 0x10, 0, 0, 0, 0x3F, 0, 0, 0,

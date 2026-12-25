@@ -8,8 +8,9 @@
  * driver, so the memory of the calling program is not used while the thread
  * has the V86 mutex of Windows.
  *
- * Each call asks for the size of the disk first and refuses a sector that
- * the disk does not have. Measured on Windows 98 SE: the interrupt for a
+ * Each call asks for the size of the disk (a write after the check of
+ * disk_write()) and refuses a sector that the disk does not have, before
+ * it reads or writes one. Measured on Windows 98 SE: the interrupt for a
  * sector far past the end of the disk returned its error after 11.6 s.
  *
  * The function 42h, which takes the number of a sector, is used only for the
@@ -17,7 +18,7 @@
  * machine of the bench returned other sectors with 42h for its second disk,
  * at the places where they are found by a disk that takes the number for a
  * cylinder and a sector. The driver therefore first compares two sectors of the
- * geometry, read with both functions, and refuses the read when they differ.
+ * geometry, read with both functions, and refuses the call when they differ.
  *
  * s_busy is set while a call uses s_buffer; a second call in that time
  * returns ERR_BUSY. The flag is not the one of mem.c, so a read of
@@ -402,8 +403,8 @@ u32 disk_drive_map(u32 buf)
     return user_put(buf, &s_map, sizeof(s_map));
 }
 
-/* The file system manager keeps the owner of a lock for the units 80h to
-   87h. */
+/* IFSMGR.INC of the DDK gives the units 0 to 7 and 80h to 87h for
+   Query_PhysLock; the driver asks for the hard disks, 80h to 87h. */
 #define LOCK_UNITS 8
 
 u32 disk_locked(u32 disk)
@@ -412,14 +413,18 @@ u32 disk_locked(u32 disk)
 }
 
 /* Windows does not check the interrupt 13h of a driver against the lock of
-   a volume or of a disk: without the check a write succeeds while a program
-   has files open on the disk, and Windows later writes its own copy of a
-   sector over it (docs/TESTING.md). So the driver writes in two cases only.
-   Either the calling process owns the lock of the disk. Or Windows has no
-   drive on the disk: Windows answers the lock call for such a disk with 0
-   and names no owner afterwards, and it holds no data of the disk that a
-   write could disagree with. The check is made once, before the first part.
-   A part that the BIOS has written stays written when a later part fails. */
+   a volume or of a disk. A driver that does not check the lock itself can
+   write while a program has files open on the disk, and Windows later
+   writes its own copy of a sector over the written one (docs/TESTING.md).
+   So the driver writes only when the calling process owns the lock of the
+   disk, or when Windows has no drive on the disk: Windows answers the lock
+   call for such a disk with 0 and names no owner afterwards. That Windows
+   then holds no data of the disk that a write could disagree with is a
+   conclusion from the drive letters, not a measurement of its cache. A
+   drive whose unit Windows does not know (FFh, as for a CD-ROM drive)
+   counts as a drive on another unit (geom_off_unit). The check is made
+   once for each call, before the first part. A part that the BIOS has
+   written stays written when a later part fails. */
 u32 disk_write(u32 disk, u32 lba, u32 count, u32 buf)
 {
     Mcp9xVxdDiskInfo g;

@@ -67,11 +67,12 @@
  * has the error of a call with the second handle, and whether the driver is
  * still there after the close of that one. The program does not unload it.
  *
- * With acase, the program sets the time-out of the reset through a handle
- * of its own (MCP9X_IOCTL_RESET_ARM) and never asks for the reset. The
- * driver has to cancel the time-out when that handle is closed, and only
- * then; the test watches whether the machine is reset. Each case writes a
- * line for each step:
+ * With acase, the program uses a handle of its own. In the cases a1 to a5
+ * it sets the time-out of the reset (MCP9X_IOCTL_RESET_ARM) and does not
+ * ask for the reset: the driver has to cancel the time-out when that
+ * handle is closed, and only then, and the test watches whether the
+ * machine is reset. The cases a6 to a8 are the comparisons. Each case
+ * writes a line for each step:
  *
  *   a1  sets the time-out, opens and closes a second handle, and waits
  *       without an end: the time-out resets the machine

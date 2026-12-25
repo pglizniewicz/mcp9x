@@ -307,7 +307,7 @@ async def test_the_hard_mode_is_accepted_where_the_other_modes_are_refused(
     assert (hard["mode"], hard["accepted"]) == ("hard", True)
     assert "restarted" not in hard
     assert "writes the cached data of the volumes to disk" in hard["note"]
-    # The busy flag of the mode hard is its own, and so is the hint.
+    # The mode hard has its own busy flag and its own hint.
     assert "E_BUSY" in again
     assert "An earlier sys_reset with the mode 'hard' has not finished" in again
     assert "question" not in again
@@ -325,7 +325,7 @@ async def test_the_hard_mode_reports_a_machine_that_was_not_reset(
     assert (done["accepted"], done["restarted"], done["answers"]) == (True, False, True)
     assert done["daemon"] == "same worker"
     assert "The machine was not reset within 1 s" in done["note"]
-    assert "up to 60 s for each drive" in done["note"]
+    assert "up to 60 s for each volume" in done["note"]
 
 
 def test_the_note_after_a_hard_reset_without_an_answer_names_scandisk() -> None:
@@ -344,6 +344,6 @@ def test_the_note_after_a_hard_reset_that_did_not_happen() -> None:
         note = late_note("hard", 240, {"answers": True, "daemon": daemon})
         assert "The machine was not reset within 240 s" in note
         assert "may still be writing" in note
-        assert "up to 60 s for each drive" in note
+        assert "up to 60 s for each volume" in note
         assert "fails with E_BUSY" in note
         assert "question dialog" not in note

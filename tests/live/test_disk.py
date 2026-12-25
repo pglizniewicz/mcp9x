@@ -6,8 +6,8 @@ They need a guest whose daemon has loaded MCP9X.VXD; without it the tests
 are skipped. hw_sector_read, which reads a volume through another part of
 Windows, is the comparison for the reads: the partition table says where on
 the disk the volume is. tools/disk_run.py compares the read commands with
-the images of the disks on the host, and tools/diskwrite_run.py the write
-commands.
+the images of the disks on the host, and tools/diskwrite_run.py compares
+the write commands.
 
 The write tests change sectors of the second hard disk only, the disk of
 the volume D:. One writes a sector between the partition table and the
@@ -252,8 +252,8 @@ def test_the_disk_that_windows_runs_from_gets_no_lock(guest_run: GuestRun) -> No
 def test_a_disk_that_the_machine_does_not_have_gets_no_lock(
     guest_run: GuestRun,
 ) -> None:
-    """Windows 98 answered the lock call of a drive without a disk with 0. The
-    daemon asks the driver for the disk first."""
+    """Windows 98 answered the lock call of a disk that the machine does not
+    have with 0. The daemon asks the driver for the disk first."""
 
     async def scenario(guest: Guest) -> None:
         await second_disk(guest)

@@ -353,7 +353,7 @@ void hw_vol_lock(Job *job);
 void hw_vol_unlock(Job *job);
 void hw_disk_lock(Job *job);
 void hw_disk_unlock(Job *job);
-/* 1 when this session holds the lock of the disk that HW_DISK_LOCK takes. */
+/* 1 when the session conn_id holds the lock of the disk (HW_DISK_LOCK). */
 int  hw_disk_locked(u8 disk, u32 conn_id);
 int  hw_disk_usable(Job *job, u8 disk);
 /* io thread, between jobs: releases the volume locks and the disk locks of

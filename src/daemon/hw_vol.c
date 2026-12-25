@@ -69,12 +69,13 @@ static u8     s_unlock_failed[26];  /* the failed unlock call is logged */
  * function 440Dh, minor code 4Bh), both at level 0: the first takes the
  * disk and, with it, every volume on it, and fails while a volume has an
  * open file. The second, with the permission bit 2 (lock for formatting),
- * is what makes Windows read the volumes anew after the unlock. Measured
+ * makes Windows read the volumes anew after the unlock. Measured
  * (docs/TESTING.md): after a level 0 lock without that bit, a program read
  * the old content of a file whose sectors the driver had written.
  *
  * The driver checks the lock by itself (Query_PhysLock): it refuses a
- * write when this process does not own the lock of the disk.
+ * write when this process does not own the lock of the disk, unless
+ * Windows has no drive on the disk (src/vxd/disk.c).
  *
  * The daemon holds locks of one kind at a time: a volume lock is refused
  * while a session holds a disk, and a disk lock while a session holds a
@@ -429,7 +430,7 @@ void hw_disk_lock(Job *job)
         job_fail(job, MCP9X_E_BUSY);
         return;
     }
-    /* Windows 98 answered the lock call of a drive that the machine does
+    /* Windows 98 answered the lock call of a disk that the machine does
        not have with 0, so the driver is asked for the disk first. */
     if (!hw_disk_usable(job, disk)) {
         return;
