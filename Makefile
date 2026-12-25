@@ -18,7 +18,8 @@
 #                    95 RTM to verify the import allow-list
 #   make fixtures    HANG16.EXE, HANG32.EXE, NETPROBE.EXE, MODALSRV.EXE,
 #                    TESTSRV.DLL, MODALCLI.EXE, COMPROBE.EXE,
-#                    PORTHOLD.EXE, VXDCALL.EXE, VXDLOAD.EXE and
+#                    PORTHOLD.EXE, VXDCALL.EXE, VXDLOAD.EXE, PROCMEM.EXE,
+#                    TCPPEER.EXE and
 #                    MCPPROBE.VXD in build/fixtures, and three drivers that
 #                    stop Windows in build/fixtures/hang, /fault and /exit
 #   make guestkit    build/mcp9x-kit.iso: the daemon, the driver, the
@@ -79,7 +80,7 @@ FIXTURES = $(FIX)/HANG16.EXE $(FIX)/HANG32.EXE $(FIX)/NETPROBE.EXE \
            $(FIX)/MODALSRV.EXE $(FIX)/TESTSRV.DLL $(FIX)/MODALCLI.EXE \
            $(FIX)/COMPROBE.EXE $(FIX)/PORTHOLD.EXE $(FIX)/MCPPROBE.VXD \
            $(FIX)/VXDCALL.EXE $(FIX)/VXDLOAD.EXE $(FIX)/MEMHOLD.EXE $(FIX)/WRPROBE.EXE \
-           $(FIX)/DOS16.EXE
+           $(FIX)/DOS16.EXE $(FIX)/PROCMEM.EXE $(FIX)/TCPPEER.EXE
 # Drivers that stop Windows while they are loaded or unloaded. They have the
 # file name of the driver itself, so they are not in the guest kit.
 BADVXDS  = $(FIX)/hang/MCP9X.VXD $(FIX)/fault/MCP9X.VXD $(FIX)/exit/MCP9X.VXD
@@ -376,6 +377,12 @@ $(FIX)/VXDCALL.EXE: obj/fix/vxdcall.obj | $(FIX)
 $(FIX)/MEMHOLD.EXE: obj/fix/memhold.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ file $<
 
+$(FIX)/PROCMEM.EXE: obj/fix/procmem.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ file $<
+
+$(FIX)/TCPPEER.EXE: obj/fix/tcppeer.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ library wsock32 file $<
+
 $(FIX)/WRPROBE.EXE: obj/fix/wrprobe.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ file $<
 
@@ -465,6 +472,7 @@ CPPCHECK_SRCS  = $(MODS:%=src/daemon/%.c) src/fixtures/hang32.c \
                  src/fixtures/modalcli.c src/fixtures/comprobe.c \
                  src/fixtures/porthold.c src/fixtures/mcpprobe.c \
                  src/fixtures/vxdcall.c src/fixtures/vxdload.c src/fixtures/memhold.c src/fixtures/wrprobe.c \
+                 src/fixtures/procmem.c src/fixtures/tcppeer.c \
                  src/vxd/main.c src/vxd/mem.c src/vxd/io.c src/vxd/ioctl.c \
                  src/vxd/ioseq.c src/vxd/user.c src/vxd/disk.c src/vxd/pages.c src/vxd/geom.c \
                  src/vxd/reset.c
