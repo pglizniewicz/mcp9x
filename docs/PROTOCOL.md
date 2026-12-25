@@ -1292,11 +1292,14 @@ after every request of the `io` worker and at least once a second.
 These commands need the driver `MCP9X.VXD`. `proto/mcp9x.def` has the
 capabilities that the hello reports for them when the guest has the
 driver. A daemon on a guest without the driver reports none of them and
-answers `E_UNSUPPORTED`. The commands for `CAP_HW_DISK` and
-`CAP_HARD_RESET` are not defined yet (`PLAN.md`, Phase 4).
+answers `E_UNSUPPORTED`. The commands that write a sector of a whole disk
+or lock a disk, and the command for `CAP_HARD_RESET`, are not defined
+(`PLAN.md`, Phase 4).
 
 A call of the driver that fails gives `E_VXD`; the payload begins with the
-`u32` Win32 error code of the call.
+`u32` Win32 error code of the call. The flush of `HW_DISK_READ` is the
+exception: it gives `E_WIN32`. The commands for physical and system memory
+give `E_BUSY` when the daemon has no memory for the data.
 
 | Capability | What needs it |
 | :--- | :--- |
@@ -1304,6 +1307,16 @@ A call of the driver that fails gives `E_VXD`; the payload begins with the
 | `CAP_HW_IO_SEQ` | port I/O that the driver makes in Ring 0, where no virtual device driver traps it: single reads and writes, and lists of them that run with interrupts off |
 | `CAP_HW_DISK` | sectors of a whole hard disk, and the lock of the physical drive |
 | `CAP_HARD_RESET` | the reset of the machine by the driver, a further mode of `SYS_RESET` |
+
+`CAP_VXD_DYNAMIC` and `CAP_VXD_STATIC` say how the driver was loaded.
+The commands of "HW (without the driver)" stay as they are when the
+guest has the driver: the daemon serves them from Ring 3. The bridge sends
+`HW_IO_SEQ` with one step for a port access in Ring 0.
+
+The bridge has the tools that need these capabilities
+(`bridge/src/mcp9x_bridge/tools_drv.py`; `docs/AUDIT.md`, "The tools of
+the Full profile"). It refuses a call when the hello lacks the
+capability, and sends nothing.
 
 ### `HW_PHYS_READ` (0x0420), `HW_PHYS_WRITE` (0x0421)
 
@@ -1319,37 +1332,42 @@ ROM:
 
 For any other page the answer is `E_VXD` with 487 and nothing is read,
 because the read of a device register can change the state of the device.
-`0xA0000` to `0xEFFFF` has the memory, the ROMs and the registers of cards,
-and the driver cannot tell them apart without a read; the video BIOS at
+The range from `0xA0000` to `0xEFFFF` contains the memory, the ROMs and the
+registers of cards, and the driver cannot tell them apart without a read; the video BIOS at
 `0xC0000` therefore needs the flag too. With the flag the daemon reads any
-address; an address without memory returns what the bus returns.
+address; a read of an address without memory gives the value that the bus
+supplies.
 
 Write request: `u32 address`, `blob data` (1 to 65536 bytes, and the
 request must fit into one frame); write class `W_PHYSMEM`; response:
 empty. The daemon does not check what the pages are used for. Windows does
-not see that a page was changed in this way: when it takes the page away
+not record that a page was changed in this way: when it takes the page away
 from a program, it can drop the change as if the page were still equal to
 its copy on the disk.
 
-The driver copies 32 bits at a time and then the last 2 and the last 1
-bytes. A range of 4, 2 or 1 bytes at an address that is a multiple of its
+The driver copies 32 bits at a time, and then 16 bits and 8 bits for the
+rest. A range of 4, 2 or 1 bytes at an address that is a multiple of its
 length is therefore one access to a device. A longer range is copied in
 parts of at most 16 KB, and Windows can change the memory between two
 parts and during the copy. A write that fails can have written the first
-parts. Errors of `E_VXD`: 8, the driver has no memory, or Windows did not
-map or lock a page; 31, Windows did not remove a mapping, and the driver
-serves no memory request until it is loaded again; 170, another program
-uses the driver at this moment.
+parts.
+
+| Error of `E_VXD` | Meaning |
+| :--- | :--- |
+| 8 | the driver has no memory, or Windows did not map or lock a page |
+| 31 | Windows did not remove a mapping; the driver serves no memory request until it is loaded again |
+| 170 | another program uses the driver at this moment |
 
 ### `HW_KERN_READ` (0x0422)
 
 Request: `u32 address` (from `0xC0000000`), `u32 length` (1 to 65536).
 Response: `blob data`. The address is a linear address in the arena of the
-system, which is the same in every process. `E_VXD` with 998 when a page
-of the range has no memory, and with 487 when a page is mapped to memory
-that `HW_PHYS_READ` reads only with `PHYS_DEVICE`. 8 also means that
-Windows moved a page to other physical memory during the read, three times
-in a row. The other errors are those of `HW_PHYS_READ`.
+system. The arena is the same in every process, except the page tables of the
+current process, which Windows maps from `0xFF800000` on. `E_VXD` with 998 when
+a page of the range has no memory, and with 487 when a page is mapped to memory
+that `HW_PHYS_READ` reads only with `PHYS_DEVICE`. The error 8 also means that
+Windows moved a page to other physical memory during the read, three times in a
+row. The other errors are those of `HW_PHYS_READ`.
 
 ### `HW_IO_SEQ` (0x0403)
 
@@ -1374,21 +1392,78 @@ before the first step and writes that value back after the last one:
 | `0x3C4`, `0x3CE`, `0x3B4`, `0x3D4` | the port after it | VGA |
 
 It does so only when the list writes the index port and uses the data
-port. An index that a list writes without the data port stays. The index
-of the CMOS memory (port `0x70`) is not restored, because that port cannot
-be read on every machine.
+port. When a list writes an index port and does not use its data port, the
+driver does not restore the index. The index of the CMOS memory (port
+`0x70`) is not restored, because that port cannot be read on every machine.
 
-The `net` thread answers the four commands.
+`E_VXD` with 170 when another program uses the port sequences of the driver
+at this moment, and with 8 when Windows did not lock a page.
 
-`CAP_VXD_DYNAMIC` and `CAP_VXD_STATIC` say how the driver was loaded.
-The commands of "HW (without the driver)" stay as they are when the
-guest has the driver: the daemon serves them from Ring 3. The bridge sends
-`HW_IO_SEQ` with one step for a port access in Ring 0.
+The `net` thread answers the four commands from `HW_PHYS_READ` to
+`HW_IO_SEQ`.
 
-The bridge has the tools that need these capabilities
-(`bridge/src/mcp9x_bridge/tools_drv.py`; `docs/AUDIT.md`, "The tools of
-the Full profile"). It refuses a call when the hello lacks the
-capability, and sends nothing.
+### `HW_DISK_INFO` (0x0430)
+
+Request: `u8 disk`: 0 to 127, 0 for the first hard disk, which the BIOS calls
+80h. Response: `u8 disks` (the number of hard disks), `u8 flags`
+(`DISK_EXTENDED` 1: `sectors` comes from the function 48h of Int 13h), `u32
+sectors`, `u16 cylinders`, `u16 heads`, `u8 per_track`.
+
+`sectors` comes from function 48h of Int 13h when the disk has it, and
+otherwise from the geometry. The geometry always comes from function 08h.
+The number is at most 2^28: the IDE driver of Windows 95 and 98 cannot address
+more. It can be smaller than the number of the sectors of the disk. `E_VXD` with 20 when there is no
+such disk, and with 50 when its sectors do not have 512 bytes or when the
+BIOS returned neither a size nor a geometry.
+
+### `HW_DISK_READ` (0x0431)
+
+Request: `u8 disk`, `u32 sector`, `u16 count` (1 to 64), `u8 flags`.
+Response: `blob data` with `count * 512` bytes. The sectors are counted
+from the start of the disk: sector 0 has the partition table.
+
+With the flag `DISK_FLUSH` (1) the daemon first asks Windows to write the
+cached data of every volume that `GetDriveTypeA` calls fixed (the service
+`_VolFlush` of the file system manager, which the driver calls). Without it
+a sector of a mounted volume can be older than what a program reads from a
+file. When the service returns an error for a volume, the daemon goes on
+with the next volume, then answers `E_WIN32` with the first error, and reads
+nothing; 40 is the error for a volume that a program has locked at level 0.
+The bridge gives a request with this flag 60 s.
+
+The driver calls Int 13h in the system virtual machine, for at most
+7 sectors at a time, so another program can write to the disk between two
+parts. It reads the sectors that the geometry covers with function 02h, and
+the sectors after them with function 42h, which takes the number of a
+sector. The BIOS of one test machine returned other sectors with function
+42h for its second disk. Before the driver uses that function, it therefore
+reads sector 1 and the last sector of the geometry with both functions
+and compares them.
+
+| Error of `E_VXD` | Meaning |
+| :--- | :--- |
+| 8 | no memory, or not enough free space in the translation buffer of Windows |
+| 20 | there is no such disk |
+| 27 | the range goes past the size that `HW_DISK_INFO` reports |
+| 30 | the BIOS read fewer sectors than the driver asked for |
+| 50 | the BIOS returned neither a size nor a geometry, a sector does not have 512 bytes, or the read needs function 42h and the driver could not confirm with two sectors of the geometry that this function returns the right ones |
+| 170 | another program uses the disk commands of the driver at this moment |
+| `DISK_BIOS_ERROR` (`0x20001300`) plus a status | Int 13h returned the status in `AH`, such as `0x20001310` for a sector whose data is damaged |
+
+`HW_DISK_INFO` has the same errors, except that it does not return 27 or 30,
+and it returns 50 only for the first two reasons.
+
+For a disk whose BIOS does not have the function 48h of Int 13h, the driver
+reads sector 0 in each call of the two commands, to check that a sector has
+512 bytes. When that read fails, the command returns its status, also when
+the request was for other sectors. The same is true for the two sectors that
+the driver compares before it uses function 42h.
+
+The `io` worker answers the two commands, because a call for a disk with a
+defect can last many seconds. The daemon may send no response during such a
+call: on the two bench systems, Windows 95 retail and Windows 98 SE, a
+`SYS_PING` sent during a call of Int 13h that failed after about 0.6 s was
+answered after 0.8 to 1 s, and on Windows 98 SE the daemon answered nothing during one of 11.6 s.
 
 ## Debug commands (builds with `CAP_DEBUG`)
 

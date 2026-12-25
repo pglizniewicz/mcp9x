@@ -29,8 +29,8 @@ Steps:
 4. Memory of the system: pages at random linear addresses. The tool
    translates the addresses with the page tables, which it reads from the
    emulator.
-5. Repetition: many short reads; the last ones must return the same as the
-   first ones, and the time of a read must not grow.
+5. Repetition: many short reads; each must return the same as the first
+   one, and the time of a read must not grow.
 
 The exit status is 0 when every reading was as expected, and 1 otherwise.
 """
@@ -62,12 +62,17 @@ CARDS = 0xC0000
 BIOS = 0xF0000
 # The VMM has its code from this linear address on.
 KERNEL = 0xC0001000
+# Windows maps the page tables of the current process to linear addresses from
+# FF800000h on. These are the pages with the tables for 4 MB to 2 GB, and the
+# page directory. When the emulator is asked, another process than the daemon
+# can be the current one, and it has other tables there.
+PROCESS_TABLES = {*range(0xFF801, 0xFFA00), 0xFFBFE}
 HOLD_PAGES = 20
 # MEMHOLD.EXE ends after HOLD_SECONDS on the clock of the guest.
 HOLD_SECONDS = 40
 HELD_SECONDS = 20
-# For the values of a place without and with running calls: the number of
-# samples, and the address of the RAM that the calls read.
+# sample() reads a place SAMPLES times to see its values with and without
+# running calls. OTHER is the address of the RAM that those calls read.
 SAMPLES = 400
 OTHER = 0x00200000
 STARTED = time.monotonic()
@@ -142,9 +147,8 @@ class Trial:
         daemon returned with another value in each of five attempts.
 
         Windows can change a byte and change it back between the two reads
-        of the emulator, so a byte that differs once proves no error. That
-        the driver does not return a wrong page now and then is what
-        held_pages() examines."""
+        of the emulator, so a byte that differs once proves no error.
+        held_pages() checks that the driver never returns a wrong page."""
         before = self.ram(address, length)
         answer = await self.phys(address, length, device)
         after = self.ram(address, length)
@@ -180,7 +184,19 @@ class Trial:
                 places = [self.translate(a, page * PAGE) for a in (0xF0000, KERNEL)]
                 if places[0] == 0xF0000 and places[1] is not None:
                     found.append(page * PAGE)
-        self.expect(f"one page directory: {[hex(p) for p in found]}", len(found) == 1)
+        # There can be a second one, such as an old copy (Windows 95 OSR2). The
+        # tool uses the entries of the system arena only, which must be equal.
+        arenas = {
+            tuple(
+                entry & 0xFFFFF001 if entry >> 12 != place // PAGE else 0
+                for entry in struct.unpack_from("<256I", whole, place + 0x300 * 4)
+            )
+            for place in found
+        }
+        self.expect(
+            f"page directories with one system arena: {[hex(p) for p in found]}",
+            len(arenas) == 1,
+        )
         return found[0]
 
     def linear_places(self, directory: int) -> dict[int, list[int]]:
@@ -376,7 +392,9 @@ class Trial:
             page
             for frame, pages in self.linear_places(directory).items()
             for page in pages
-            if page >= 0xC0000 and frame < self.top // PAGE
+            if page >= 0xC0000
+            and page not in PROCESS_TABLES
+            and frame < self.top // PAGE
         ]
         for number in range(400):
             linear = PAGE * (
@@ -435,7 +453,7 @@ class Trial:
         await self.sample(physical, first, last)
 
     async def sample(self, physical: int, first: int, last: int) -> None:
-        """Prints which values the emulator sees at a place while the daemon
+        """Prints which values the emulator reads at a place while the daemon
         makes no call of the driver, and while it reads 64 KB of other
         memory. A place that Windows changes for the time of a call has
         another value for the caller than it has between the calls."""
@@ -445,7 +463,8 @@ class Trial:
             idle[self.ram(physical, 64)[first:last].hex()] += 1
         for _ in range(SAMPLES // 4):
             pending = await self.client.submit(
-                proto.HW_PHYS_READ, hwmsg.pack_phys_read(OTHER, 0x10000)
+                proto.HW_PHYS_READ,
+                hwmsg.pack_phys_read(OTHER, 0x10000, device=False),
             )
             for _ in range(4):
                 busy[self.ram(physical, 64)[first:last].hex()] += 1

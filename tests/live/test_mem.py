@@ -3,7 +3,7 @@ hw_kernmem_read; docs/PROTOCOL.md, "HW (with the driver)").
 
 They need a guest whose daemon has loaded MCP9X.VXD; without it the tests
 are skipped. The tests write 16 bytes at the physical address 4F0h, the
-area that the BIOS leaves to programs, and put back what it held.
+area that the BIOS reserves for programs, and put back what it held.
 tools/physmem_run.py compares the commands with the memory of the emulator.
 """
 
@@ -40,7 +40,8 @@ def test_the_rom_of_the_bios_is_read(guest_run: GuestRun) -> None:
         data = bytes.fromhex(rom["hex"])
         # The processor starts at FFFF0h, with a far jump.
         assert data[0xFFF0] == 0xEA
-        # 65535 bytes from an odd address need two mappings of the window.
+        # 65535 bytes from an odd address need four mappings of the window,
+        # and the first part is one byte shorter than the window.
         odd = await guest.call("hw_physmem_read", address=BIOS + 1, length=65535)
         assert bytes.fromhex(odd["hex"]) == data[1:]
         for length in (1, 2, 3, 4, 7, 4097):

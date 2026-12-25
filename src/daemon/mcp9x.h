@@ -344,6 +344,8 @@ void com_stop(void);
 
 void hw_sector_read(Job *job);
 void hw_sector_write(Job *job);
+void hw_disk_info(Job *job);
+void hw_disk_read(Job *job);
 void hw_vol_lock(Job *job);
 void hw_vol_unlock(Job *job);
 /* io thread, between jobs: releases the volume locks of a session that

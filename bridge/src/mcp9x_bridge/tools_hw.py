@@ -93,14 +93,13 @@ def port_of(port: int | str, width: int) -> int:
 
 
 def sectors_of(answer: bytes, count: int) -> bytes:
-    """The data of an HW_SECTOR_READ response for `count` sectors."""
+    """The data of the response of HW_SECTOR_READ or HW_DISK_READ for `count`
+    sectors."""
     cursor = Cursor(answer)
     data = cursor.blob()
     cursor.expect_end()
     if len(data) != count * hwmsg.SECTOR_SIZE:
-        raise PayloadError(
-            f"HW_SECTOR_READ returned {len(data)} bytes for {count} sectors"
-        )
+        raise PayloadError(f"{len(data)} bytes were returned for {count} sectors")
     return data
 
 

@@ -20,7 +20,7 @@
  *   - whether the service _VolFlush returns while Win16Mutex is held, what
  *     is on the disks after it, and whether the callback of a time-out
  *     runs while a call does not return (MCPPROBE_FLUSH);
- *   - whether another driver leaves memory or linear addresses behind
+ *   - whether another driver fails to free memory or linear addresses
  *     (MCPPROBE_MEM).
  *
  * Outside a MCPPROBE_FLUSH call it has no time-out and no semaphore, so it

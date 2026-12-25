@@ -217,8 +217,13 @@
 #define MCP9X_HW_PHYS_READ         0x0420        /* memory at a physical address (net thread) */
 #define MCP9X_HW_PHYS_WRITE        0x0421        /* write class W_PHYSMEM (net thread) */
 #define MCP9X_HW_KERN_READ         0x0422        /* memory at a linear address of the system (net thread) */
+#define MCP9X_HW_DISK_INFO         0x0430        /* the size and the geometry of a hard disk (io worker) */
+#define MCP9X_HW_DISK_READ         0x0431        /* sectors of a whole hard disk (io worker) */
 
 #define MCP9X_PHYS_DEVICE          0x01          /* HW_PHYS_READ: read device memory too */
+#define MCP9X_DISK_FLUSH           0x01          /* HW_DISK_READ: first write the cached data of the volumes */
+#define MCP9X_DISK_EXTENDED        0x01          /* HW_DISK_INFO: `sectors` comes from the function 48h of the BIOS */
+#define MCP9X_DISK_BIOS_ERROR      0x20001300UL  /* E_VXD of HW_DISK_*: this plus the status of interrupt 13h */
 #define MCP9X_IO_IN                0
 #define MCP9X_IO_OUT               1             /* write class W_PORT */
 #define MCP9X_IO_STEPS_MAX         64

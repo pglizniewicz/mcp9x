@@ -15,10 +15,10 @@
 ;   23h  W32_DEVICEIOCONTROL: a call of a Win32 program. ESI has the
 ;        address of its parameters (Dioc of ioctl.h); the value returned in
 ;        EAX is 0 or a Win32 error code
-;   1Ch  SYS_DYNAMIC_DEVICE_EXIT: the driver will be unloaded. A set carry
-;        flag refuses that
-;   20h  Thread_Not_Executeable: Windows has stopped the thread in EDI for
-;        good
+;   1Ch  SYS_DYNAMIC_DEVICE_EXIT: the driver will be unloaded. The driver
+;        refuses the unload by setting the carry flag
+;   20h  Thread_Not_Executeable: Windows has stopped the thread in EDI
+;        permanently
 ;
 ; The driver has nothing to do for any other message.
 

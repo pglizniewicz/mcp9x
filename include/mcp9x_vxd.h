@@ -28,6 +28,10 @@
 #define MCP9X_IOCTL_IO_SEQ       6UL    /* in: a Mcp9xVxdIo, then count times a
                                            Mcp9xVxdStep, out: count values,
                                            32 bits each */
+#define MCP9X_IOCTL_DISK_INFO    7UL    /* in: a Mcp9xVxdDisk with lba and count
+                                           0, out: a Mcp9xVxdDiskInfo */
+#define MCP9X_IOCTL_DISK_READ    8UL    /* in: a Mcp9xVxdDisk, out: count sectors */
+#define MCP9X_IOCTL_VOL_FLUSH    9UL    /* in: a Mcp9xVxdVolume */
 
 typedef struct {
     MCP9X_U32 size;         /* size of the input structure of the call */
@@ -82,5 +86,45 @@ typedef struct {
     MCP9X_U32 width;        /* 1, 2 or 4 bytes */
     MCP9X_U32 value;        /* of an MCP9X_IO_OUT; its output value is 0 */
 } Mcp9xVxdStep;
+
+/* Sectors of a whole hard disk, through interrupt 13h. One call transfers at
+   most as many sectors as fit into the translation buffer of Windows, which
+   has 4096 bytes on the bench systems. */
+#define MCP9X_DISK_SECTOR       512UL
+#define MCP9X_DISK_SECTORS_MAX  7UL
+#define MCP9X_DISKS_MAX         128UL
+
+typedef struct {
+    Mcp9xVxdIn head;
+    MCP9X_U32 disk;         /* 0 for the first hard disk, the BIOS drive 80h */
+    MCP9X_U32 lba;          /* the first sector, from the start of the disk */
+    MCP9X_U32 count;        /* 1 to MCP9X_DISK_SECTORS_MAX */
+} Mcp9xVxdDisk;
+
+typedef struct {
+    MCP9X_U32 disks;        /* the number of hard disks that the BIOS reports */
+    MCP9X_U32 sectors;      /* the number of sectors that DISK_READ can address */
+    MCP9X_U32 extended;     /* 1: `sectors` comes from function 48h */
+    MCP9X_U32 cylinders;    /* the geometry of function 08h; per_track is 0 */
+    MCP9X_U32 heads;        /* when it returned none */
+    MCP9X_U32 per_track;
+} Mcp9xVxdDiskInfo;
+
+/* VOL_FLUSH: Windows writes the changed data that it holds for a volume to
+   the disk. An error is one of Win32, such as ERROR_INVALID_DRIVE for a unit
+   without a drive. */
+#define MCP9X_UNITS_MAX  26UL
+
+typedef struct {
+    Mcp9xVxdIn head;
+    MCP9X_U32 unit;         /* 0 for A: */
+} Mcp9xVxdVolume;
+
+/* Errors of the DISK calls: the disk does not exist (ERROR_BAD_UNIT of
+   Win32), a sector is past the end of the disk (ERROR_SECTOR_NOT_FOUND),
+   and MCP9X_VXD_ERR_BIOS plus the status that interrupt 13h returned in AH. */
+#define MCP9X_VXD_ERR_DISK    20UL
+#define MCP9X_VXD_ERR_SECTOR  27UL
+#define MCP9X_VXD_ERR_BIOS    MCP9X_DISK_BIOS_ERROR
 
 #endif

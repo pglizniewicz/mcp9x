@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import struct
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from . import proto
 from .text import Cursor, PayloadError, pack_blob
@@ -17,8 +18,9 @@ MEMORY_MAX = 0x10000
 # Largest number of bytes that the bridge sends in one HW_PHYS_WRITE: the
 # request with its header has to fit into one frame.
 MEMORY_WRITE_MAX = 0x8000
-# The bytes of an HW_PHYS_WRITE before the data. A session can have a smaller
-# frame than MEMORY_WRITE_MAX and these bytes (MaxPayload in MCP9X.INI).
+# The bytes of an HW_PHYS_WRITE before the data. A frame of a session can be
+# smaller than the sum of MEMORY_WRITE_MAX and these bytes (MaxPayload in
+# MCP9X.INI).
 MEMORY_WRITE_HEAD = 8
 
 _PORT_READ = struct.Struct("<HB")
@@ -29,6 +31,8 @@ _VOL_LOCK = struct.Struct("<BBH")
 _PHYS_READ = struct.Struct("<IIB")
 _RANGE = struct.Struct("<II")
 _IO_STEP = struct.Struct("<BBHI")
+_DISK_INFO = struct.Struct("<BBIHHB")
+_DISK_READ = struct.Struct("<BIHB")
 
 
 def pack_port_read(port: int, width: int) -> bytes:
@@ -68,6 +72,34 @@ def pack_phys_read(address: int, length: int, device: bool) -> bytes:
 
 def pack_phys_write(address: int, data: bytes) -> bytes:
     return address.to_bytes(4, "little") + pack_blob(data)
+
+
+def pack_disk_info(disk: int) -> bytes:
+    return bytes([disk])
+
+
+@dataclass(frozen=True)
+class DiskInfo:
+    """The response of HW_DISK_INFO."""
+
+    disks: int
+    extended: bool
+    sectors: int
+    cylinders: int
+    heads: int
+    per_track: int
+
+
+def parse_disk_info(payload: bytes) -> DiskInfo:
+    if len(payload) != _DISK_INFO.size:
+        raise PayloadError(f"HW_DISK_INFO returned {len(payload)} bytes")
+    disks, flags, sectors, cylinders, heads, per_track = _DISK_INFO.unpack(payload)
+    extended = bool(flags & proto.DISK_EXTENDED)
+    return DiskInfo(disks, extended, sectors, cylinders, heads, per_track)
+
+
+def pack_disk_read(disk: int, lba: int, count: int, flush: bool) -> bytes:
+    return _DISK_READ.pack(disk, lba, count, proto.DISK_FLUSH if flush else 0)
 
 
 def pack_kern_read(address: int, length: int) -> bytes:

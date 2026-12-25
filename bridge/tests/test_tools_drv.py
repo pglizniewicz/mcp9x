@@ -1,9 +1,9 @@
 """The tools and the arguments that need the driver of the Full profile,
 through an MCP client in process and the fake daemon.
 
-The bridge has no command for them yet (tools_drv.py), so the tests cover
-the refusal on a guest without the driver, the order of the checks and
-the checks of the arguments.
+For the tools without a daemon command (tools_drv.py) the tests cover the
+refusal on a guest without the driver, the order of the checks and the
+checks of the arguments.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, cast
 
+import fakehw
 import pytest
 from mcp import Client
 from mcp.server.mcpserver import MCPServer
@@ -79,6 +80,8 @@ SERVED = {
     "hw_physmem_write",
     "hw_kernmem_read",
     "hw_io_seq",
+    "hw_disk_info",
+    "hw_disk_read",
     "hw_port_read",
     "hw_port_write",
 }
@@ -406,7 +409,6 @@ async def test_arguments_are_checked_before_the_missing_command_is_named(
             assert text != NO_COMMAND_YET, (tool, arguments)
         # The last valid values of the ranges.
         ends: list[tuple[str, dict[str, Any]]] = [
-            ("hw_disk_read", {"disk": 127, "lba": (1 << 28) - 2048, "count": 2048}),
             ("hw_disk_write", {"disk": 0, "lba": (1 << 28) - 1, "data": SECTOR_HEX}),
         ]
         for tool, arguments in ends:
@@ -562,3 +564,143 @@ async def test_kernel_memory_is_read_by_its_linear_address(guest: FakeGuest) -> 
     assert "E_VXD 998" in no_memory
     assert "has no memory" in no_memory
     assert "E_VXD 487" in device
+
+
+async def test_the_hard_disks_are_listed(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    async with tools_for(guest) as tools:
+        every = await tools.call("hw_disk_info")
+        second = await tools.call("hw_disk_info", disk=1)
+        missing = await tools.error("hw_disk_info", disk=2)
+    assert every["hard_disks"] == 2
+    assert [entry["disk"] for entry in every["disks"]] == [0, 1]
+    assert every["disks"][0] == {
+        "disk": 0,
+        "sectors": 2096640,
+        "bytes": 2096640 * 512,
+        "lba": True,
+        "geometry": {"cylinders": 1024, "heads": 16, "sectors_per_track": 63},
+    }
+    assert second["disks"] == every["disks"][1:]
+    assert second["disks"][0]["lba"] is False
+    assert "E_VXD 20" in missing
+    assert "no hard disk with this number" in missing
+    assert tool_commands(guest) == [proto.HW_DISK_INFO] * 4
+
+
+def fail_disk_info(
+    guest: FakeGuest,
+    monkeypatch: pytest.MonkeyPatch,
+    disks: set[int],
+    code: int = 50,
+) -> None:
+    """HW_DISK_INFO gives E_VXD with this code for these disks."""
+    answer = guest.hw.handle
+
+    def handle(conn: int, cmd_id: int, payload: bytes) -> bytes | None:
+        if cmd_id == proto.HW_DISK_INFO and payload[0] in disks:
+            raise fakehw.HwRefused(proto.E_VXD, code.to_bytes(4, "little"))
+        return answer(conn, cmd_id, payload)
+
+    monkeypatch.setattr(guest.hw, "handle", handle)
+
+
+@pytest.mark.parametrize("bad", [0, 1, 2])
+async def test_a_disk_without_a_size_does_not_hide_the_others(
+    guest: FakeGuest, monkeypatch: pytest.MonkeyPatch, bad: int
+) -> None:
+    guest.caps |= DRIVER
+    guest.hw.disks.append((512, True))
+    fail_disk_info(guest, monkeypatch, {bad})
+    async with tools_for(guest) as tools:
+        result = await tools.call("hw_disk_info")
+    assert result["hard_disks"] == 3
+    assert [entry["disk"] for entry in result["disks"]] == [0, 1, 2]
+    for entry in result["disks"]:
+        assert ("E_VXD 50" in entry.get("error", "")) == (entry["disk"] == bad)
+        assert ("sectors" in entry) == (entry["disk"] != bad)
+
+
+async def test_disks_without_a_size_are_an_error(
+    guest: FakeGuest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guest.caps |= DRIVER
+    fail_disk_info(guest, monkeypatch, {0, 1})
+    async with tools_for(guest) as tools:
+        text = await tools.error("hw_disk_info")
+    assert "E_VXD 50" in text
+
+
+async def test_the_status_of_the_bios_is_named_for_the_size(
+    guest: FakeGuest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guest.caps |= DRIVER
+    fail_disk_info(guest, monkeypatch, {1}, proto.DISK_BIOS_ERROR + 0x80)
+    named = "the status 80h, which the BIOS interface (Int 13h) returned"
+    async with tools_for(guest) as tools:
+        result = await tools.call("hw_disk_info")
+        text = await tools.error("hw_disk_info", disk=1)
+    assert "sectors" in result["disks"][0]
+    assert named in result["disks"][1]["error"]
+    assert named in text
+
+
+async def test_a_wrong_number_of_disks_ends_the_list(guest: FakeGuest) -> None:
+    """The BIOS returns the number in 8 bits, and disks from 128 on have no
+    number in Int 13h."""
+    guest.caps |= DRIVER
+    guest.hw.disks = [(512, True)] * 200
+    async with tools_for(guest) as tools:
+        result = await tools.call("hw_disk_info")
+    assert result["hard_disks"] == 200
+    assert len(result["disks"]) == 128
+
+
+async def test_the_last_sector_that_the_driver_can_address(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    guest.hw.disks = [(1 << 28, True)]
+    async with tools_for(guest) as tools:
+        first = (1 << 28) - 2048
+        result = await tools.call("hw_disk_read", disk=0, lba=first, count=2048)
+    assert result["bytes"] == 2048 * 512
+    assert guest.hw.disk_log[-1] == (0, (1 << 28) - 64, 64, 0)
+
+
+async def test_sectors_of_a_hard_disk_are_read(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    async with tools_for(guest) as tools:
+        one = await tools.call("hw_disk_read", disk=1, lba=63)
+        many = await tools.call(
+            "hw_disk_read", disk=0, lba=1000, count=130, encoding="base64", flush=True
+        )
+        last = await tools.call("hw_disk_read", disk=1, lba=96767)
+        behind = await tools.error("hw_disk_read", disk=1, lba=96767, count=2)
+    assert one == {
+        "disk": 1,
+        "lba": 63,
+        "count": 1,
+        "bytes": 512,
+        "encoding": "hex",
+        "hex": guest.hw.disk_sector(1, 63).hex(),
+    }
+    expected = b"".join(guest.hw.disk_sector(0, 1000 + i) for i in range(130))
+    assert base64.b64decode(many["base64"]) == expected
+    assert last["bytes"] == 512
+    assert "E_VXD 27" in behind
+    assert "past the end of the disk" in behind
+    # The cached data is written once, before the first sectors are read.
+    assert guest.hw.disk_log[1:4] == [
+        (0, 1000, 64, proto.DISK_FLUSH),
+        (0, 1064, 64, 0),
+        (0, 1128, 2, 0),
+    ]
+
+
+async def test_the_status_of_the_bios_is_named(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    guest.hw.bad_sectors[0, 70] = 0x10
+    async with tools_for(guest) as tools:
+        text = await tools.error("hw_disk_read", disk=0, lba=64, count=8)
+        good = await tools.call("hw_disk_read", disk=0, lba=64, count=6)
+    assert "the status 10h, which the BIOS interface (Int 13h) returned" in text
+    assert good["bytes"] == 6 * 512

@@ -1,6 +1,6 @@
 /*
  * drvcall.c - calls of the driver MCP9X.VXD (include/mcp9x_vxd.h). The net
- * thread uses this module; driver.c loads the driver.
+ * thread and the io worker use this module; driver.c loads the driver.
  */
 #include "mcp9x.h"
 #include "mcp9x_vxd.h"

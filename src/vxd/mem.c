@@ -15,12 +15,13 @@
  * ERR_BUSY.
  *
  * The documentation of _PageCommitPhys allows only pages that the memory
- * manager does not use. The driver maps its RAM too. Such a mapping is
+ * manager does not use. The driver also maps the RAM of the memory manager. Such a mapping is
  * read-only except for mem_phys_write().
  */
 #include "vmm.h"
 #include "ioctl.h"
 #include "mem.h"
+#include "pages.h"
 #include "user.h"
 
 #define WINDOW_PAGES  4UL
@@ -31,8 +32,8 @@
 
 /* Page numbers. vmm_phys_info() does not know all the RAM below EXTENDED:
    on Windows 98 it returned MCP9X_PHYS_NONE for the pages 0 to 6 and 100h
-   to 10Eh, which belong to MS-DOS. Below EXTENDED the driver therefore
-   goes by the layout of a PC: RAM below CARDS, the BIOS from BIOS to FFh,
+   to 10Eh, which MS-DOS uses. Below EXTENDED the driver therefore
+   follows the layout of a PC: RAM below CARDS, the BIOS from BIOS to FFh,
    RAM from 100h on. Between CARDS and BIOS are the memory, the registers
    and the ROMs of cards; the driver cannot tell a ROM from a register
    without reading it. */
@@ -64,7 +65,7 @@ static void copy(void *to, const void *from, u32 n);
 void mem_init(void)
 {
     s_window = vmm_reserve(PR_SYSTEM, WINDOW_PAGES, PR_FIXED);
-    s_buffer = vmm_heap_allocate(WINDOW_SIZE, 0);
+    s_buffer = pages_allocate(WINDOW_PAGES);
 }
 
 /* No call runs, and vxd_ioctl() refuses new ones (main.c). */
@@ -74,7 +75,7 @@ void mem_exit(void)
         vmm_free(s_window, 0);
     }
     if (s_buffer) {
-        vmm_heap_free(s_buffer, 0);
+        pages_free(s_buffer);
     }
 }
 
@@ -235,8 +236,10 @@ static u32 pin(u32 page, u32 *frame)
 }
 
 /* Copies n bytes inside one page of the system to s_buffer. harmless() can
-   wait, and the owner of the page can free it then, although it is locked,
-   so the page is not locked during that. After the wait it must still have
+   wait, and the owner of a page can free it during the wait even when the
+   page is locked. A new owner could then lock it, and the unlock of the
+   driver would remove that lock. The driver therefore does not lock the page
+   while harmless() runs. After the wait it must still have
    the same physical page. Windows can also have moved it to the swap file
    and back to another physical page in the meantime; then the driver starts
    again, KERN_TRIES times in all. */

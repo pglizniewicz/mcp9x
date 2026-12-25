@@ -78,7 +78,8 @@ FIX      = build/fixtures
 FIXTURES = $(FIX)/HANG16.EXE $(FIX)/HANG32.EXE $(FIX)/NETPROBE.EXE \
            $(FIX)/MODALSRV.EXE $(FIX)/TESTSRV.DLL $(FIX)/MODALCLI.EXE \
            $(FIX)/COMPROBE.EXE $(FIX)/PORTHOLD.EXE $(FIX)/MCPPROBE.VXD \
-           $(FIX)/VXDCALL.EXE $(FIX)/VXDLOAD.EXE $(FIX)/MEMHOLD.EXE
+           $(FIX)/VXDCALL.EXE $(FIX)/VXDLOAD.EXE $(FIX)/MEMHOLD.EXE \
+           $(FIX)/DOS16.EXE
 # Drivers that stop Windows while they are loaded or unloaded. They have the
 # file name of the driver itself, so they are not in the guest kit.
 BADVXDS  = $(FIX)/hang/MCP9X.VXD $(FIX)/fault/MCP9X.VXD $(FIX)/exit/MCP9X.VXD
@@ -100,7 +101,7 @@ KIT      = build/mcp9x-kit.iso
 NET_MODS   = net transport_tcp frame auth sha256 nonce buf mem jobs log sys \
              dbg_net globals hw_port hw_mem hw_ioseq drvcall
 OTHER_MODS = main super worker config ini sysinfo driver vxdsum threads routes dbg \
-             fs reg proc ui uiinput hw_vol com comvar comwire instwait
+             fs reg proc ui uiinput hw_vol hw_disk com comvar comwire instwait
 MODS       = $(NET_MODS) $(OTHER_MODS)
 
 EXE      = build/MCP9X.EXE
@@ -160,9 +161,9 @@ obj/dbg/mcp9x.res: src/daemon/mcp9x.rc src/daemon/resid.h obj/version.h | obj/db
 # VXD_PURE are the modules without a service of Windows; make hosttest
 # tests them on the host.
 VXD      = build/MCP9X.VXD
-VXD_PURE = ioctl ioseq
-VXD_MODS = main mem io user $(VXD_PURE)
-VXD_OBJS = $(VXD_MODS:%=obj/vxd/%.obj) obj/vxd/control.obj
+VXD_PURE = ioctl ioseq geom
+VXD_MODS = main mem io disk pages user $(VXD_PURE)
+VXD_OBJS = $(VXD_MODS:%=obj/vxd/%.obj) obj/vxd/control.obj obj/vxd/int13.obj
 VXDINCS  = -i=include -i=src/daemon -i=src/vxd -i=obj
 # The code of the C modules goes to the segment of control.asm.
 VXDSEG   = -nt=_LTEXT -nc=LCODE
@@ -188,7 +189,7 @@ obj/vxd/%.obj: src/vxd/%.c obj/vxdid.h include/mcp9x_proto.h | obj/vxd
 	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
 	$(CC) $(VXDCFLAGS) $(VXDSEG) $(VXDINCS) -ad=obj/vxd/$*.d -adt=$@ -add=$< -fo=$@ $<
 
-obj/vxd/control.obj: src/vxd/control.asm | obj/vxd
+obj/vxd/control.obj obj/vxd/int13.obj: obj/vxd/%.obj: src/vxd/%.asm | obj/vxd
 	$(AS) -q -fo=$@ $<
 
 # The rules for the link are the ones of MCPPROBE.VXD below. The driver
@@ -196,7 +197,7 @@ obj/vxd/control.obj: src/vxd/control.asm | obj/vxd
 # executable nor shared. Windows does not load a driver with such an object
 # (docs/TESTING.md, "Phase 4, step 3: the file of the driver"). The
 # directive "segment" makes it shared. Data without an initial value would
-# get a third object, for which the directive does not count; vxdfix.py
+# get a third object, to which the directive does not apply; vxdfix.py
 # refuses such a file. Every variable of src/vxd therefore has a value.
 $(VXD): $(VXD_OBJS) tools/vxdfix.py Makefile | build
 	$(LD) option quiet format windows vxd dynamic name $@ option nodefaultlibs \
@@ -353,6 +354,10 @@ $(FIX)/HANG16.EXE: src/fixtures/hang16.c | obj/fix $(FIX)
 	$(CC16) $(CFLAGS16) $(INCS16) -fo=obj/fix/hang16.obj $<
 	$(LD) option quiet system windows name $@ file obj/fix/hang16.obj
 
+$(FIX)/DOS16.EXE: src/fixtures/dos16.c | obj/fix $(FIX)
+	$(CC16) $(CFLAGS16) $(INCS16) -fo=obj/fix/dos16.obj $<
+	$(LD) option quiet system windows name $@ file obj/fix/dos16.obj
+
 $(FIX)/HANG32.EXE: obj/fix/hang32.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ file $<
 
@@ -455,7 +460,7 @@ CPPCHECK_SRCS  = $(MODS:%=src/daemon/%.c) src/fixtures/hang32.c \
                  src/fixtures/porthold.c src/fixtures/mcpprobe.c \
                  src/fixtures/vxdcall.c src/fixtures/vxdload.c src/fixtures/memhold.c \
                  src/vxd/main.c src/vxd/mem.c src/vxd/io.c src/vxd/ioctl.c \
-                 src/vxd/ioseq.c src/vxd/user.c
+                 src/vxd/ioseq.c src/vxd/user.c src/vxd/disk.c src/vxd/pages.c src/vxd/geom.c
 
 cppcheck: obj/vxdid.h
 	$(CPPCHECK) $(CPPCHECKFLAGS) $(DEFS) -D_WIN32 -DMCP9X_DEBUG \

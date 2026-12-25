@@ -211,8 +211,13 @@ HW_VOL_UNLOCK = 0x0413
 HW_PHYS_READ = 0x0420  # memory at a physical address (net thread)
 HW_PHYS_WRITE = 0x0421  # write class W_PHYSMEM (net thread)
 HW_KERN_READ = 0x0422  # memory at a linear address of the system (net thread)
+HW_DISK_INFO = 0x0430  # the size and the geometry of a hard disk (io worker)
+HW_DISK_READ = 0x0431  # sectors of a whole hard disk (io worker)
 
 PHYS_DEVICE = 0x01  # HW_PHYS_READ: read device memory too
+DISK_FLUSH = 0x01  # HW_DISK_READ: first write the cached data of the volumes
+DISK_EXTENDED = 0x01  # HW_DISK_INFO: `sectors` comes from the function 48h of the BIOS
+DISK_BIOS_ERROR = 0x20001300  # E_VXD of HW_DISK_*: this plus the status of interrupt 13h
 IO_IN = 0
 IO_OUT = 1  # write class W_PORT
 IO_STEPS_MAX = 64
@@ -301,6 +306,8 @@ CMD_NAMES = {
     0x0420: "HW_PHYS_READ",
     0x0421: "HW_PHYS_WRITE",
     0x0422: "HW_KERN_READ",
+    0x0430: "HW_DISK_INFO",
+    0x0431: "HW_DISK_READ",
     0x00F0: "DBG_CRASH",
     0x00F1: "DBG_HANG_NET",
     0x00F2: "DBG_EXIT",

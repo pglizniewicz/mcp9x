@@ -27,7 +27,8 @@ u32 ioseq_check(const Mcp9xVxdStep *steps, u32 count);
 
 /* Bit N is set when the list writes the index port of g_io_pairs[N] and
    uses its data port. The driver restores the index port of these pairs.
-   A list that only writes an index port leaves it as written. */
+   When a list only writes an index port, the port keeps the written
+   value. */
 u32 ioseq_pairs(const Mcp9xVxdStep *steps, u32 count);
 
 /* Runs a list of the calling program: steps and values are the linear

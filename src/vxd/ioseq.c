@@ -52,9 +52,9 @@ u32 ioseq_pairs(const Mcp9xVxdStep *steps, u32 count)
         for (i = 0; i < count; i++) {
             /* The step writes the whole index port. A write of 16 bits to
                a VGA index port also writes the data port, and one that
-               starts below the index port can include it. The PCI host
-               bridge takes only 32 bits at 0CF8h as a write of the
-               index. */
+               starts below the index port can include it. Only a write of
+               32 bits at 0CF8h writes the index of the PCI host
+               bridge. */
             index |= steps[i].op == MCP9X_IO_OUT && steps[i].port <= pair->index &&
                      steps[i].port + steps[i].width >= pair->index + pair->width;
             data |= uses(&steps[i], pair->data, pair->width);

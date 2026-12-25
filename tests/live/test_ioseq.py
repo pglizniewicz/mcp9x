@@ -2,8 +2,9 @@
 and hw_port_write with ring0; docs/PROTOCOL.md, "HW (with the driver)").
 
 They need a guest whose daemon has loaded MCP9X.VXD; without it the tests
-are skipped. They select registers of the CMOS memory, of the PCI
-configuration and of the VGA, and write no register behind an index port.
+are skipped. They select registers of the CMOS memory and of the PCI
+configuration, read the mask of the interrupt controller, and write no
+register that is selected through an index port.
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ from mcp9x_bridge import hwmsg, procmsg, proto
 if TYPE_CHECKING:
     from conftest import ComServers, Guest, GuestRun, Link
 
-# Longest answer of the net thread during a stall, in seconds.
+# The longest time that the net thread may take to respond during a stall,
+# in seconds.
 STALL_ANSWER_S = 1.0
 PCI_INDEX = 0xCF8
 PCI_DATA = 0xCFC
@@ -34,7 +36,7 @@ def need(guest: Guest) -> None:
 
 
 def select(port: int, value: int, data: int, width: int = 1) -> list[dict[str, Any]]:
-    """The two steps that read one register behind an index port."""
+    """The two steps that read one register selected through an index port."""
     return [
         {"op": "out", "port": port, "width": width, "value": value},
         {"op": "in", "port": data, "width": width},
@@ -76,7 +78,7 @@ def test_the_index_port_of_a_pair_is_restored(guest_run: GuestRun) -> None:
             )
 
         guest.later(put_back)
-        # A single write of the index port stays.
+        # The value of a single write to the index port persists.
         await guest.call(
             "hw_port_write", port=PCI_INDEX, width=4, value=PCI_HOST_CLASS, ring0=True
         )
@@ -93,7 +95,7 @@ def test_the_index_port_of_a_pair_is_restored(guest_run: GuestRun) -> None:
         assert identity & 0xFFFF == 0x8086
         assert during == PCI_HOST
         assert await index() == PCI_HOST_CLASS
-        # The data port has the class of a host bridge now.
+        # The data port then holds the class of a host bridge.
         data = await guest.call("hw_port_read", port=PCI_DATA, width=4, ring0=True)
         assert data["value"] >> 16 == 0x0600
 

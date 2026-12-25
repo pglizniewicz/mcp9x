@@ -3,11 +3,11 @@ hw_physmem_read, hw_physmem_write, hw_kernmem_read, hw_io_seq, hw_disk_info,
 hw_disk_read, hw_disk_write, hw_disk_lock and hw_disk_unlock.
 
 A call on a guest whose hello lacks the capability of the tool gets the
-status "profile", and nothing is sent. The three memory tools and hw_io_seq
-have daemon commands (docs/PROTOCOL.md, "HW (with the driver)"). Phase 4 of
-PLAN.md adds those of the disk tools: until then a call on a guest that
-reports the capability fails with NO_COMMAND_YET after its arguments were
-checked.
+status "profile", and nothing is sent. The three memory tools, hw_io_seq,
+hw_disk_info and hw_disk_read have daemon commands (docs/PROTOCOL.md, "HW
+(with the driver)"). The other disk tools have none (PLAN.md, Phase 4): a
+call on a guest that reports the capability fails with NO_COMMAND_YET after
+its arguments were checked.
 
 Two more calls need the driver: hw_port_read and hw_port_write with
 `ring0` true (tools_hw), and sys_reset with the mode 'hard' (tools_sys).
@@ -22,6 +22,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from . import hwmsg, proto
+from .errors import GuestError
 from .hwmsg import MEMORY_MAX
 from .runtime import (
     CHANGES,
@@ -32,10 +33,11 @@ from .runtime import (
     Guest,
     Refusal,
     ToolFailure,
+    explain,
     in_range,
     number,
 )
-from .tools_hw import READ_SECTORS_MAX, port_of, sector_bytes
+from .tools_hw import READ_SECTORS_MAX, port_of, sector_bytes, sectors_of
 
 # hw_kernmem_read takes addresses from here up: the arena of the system.
 KERNEL_BASE = 0xC0000000
@@ -43,34 +45,72 @@ KERNEL_BASE = 0xC0000000
 IO_STEPS_MAX = proto.IO_STEPS_MAX
 # Hard disks are numbered from 0; the BIOS numbers them from 0x80.
 DISK_MAX = 127
+# The time for a request that first writes the cached data of every volume.
+# Such a write took up to 22.3 s for one volume (PLAN.md 4.2.3).
+FLUSH_MS = 60000
 # The driver refuses sectors from 2^28 on (PLAN.md, 4.2.4).
 LBA_END = 1 << 28
 
 _FULL = "Needs the Full profile: the driver MCP9X.VXD on the guest."
 _STEP_KEYS = {"op", "port", "width", "value"}
+_STUCK = (
+    "Error 31 means that Windows did not remove a mapping of the driver. The "
+    "memory tools then fail until the driver is loaded again."
+)
 _PHYS_READ_HINTS = {
     proto.E_VXD: (
-        "487: the range has a page that can belong to a device: one of "
-        "A0000h to EFFFFh, or one above 10FFFFh that is not RAM that Windows "
-        "knows. Such a page is read only with `device` true. 8: Windows did "
-        "not map or lock a page; the call can be repeated. 170: another "
-        "program uses the driver at this moment."
+        "Error 487 means that the range has a page that can be device "
+        "memory (A0000h to EFFFFh, or above 10FFFFh when Windows does not "
+        "know the page as RAM). Such a page is read only with `device` true. "
+        "Error 8 means that Windows did not map or lock a page; the call can "
+        "be repeated. Error 170 means that another program uses the driver at "
+        "this moment. " + _STUCK
     ),
 }
 _PHYS_WRITE_HINTS = {
     proto.E_VXD: (
-        "8: Windows did not map or lock a page; the call can be repeated. "
-        "170: another program uses the driver at this moment."
+        "Error 8 means that Windows did not map or lock a page; the call can "
+        "be repeated. Error 170 means that another program uses the driver at "
+        "this moment. " + _STUCK
     ),
 }
 _KERN_READ_HINTS = {
     proto.E_VXD: (
-        "998: a page of the range has no memory. 487: a page of the range is "
-        "the memory of a device, which this tool does not read. 8: Windows "
-        "did not lock a page, or moved it during the read; the call can be "
-        "repeated. 170: another program uses the driver at this moment."
+        "Error 998 means that a page of the range has no memory. Error 487 "
+        "means that a page of the range is the memory of a device, which this "
+        "tool does not read. Error 8 means that Windows did not lock a page, "
+        "or moved it during the read; the call can be repeated. Error 170 "
+        "means that another program uses the driver at this moment. " + _STUCK
     ),
 }
+_DISK_HINTS = {
+    proto.E_VXD: (
+        "Error 20 means that the guest has no hard disk with this number. "
+        "Error 27 means that a sector is past the end of the disk. Error 50 "
+        "means that the disk has no size that the driver can use, that its "
+        "sectors do not have 512 bytes, or that the driver could not confirm "
+        "that the BIOS returns the right sectors after the geometry of the "
+        "disk. Error 30 means that the BIOS read "
+        "fewer sectors than the driver asked for. Error 8 means that Windows "
+        "had no memory for the call; the call can be repeated. Error 170 "
+        "means that another program reads a disk through the driver at this "
+        "moment."
+    ),
+    proto.E_WIN32: (
+        "Windows did not write the cached data of a volume to the disk. Error "
+        "40 means that a program has locked the volume at level 0."
+    ),
+}
+
+
+def bios_note(error: GuestError) -> None:
+    """Adds the status of interrupt 13h to an error that contains one."""
+    code = error.code or 0
+    if error.status == proto.E_VXD and code & ~0xFF == proto.DISK_BIOS_ERROR:
+        error.add_note(
+            f"This code has the status {code & 0xFF:02X}h, which the BIOS "
+            f"interface (Int 13h) returned for the disk."
+        )
 
 
 def check_encoding(encoding: str) -> None:
@@ -118,6 +158,24 @@ def memory_result(address: int, data: bytes, encoding: str) -> dict[str, Any]:
         "bytes": len(data),
         "encoding": encoding,
         encoding: text,
+    }
+
+
+def disk_entry(disk: int, info: hwmsg.DiskInfo) -> dict[str, Any]:
+    """The entry of one hard disk in the result of hw_disk_info."""
+    geometry = None
+    if info.per_track:
+        geometry = {
+            "cylinders": info.cylinders,
+            "heads": info.heads,
+            "sectors_per_track": info.per_track,
+        }
+    return {
+        "disk": disk,
+        "sectors": info.sectors,
+        "bytes": info.sectors * hwmsg.SECTOR_SIZE,
+        "lba": info.extended,
+        "geometry": geometry,
     }
 
 
@@ -221,8 +279,8 @@ def register(server: MCPServer, bridge: Bridge) -> None:
         async def body(guest: Guest) -> dict[str, Any]:
             start = memory_range(address, length)
             check_encoding(encoding)
-            # changes: a lost connection does not send the read of a device
-            # again.
+            # changes: the bridge does not send the read of a device again
+            # after a lost connection.
             answer = await guest.request(
                 proto.HW_PHYS_READ,
                 hwmsg.pack_phys_read(start, length, device),
@@ -346,8 +404,9 @@ def register(server: MCPServer, bridge: Bridge) -> None:
     async def hw_io_seq(steps: list[dict[str, Any]]) -> dict[str, Any]:
         async def body(guest: Guest) -> dict[str, Any]:
             checked = io_steps(steps)
-            # changes: a lost connection does not send the list again, because
-            # the read of a port can change the state of its device too.
+            # changes: the bridge does not send the list again after a lost
+            # connection, because the read of a port can change the state of
+            # its device too.
             answer = await guest.request(
                 proto.HW_IO_SEQ, hwmsg.pack_io_seq(checked), changes=True
             )
@@ -370,8 +429,8 @@ def register(server: MCPServer, bridge: Bridge) -> None:
         description=(
             "Describe the hard disks of the guest machine as its BIOS "
             "interface (Int 13h) reports them: the geometry, the number of "
-            "sectors and whether the BIOS supports the calls that address a "
-            "sector by its number (LBA). "
+            "sectors, and whether that number comes from the BIOS function "
+            "for large disks (`lba`). "
             "`disk` is the number of one hard disk, 0 for the first (the "
             "BIOS drive 80h); without it the result has every hard disk. "
             "A disk here is a whole physical disk, which includes its "
@@ -381,13 +440,55 @@ def register(server: MCPServer, bridge: Bridge) -> None:
         annotations=READ_ONLY,
     )
     async def hw_disk_info(disk: int | None = None) -> dict[str, Any]:
-        async def body(_guest: Guest) -> dict[str, Any]:
+        async def ask(guest: Guest, number: int) -> hwmsg.DiskInfo:
+            request = hwmsg.pack_disk_info(number)
+            try:
+                return hwmsg.parse_disk_info(
+                    await guest.request(proto.HW_DISK_INFO, request)
+                )
+            except GuestError as error:
+                bios_note(error)
+                raise
+
+        async def body(guest: Guest) -> dict[str, Any]:
             if disk is not None:
-                disk_of(disk)
-            raise ToolFailure(NO_COMMAND_YET)
+                info = await ask(guest, disk_of(disk))
+                return {"hard_disks": info.disks, "disks": [disk_entry(disk, info)]}
+            found: list[dict[str, Any]] = []
+            total = 0
+            failed: GuestError | None = None
+            # The answer for each disk has the number of the disks. When the
+            # request for the first disk fails, the response for the second
+            # disk can still give the number.
+            while len(found) < min(total or 2, DISK_MAX + 1):
+                number = len(found)
+                try:
+                    info = await ask(guest, number)
+                except GuestError as error:
+                    if error.status != proto.E_VXD:
+                        raise
+                    # The other disks are still of use to the caller.
+                    failed = failed or error
+                    text = " ".join(
+                        (
+                            explain(error, _DISK_HINTS),
+                            *getattr(error, "__notes__", ()),
+                        )
+                    )
+                    found.append({"disk": number, "error": text})
+                else:
+                    total = info.disks
+                    found.append(disk_entry(number, info))
+            if not total and failed is not None:
+                raise failed
+            return {"hard_disks": total, "disks": found}
 
         return await bridge.run(
-            "hw_disk_info", {"disk": disk}, body, caps=proto.CAP_HW_DISK
+            "hw_disk_info",
+            {"disk": disk},
+            body,
+            caps=proto.CAP_HW_DISK,
+            hints=_DISK_HINTS,
         )
 
     @server.tool(
@@ -415,12 +516,40 @@ def register(server: MCPServer, bridge: Bridge) -> None:
         encoding: str = "hex",
         flush: bool = False,
     ) -> dict[str, Any]:
-        async def body(_guest: Guest) -> dict[str, Any]:
+        async def body(guest: Guest) -> dict[str, Any]:
             disk_of(disk)
             in_range(count, 1, READ_SECTORS_MAX, "count")
             in_range(lba, 0, LBA_END - count, "lba")
             check_encoding(encoding)
-            raise ToolFailure(NO_COMMAND_YET)
+            data = bytearray()
+            for done in range(0, count, hwmsg.SECTORS_MAX):
+                part = min(count - done, hwmsg.SECTORS_MAX)
+                request = hwmsg.pack_disk_read(
+                    disk, lba + done, part, flush and done == 0
+                )
+                try:
+                    answer = await guest.request(
+                        proto.HW_DISK_READ,
+                        request,
+                        timeout_ms=FLUSH_MS if flush and done == 0 else None,
+                    )
+                except GuestError as error:
+                    bios_note(error)
+                    raise
+                data += sectors_of(answer, part)
+            text = (
+                data.hex()
+                if encoding == "hex"
+                else base64.b64encode(data).decode("ascii")
+            )
+            return {
+                "disk": disk,
+                "lba": lba,
+                "count": count,
+                "bytes": len(data),
+                "encoding": encoding,
+                encoding: text,
+            }
 
         arguments = {
             "disk": disk,
@@ -429,7 +558,13 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "encoding": encoding,
             "flush": flush,
         }
-        return await bridge.run("hw_disk_read", arguments, body, caps=proto.CAP_HW_DISK)
+        return await bridge.run(
+            "hw_disk_read",
+            arguments,
+            body,
+            caps=proto.CAP_HW_DISK,
+            hints=_DISK_HINTS,
+        )
 
     @server.tool(
         description=(

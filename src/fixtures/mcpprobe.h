@@ -80,7 +80,7 @@
 
 #define MCPPROBE_SPIN_MS     10000UL
 
-/* Pages of the reservation of MCPPROBE_MEM: as many as MCP9X.VXD reserves. */
+/* Pages of the reservation of MCPPROBE_MEM; MCP9X.VXD reserves 9 in all. */
 #define MCPPROBE_MEM_PAGES   16UL
 #define MCPPROBE_MEM_INFO    16
 #define MCPPROBE_UNITS       26
@@ -143,7 +143,7 @@ typedef struct {
     unsigned long at;           /* where MCPPROBE_MEM_PAGES pages of the system
                                    arena were reserved and given back, or
                                    0xFFFFFFFF. An address that rises from call to
-                                   call shows that reserved pages stay behind */
+                                   call shows that reserved pages are not freed */
 } McpProbeMem;
 
 #endif

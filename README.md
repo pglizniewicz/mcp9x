@@ -22,9 +22,10 @@ commands that Wine supports, under Wine. The tests ran on Windows 95
 retail (4.00.950), Windows 95 OSR2, Windows 98, Windows 98 SE, the
 Polish Windows 98 SE and Windows Me (`docs/TESTING.md`, "The full test
 set"). On physical hardware the daemon ran on one machine, with Windows
-98 SE (`docs/TESTING.md`, "The run on a real machine"). The Ring 0
-driver `MCP9X.VXD` (phase 4) and the serial emergency channel (phase 5)
-are not built.
+98 SE (`docs/TESTING.md`, "The run on a real machine"). The
+memory commands, the port sequences and the disk reads of the Ring 0
+driver `MCP9X.VXD` (phase 4) are built; its sector writes and its hard
+reset are not. The serial emergency channel (phase 5) is not built.
 
 The daemon and the bridge are at version 0.1 (`DAEMON_VERSION` in
 `proto/mcp9x.def`, `version` in `bridge/pyproject.toml`); version 1.0 is
@@ -82,13 +83,13 @@ cable to the bridge host (`PLAN.md` sections 2 and 6):
 | `proto/mcp9x.def` | the constants of the protocol; `tools/genproto.py` writes `include/mcp9x_proto.h` and `bridge/src/mcp9x_bridge/proto.py` from it |
 | `src/daemon/` | `MCP9X.EXE` |
 | `src/vxd/` | `MCP9X.VXD`, the driver of the Full profile; `include/mcp9x_vxd.h` is its interface to the daemon |
-| `src/fixtures/` | test programs for the guest (`HANG16`, `HANG32`, `NETPROBE`, `MODALSRV`, `TESTSRV`, `MODALCLI`, `COMPROBE`), test programs for the driver (`VXDCALL`, `VXDLOAD`, `MEMHOLD`), the probe driver `MCPPROBE.VXD` and three drivers that stop Windows while they are loaded or unloaded (`vxdhang.asm`) |
+| `src/fixtures/` | test programs for the guest (`HANG16`, `HANG32`, `NETPROBE`, `MODALSRV`, `TESTSRV`, `MODALCLI`, `COMPROBE`), test programs for the driver (`VXDCALL`, `VXDLOAD`, `MEMHOLD`, `PORTHOLD`, `DOS16`), the probe driver `MCPPROBE.VXD` and three drivers that stop Windows while they are loaded or unloaded (`vxdhang.asm`) |
 | `bridge/` | the MCP server and its unit tests (a fake daemon stands in for the guest) |
 | `tests/host/` | host tests of the plain C modules |
 | `tests/live/` | tests against a running daemon: under Wine, or on a test VM |
 | `tests/guest/` | files for the test VMs: daemon settings, bridge settings, batch files |
 | `pkg/` | what goes onto a Windows 9x machine beside `MCP9X.EXE`: the sample `MCP9X.INI` and `README.TXT` with the installation steps; `make dist` puts them into `build/dist` with the release build and `LICENSE.TXT` |
-| `tools/` | build gates, the deploy tool, the VM control script, the checks of `/install`, `/stop` and `/uninstall` under Wine (`wine-install.sh`) and on a test VM (`install_check.py`), a restart of Windows through the daemon (`restart_check.py`), a trial with a driver that stops Windows while the daemon loads or closes it (`loadguard_run.py`), a comparison of the memory commands of the driver with the memory of the emulator (`physmem_run.py`), the state of the network of a guest that does not answer after a start (`noanswer.sh`), the host end of the kernel debugger's serial line (`dbgserial.py`) and a script that copies a VM for the debugger (`dbgvm.sh`) |
+| `tools/` | build gates, the deploy tool, the VM control script, the checks of `/install`, `/stop` and `/uninstall` under Wine (`wine-install.sh`) and on a test VM (`install_check.py`), a restart of Windows through the daemon (`restart_check.py`), a trial with a driver that stops Windows while the daemon loads or closes it (`loadguard_run.py`), a comparison of the memory commands of the driver with the memory of the emulator (`physmem_run.py`) and of its disk commands with the images of the disks (`disk_run.py`), a count of the memory that the driver does not free (`memleak_run.py`), the state of the network of a guest that does not answer after a start (`noanswer.sh`) and of the interrupt line of its card (`picstate.py`), the host end of the kernel debugger's serial line (`dbgserial.py`) and a script that copies a VM for the debugger (`dbgvm.sh`) |
 | `tools/audit/` | the bench of the audit measurement of `docs/AUDIT.md`: the frozen copy of a commit, the agent sessions on two test VMs and the checks of a run (`tools/audit/README.md`) |
 
 ## Build and checks

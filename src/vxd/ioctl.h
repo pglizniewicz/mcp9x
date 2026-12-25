@@ -30,13 +30,19 @@ typedef struct {
 #define DIOC_CLOSE  0xFFFFFFFFUL
 
 /* The Win32 error codes that the driver returns (winerror.h). */
-#define ERR_NOT_ENOUGH_MEMORY    8UL    /* no window, or Windows did not map or lock a page */
+#define ERR_NOT_ENOUGH_MEMORY    8UL    /* no window or buffer, or Windows did not map or lock a
+                                           page, moved a page three times during a read, or did not have
+                                           enough free space in the translation buffer */
 #define ERR_NOT_READY            21UL   /* the driver is being unloaded */
+#define ERR_READ_FAULT           30UL   /* the BIOS read fewer sectors than asked */
 #define ERR_GEN_FAILURE          31UL   /* Windows did not remove a mapping */
-#define ERR_NOT_SUPPORTED        50UL   /* unknown control code */
-#define ERR_INVALID_PARAMETER    87UL   /* a length, a size field or an overlapped call */
+#define ERR_NOT_SUPPORTED        50UL   /* unknown control code, or a disk whose size or
+                                           sector size the driver cannot use */
+#define ERR_INVALID_PARAMETER    87UL   /* a wrong value in the input structure, or an overlapped
+                                           call */
 #define ERR_INSUFFICIENT_BUFFER  122UL  /* the output buffer is too small */
-#define ERR_BUSY                 170UL  /* another call uses the window */
+#define ERR_BUSY                 170UL  /* another call uses the memory of mem.c, io.c or disk.c, or
+                                           as many threads as main.c has places for are in calls */
 #define ERR_NOACCESS             998UL  /* a buffer that the caller cannot use, or
                                            an address without memory */
 #define ERR_REVISION_MISMATCH    1306UL /* another MCP9X_VXD_INTERFACE */
@@ -44,16 +50,24 @@ typedef struct {
 #define PAGE_SHIFT  12
 #define PAGE_SIZE   0x1000UL
 
-/* Where the `len` bytes of a Mcp9xVxdMem are; DATA_NONE for a call without them. */
+/* Where the data of a Mcp9xVxdMem or a Mcp9xVxdDisk are; DATA_NONE for a call without them. */
 #define DATA_NONE  0
 #define DATA_IN    1        /* they follow the structure in the input */
 #define DATA_OUT   2        /* they are the output */
+
+/* The input structure of a call; IN_HEAD for one that is only a Mcp9xVxdIn. */
+#define IN_HEAD  0
+#define IN_MEM   1
+#define IN_IO    2
+#define IN_DISK  3
+#define IN_VOL   4
 
 typedef struct {
     u32 code;
     u32 in_size;            /* the size of the input structure */
     u32 out_size;           /* the size of the output structure */
     u32 in_more;            /* the largest number of bytes after the structure */
+    int kind;               /* IN_*: the input structure */
     int data;               /* DATA_* */
     int any_iface;          /* accepts a caller with another interface */
 } IoctlDef;
@@ -63,6 +77,8 @@ typedef union {
     Mcp9xVxdIn head;
     Mcp9xVxdMem mem;
     Mcp9xVxdIo io;
+    Mcp9xVxdDisk disk;
+    Mcp9xVxdVolume vol;
 } IoctlIn;
 
 /* The number of pages that hold the bytes from addr on, or 0 when len is

@@ -55,6 +55,8 @@ const Route g_routes[] = {
     { MCP9X_HW_SECTOR_WRITE, WORKER_IO, hw_sector_write },
     { MCP9X_HW_VOL_LOCK, WORKER_IO, hw_vol_lock },
     { MCP9X_HW_VOL_UNLOCK, WORKER_IO, hw_vol_unlock },
+    { MCP9X_HW_DISK_INFO, WORKER_IO, hw_disk_info },
+    { MCP9X_HW_DISK_READ, WORKER_IO, hw_disk_read },
 #ifdef MCP9X_DEBUG
     { MCP9X_DBG_UI_ECHO, WORKER_UI, dbg_ui_echo },
     { MCP9X_DBG_IO_ECHO, WORKER_IO, dbg_io_echo },

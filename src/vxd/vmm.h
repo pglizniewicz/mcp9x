@@ -2,15 +2,16 @@
  * vmm.h - the declarations that the driver needs from the virtual machine
  * manager of Windows (VMM). They were written for this project from the
  * documentation and the headers of the Windows 95 DDK; the build needs no
- * DDK. One service is of the device VWIN32, which passes the calls of Win32
- * programs to drivers.
+ * DDK. The device VWIN32, which passes the calls of Win32 programs to
+ * drivers, provides one of the services, and the file system manager
+ * provides another.
  *
  * A service is called with the instruction INT 20h, followed by the
  * number of the service and the number of the device that offers it (1 for
  * the VMM), 16 bits each. Windows replaces these six bytes with a call
- * when they are executed for the first time. The services below take their
- * arguments on the stack, the caller removes them, and they change EAX,
- * ECX, EDX and the flags.
+ * when they are executed for the first time. Unless the declaration says
+ * otherwise, a service below takes its arguments on the stack, the caller
+ * removes them, and the service changes EAX, ECX, EDX and the flags.
  */
 #ifndef MCP9X_VMM_H
 #define MCP9X_VMM_H
@@ -69,13 +70,23 @@ u32 vmm_commit_phys(u32 page, u32 pages, u32 physical_page, u32 flags);
     0xCD 0x20 0x28 0x01 0x01 0x00 \
     parm caller [] value [eax] modify exact [eax ecx edx];
 
+/* _PageCommit: puts memory at reserved linear pages. Returns 0 when that
+   failed. */
+#define PD_FIXEDZERO  0x00000003UL      /* `pager`: cleared, never paged out */
+#define PC_FIXED      0x00000008UL
+u32 vmm_commit(u32 page, u32 pages, u32 pager, u32 pager_data, u32 flags);
+#pragma aux vmm_commit = \
+    0xCD 0x20 0x1E 0x01 0x01 0x00 \
+    parm caller [] value [eax] modify exact [eax ecx edx];
+
 /* _PageDecommit: removes the mapping. Returns 0 when that failed. */
 u32 vmm_decommit(u32 page, u32 pages, u32 flags);
 #pragma aux vmm_decommit = \
     0xCD 0x20 0x1F 0x01 0x01 0x00 \
     parm caller [] value [eax] modify exact [eax ecx edx];
 
-/* _PageFree: gives back the addresses of vmm_reserve(). */
+/* _PageFree: gives back the addresses of vmm_reserve() and the memory that
+   vmm_commit() has put there. */
 u32 vmm_free(u32 address, u32 flags);
 #pragma aux vmm_free = \
     0xCD 0x20 0x55 0x00 0x01 0x00 \
@@ -86,17 +97,6 @@ u32 vmm_free(u32 address, u32 flags);
 u32 vmm_phys_info(u32 physical_page, u32 pages, u32 flags);
 #pragma aux vmm_phys_info = \
     0xCD 0x20 0x5D 0x01 0x01 0x00 \
-    parm caller [] value [eax] modify exact [eax ecx edx];
-
-/* _HeapAllocate: n bytes of locked memory, or 0. */
-void *vmm_heap_allocate(u32 n, u32 flags);
-#pragma aux vmm_heap_allocate = \
-    0xCD 0x20 0x4F 0x00 0x01 0x00 \
-    parm caller [] value [eax] modify exact [eax ecx edx];
-
-u32 vmm_heap_free(void *block, u32 flags);
-#pragma aux vmm_heap_free = \
-    0xCD 0x20 0x51 0x00 0x01 0x00 \
     parm caller [] value [eax] modify exact [eax ecx edx];
 
 /* _EnterMustComplete, _LeaveMustComplete: Windows does not suspend or end
@@ -119,13 +119,21 @@ u32 vwin32_copy(const void *from, void *to, u32 n, u32 *copied);
     0xCD 0x20 0x05 0x00 0x2A 0x00 \
     parm caller [] value [eax] modify exact [eax ecx edx];
 
+/* _VolFlush of the file system manager (device IFSMGR, 40h): writes the
+   changed data of a volume to the disk; with the flags 0 it discards nothing.
+   Returns 0 or an error of Win32. It waits until the data is written. */
+u32 ifsmgr_vol_flush(u32 unit, u32 flags);
+#pragma aux ifsmgr_vol_flush = \
+    0xCD 0x20 0x4C 0x00 0x40 0x00 \
+    parm caller [] value [eax] modify exact [eax ebx ecx edx esi edi];
+
 /* Get_Cur_Thread_Handle: the control block of the thread that runs. */
 u32 vmm_thread(void);
 #pragma aux vmm_thread = \
     0xCD 0x20 0x08 0x01 0x01 0x00 \
     value [edi] modify exact [edi];
 
-/* WAIT_HERE stands where a check is followed by a service that can wait. It
+/* WAIT_HERE is placed where a check is followed by a service that can wait. It
    does nothing in the driver of the product. In a test build with
    MCP9X_VXD_SLOW the thread sleeps there, so that other threads run between
    the check and the service in every call. */

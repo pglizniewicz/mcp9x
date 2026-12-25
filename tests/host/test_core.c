@@ -1,7 +1,7 @@
 /*
  * test_core.c - host tests of the plain C modules of the daemon:
  * sha256.c, auth.c, frame.c, ini.c, buf.c, comwire.c, instwait.c,
- * vxdsum.c, and of ioctl.c and ioseq.c of the driver.
+ * vxdsum.c, and of ioctl.c, ioseq.c and geom.c of the driver.
  *
  * Usage: test_core VECTOR_DIR      (tests/vectors)
  * Built with gcc -fsanitize=address,undefined by "make hosttest".
@@ -19,6 +19,7 @@
 #include "instwait.h"
 #include "ioctl.h"
 #include "ioseq.h"
+#include "geom.h"
 #include "sha256.h"
 #include "vxdsum.h"
 
@@ -842,6 +843,168 @@ static u32 pairs_of(u32 op1, u32 port1, u32 width1, u32 op2, u32 port2, u32 widt
     return ioseq_check(s, 2) ? 0xFFFFFFFFUL : ioseq_pairs(s, 2);
 }
 
+static void put_le32(u8 *p, u32 v)
+{
+    p[0] = (u8)v;
+    p[1] = (u8)(v >> 8);
+    p[2] = (u8)(v >> 16);
+    p[3] = (u8)(v >> 24);
+}
+
+/* The input of the DISK calls (src/vxd/ioctl.c). */
+static void test_ioctl_disk(void)
+{
+    IoctlIn in;
+    Dioc p;
+    u32 n;
+
+    CHECK(sizeof(in.disk) == 20 && sizeof(Mcp9xVxdDiskInfo) == 24);
+    memset(&in, 0, sizeof(in));
+    in.head.size = 20;
+    in.disk.disk = 127;
+    in.disk.count = 7;
+    in.disk.lba = 0xFFFFFFFFUL;     /* geom_check() refuses it, not ioctl.c */
+    memset(&p, 0, sizeof(p));
+    p.code = MCP9X_IOCTL_DISK_READ;
+    p.in_buf = 0x00401000UL;
+    p.in_size = 20;
+    p.out_buf = 0x00500000UL;
+    p.out_size = 7 * 512;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 7 * 512);
+    p.out_size--;
+    CHECK(call_check(&p, &in, &n) == ERR_INSUFFICIENT_BUFFER);
+    p.out_size = 4096;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 7 * 512);
+    in.disk.count = 8;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.disk.count = 0;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.disk.count = 1;
+    in.disk.disk = 128;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.disk.disk = 0;
+    p.in_size = 21;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    p.in_size = 20;
+    p.out_buf = 0xBFFFFF00UL;
+    CHECK(call_check(&p, &in, &n) == ERR_NOACCESS);
+
+    p.code = MCP9X_IOCTL_VOL_FLUSH;
+    p.in_size = in.head.size = 12;
+    p.out_buf = p.out_size = 0;
+    in.vol.unit = 25;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 0);
+    in.vol.unit = 26;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.vol.unit = 2;
+    p.in_size = 13;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+
+    p.code = MCP9X_IOCTL_DISK_INFO;
+    p.in_size = in.head.size = 20;
+    memset(&in.disk.disk, 0, 12);
+    p.out_buf = 0x00500000UL;
+    p.out_size = 24;
+    in.disk.count = 0;
+    in.disk.lba = 0;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 24);
+    p.out_size = 23;
+    CHECK(call_check(&p, &in, &n) == ERR_INSUFFICIENT_BUFFER);
+    p.out_size = 24;
+    in.disk.count = 1;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.disk.count = 0;
+    in.disk.lba = 1;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+}
+
+/* The size and the geometry of a disk (src/vxd/geom.c). The registers and
+   the block of the first disk are those that Windows 98 SE returned on the
+   bench. */
+static void test_geom(void)
+{
+    static const u8 bench[26] = { 0x1A, 0, 2, 0, 0x20, 8, 0, 0, 0x10, 0, 0, 0, 0x3F, 0, 0, 0,
+                                  0, 0xFE, 0x1F, 0, 0, 0, 0, 0, 0, 2 };
+    Mcp9xVxdDiskInfo g;
+    u8 block[26];
+    u32 head, cx, lba;
+
+    geom_from_chs(&g, 0x06BF, 0x3F02);
+    CHECK(g.disks == 2 && g.extended == 0);
+    CHECK(g.cylinders == 519 && g.heads == 64 && g.per_track == 63);
+    CHECK(g.sectors == 519UL * 64 * 63);
+    /* Cylinder, head and sector convert back to the number of the sector. */
+    for (lba = 0; lba < g.sectors; lba += 4001) {
+        u32 cylinder;
+
+        cx = geom_cx(&g, lba, &head);
+        cylinder = (cx >> 8) | ((cx & 0xC0) << 2);
+        CHECK(head < 64 && (cx & 0x3F) >= 1 && cylinder < 519);
+        CHECK((cylinder * 64 + head) * 63 + (cx & 0x3F) - 1 == lba);
+    }
+    CHECK(geom_cx(&g, 0, &head) == 1 && head == 0);
+    CHECK(geom_cx(&g, 62, &head) == 63 && head == 0);
+    CHECK(geom_cx(&g, 63, &head) == 1 && head == 1);
+    CHECK(geom_cx(&g, 64UL * 63 - 1, &head) == 63 && head == 63);
+    CHECK(geom_cx(&g, 64UL * 63, &head) == 0x0101 && head == 0);
+    CHECK(geom_cx(&g, 256UL * 64 * 63, &head) == 0x0041 && head == 0);
+    /* A call ends at the end of the track. */
+    CHECK(geom_part(&g, 0, 7) == 7);
+    CHECK(geom_part(&g, 56, 7) == 7);
+    CHECK(geom_part(&g, 57, 7) == 6);
+    CHECK(geom_part(&g, 62, 7) == 1);
+    CHECK(geom_part(&g, 63, 7) == 7);
+    CHECK(geom_part(&g, 62, 1) == 1);
+
+    CHECK(geom_from_block(&g, bench) == 1);
+    CHECK(g.extended == 1 && g.sectors == 2096640UL && g.per_track == 63);
+    /* Function 02h reads the 519 cylinders of the geometry, and function 42h
+       reads the cylinder after them. */
+    CHECK(geom_by_chs(&g) == 2092608UL);
+    CHECK(geom_part(&g, 57, 7) == 6);
+    CHECK(geom_part(&g, 2092607UL, 7) == 1);
+    CHECK(geom_part(&g, 2092608UL + 57, 7) == 7);
+    CHECK(geom_check(&g, 0, 1) == 0);
+    CHECK(geom_check(&g, 2096639UL, 1) == 0);
+    CHECK(geom_check(&g, 2096633UL, 7) == 0);
+    CHECK(geom_check(&g, 2096634UL, 7) == MCP9X_VXD_ERR_SECTOR);
+    CHECK(geom_check(&g, 2096640UL, 1) == MCP9X_VXD_ERR_SECTOR);
+    CHECK(geom_check(&g, 0xFFFFFFFFUL, 2) == MCP9X_VXD_ERR_SECTOR);
+    CHECK(geom_check(&g, 0xFFFFFFFFUL, 7) == MCP9X_VXD_ERR_SECTOR);
+
+    /* Larger than the driver of Windows can address. */
+    memcpy(block, bench, sizeof(block));
+    put_le32(block + 16, 0x10000000UL);
+    CHECK(geom_from_block(&g, block) == 1 && g.sectors == 0x10000000UL);
+    put_le32(block + 16, 0x10000001UL);
+    CHECK(geom_from_block(&g, block) == 1 && g.sectors == 0x10000000UL);
+    put_le32(block + 16, 5);
+    put_le32(block + 20, 1);
+    CHECK(geom_from_block(&g, block) == 1 && g.sectors == 0x10000000UL);
+    CHECK(geom_check(&g, 0x0FFFFFFFUL, 1) == 0);
+    CHECK(geom_check(&g, 0x10000000UL, 1) == MCP9X_VXD_ERR_SECTOR);
+
+    /* No size, or a short block: the geometry of 08h stays in use. */
+    geom_from_chs(&g, 0x06BF, 0x3F02);
+    memset(block + 16, 0, 8);
+    CHECK(geom_from_block(&g, block) == 0 && g.extended == 0 && g.sectors == 2092608UL);
+    memcpy(block, bench, sizeof(block));
+    block[0] = 0x19;
+    CHECK(geom_from_block(&g, block) == 0 && g.sectors == 2092608UL);
+    /* Sectors of another size: the driver refuses the disk. */
+    memcpy(block, bench, sizeof(block));
+    block[25] = 8;
+    CHECK(geom_from_block(&g, block) == 0 && g.sectors == 0);
+    CHECK(geom_check(&g, 0, 1) == MCP9X_VXD_ERR_SECTOR);
+    /* Registers that do not hold a valid geometry. */
+    geom_from_chs(&g, 0, 0x0001);
+    CHECK(g.sectors == 0 && geom_by_chs(&g) == 0);
+    CHECK(geom_from_block(&g, bench) == 1 && geom_part(&g, 0, 7) == 7);
+    /* The largest geometry of 08h. */
+    geom_from_chs(&g, 0xFFFF, 0xFF01);
+    CHECK(g.cylinders == 1024 && g.heads == 256 && g.sectors == 1024UL * 256 * 63);
+}
+
 static void test_ioseq(void)
 {
     Mcp9xVxdStep s;
@@ -933,6 +1096,8 @@ int main(int argc, char **argv)
     test_vxdsum();
     test_ioctl();
     test_ioctl_mem();
+    test_ioctl_disk();
+    test_geom();
     test_ioseq();
     printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;

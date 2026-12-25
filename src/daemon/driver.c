@@ -60,14 +60,16 @@ static DWORD get_version(HANDLE driver, Mcp9xVxdVersion *v)
    writes, but it may have got no memory for its window and its buffer. The
    first page of the ROM of the BIOS exists on every machine, and the driver
    reads it without the flag for device memory. ERROR_BUSY means that another
-   program reads memory through the driver now, so it has both. */
+   program is in a memory call of the driver, so the driver has both, or that
+   as many threads as the driver has places for are in calls. The daemon does
+   not tell the two apart and reports the capability. */
 static void find_caps(HANDLE driver)
 {
     Mcp9xVxdMem in;
     DWORD err;
     u8 byte;
 
-    g_sys.caps |= MCP9X_CAP_HW_IO_SEQ;
+    g_sys.caps |= MCP9X_CAP_HW_IO_SEQ | MCP9X_CAP_HW_DISK;
     in.addr = 0xF0000UL;
     in.len = 1;
     in.flags = 0;
@@ -323,10 +325,11 @@ void driver_open(void)
     /* A driver can be in memory already, because Windows loaded it at its
        start, because the handle of another process is still open, or because
        it refused to be unloaded while a handle was open or during a call.
-       Nothing unloads the third when its last handle is closed later.
+       A driver that has refused stays in memory, because nothing unloads it
+       when its last handle is closed.
        DeleteFileA with the name of a driver asks Windows for the unload. Its
        return value does not tell whether that has worked, so the driver is
-       opened again. When it is gone, load() takes it from the file. */
+       opened again. When it is gone, load() loads it from the file. */
     driver = open_loaded();
     if (driver != INVALID_HANDLE_VALUE) {
         CloseHandle(driver);

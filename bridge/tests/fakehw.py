@@ -1,5 +1,6 @@
-"""Model of the HW commands for the fake daemon: ports, sectors of logical
-volumes, volume locks and memory (docs/PROTOCOL.md, HW).
+"""Model of the HW commands for the fake daemon: ports and lists of port
+accesses, sectors of logical volumes, volume locks, memory and whole hard
+disks (docs/PROTOCOL.md, HW).
 
 The model decodes the requests by itself, without the codecs of the bridge.
 It follows the order of the checks of the daemon: the form of the request,
@@ -17,6 +18,7 @@ SECTOR = 512
 SECTORS_MAX = 64
 ERROR_ACCESS_DENIED = 5
 ERROR_INVALID_DRIVE = 15
+ERROR_BAD_UNIT = 20
 ERROR_SECTOR_NOT_FOUND = 27
 ERROR_INVALID_ADDRESS = 487
 ERROR_NOACCESS = 998
@@ -109,6 +111,14 @@ class FakeHardware:
         # The first linear page of the system is physical page 0x110, and
         # the third is a page of the video memory; the second has no memory.
         self.kernel_pages = {0xC0000: 0x110, 0xC0002: 0xB8}
+        # Two hard disks: the number of sectors, and whether it comes
+        # from function 48h. The content of a sector follows from its number
+        # (disk_sector).
+        self.disks: list[tuple[int, bool]] = [(2096640, True), (96768, False)]
+        # (disk, sector) to the status of interrupt 13h for that sector.
+        self.bad_sectors: dict[tuple[int, int], int] = {}
+        # (disk, sector, count, flags) of every HW_DISK_READ.
+        self.disk_log: list[tuple[int, int, int, int]] = []
 
     def snapshot(self) -> dict[str, object]:
         """Ports, sectors and locks, for a comparison."""
@@ -138,6 +148,8 @@ class FakeHardware:
             return self._io_seq(payload)
         if cmd_id in (proto.HW_PHYS_READ, proto.HW_PHYS_WRITE, proto.HW_KERN_READ):
             return self._memory(cmd_id, payload)
+        if cmd_id in (proto.HW_DISK_INFO, proto.HW_DISK_READ):
+            return self._disk(cmd_id, payload)
         handlers = {
             proto.HW_SECTOR_READ: self._sector_read,
             proto.HW_SECTOR_WRITE: self._sector_write,
@@ -152,6 +164,41 @@ class FakeHardware:
     def _allowed(self, write_class: int) -> None:
         if not self.owner.write_classes & write_class:
             raise HwRefused(proto.E_DENIED)
+
+    # -- hard disks --------------------------------------------------------
+
+    @staticmethod
+    def disk_sector(disk: int, sector: int) -> bytes:
+        return struct.pack("<II", disk, sector) * (SECTOR // 8)
+
+    def _disk(self, cmd_id: int, payload: bytes) -> bytes:
+        if not self.owner.caps & proto.CAP_HW_DISK:
+            raise HwRefused(proto.E_UNSUPPORTED)
+        read = cmd_id == proto.HW_DISK_READ
+        if len(payload) != (8 if read else 1) or payload[0] > 127:
+            raise HwRefused(proto.E_BAD_ARGS)
+        disk = payload[0]
+        if disk >= len(self.disks):
+            raise _vxd(ERROR_BAD_UNIT)
+        sectors, extended = self.disks[disk]
+        if not read:
+            flags = proto.DISK_EXTENDED if extended else 0
+            cylinders = min(sectors // (16 * 63), 1024)
+            return struct.pack(
+                "<BBIHHB", len(self.disks), flags, sectors, cylinders, 16, 63
+            )
+        first, count, flags = struct.unpack_from("<IHB", payload, 1)
+        if not 1 <= count <= 64 or flags & ~proto.DISK_FLUSH:
+            raise HwRefused(proto.E_BAD_ARGS)
+        self.disk_log.append((disk, first, count, flags))
+        if first + count > sectors:
+            raise _vxd(ERROR_SECTOR_NOT_FOUND)
+        for sector in range(first, first + count):
+            if (disk, sector) in self.bad_sectors:
+                status = self.bad_sectors[disk, sector]
+                raise _vxd(proto.DISK_BIOS_ERROR + status)
+        data = b"".join(self.disk_sector(disk, first + i) for i in range(count))
+        return struct.pack("<I", len(data)) + data
 
     # -- ports -----------------------------------------------------------
 
@@ -194,7 +241,7 @@ class FakeHardware:
         return frame in self.device_pages or frame * PAGE >= len(self.memory)
 
     def _page(self, frame: int) -> bytes:
-        """One page; an address without a device reads as FFh."""
+        """One page. An address without memory reads as FFh."""
         data = bytes(self.memory[frame * PAGE : (frame + 1) * PAGE])
         return data or b"\xff" * PAGE
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Looks for memory and linear addresses that the driver leaves behind.
+"""Looks for memory and linear addresses that the driver does not free.
 
     ~/sw/86box/tools/vmnet.sh exec uv run --project bridge python \\
         tools/memleak_run.py --guest ADDRESS (--hours HOURS | --loads COUNT)
@@ -7,14 +7,16 @@
 With --hours the daemon must have loaded the driver, with PhysMem=1. The
 tool calls the memory commands with random addresses and lengths until the
 time is over: three of four calls read RAM or ROM, the others read memory
-of the system, write to the 16 bytes at 4F0h that the BIOS leaves to
+of the system, write to the 16 bytes at 4F0h that the BIOS reserves for
 programs, or ask for device memory without the flag, which the driver
 refuses.
 
-With --loads the daemon must run with Driver=0. VXDLOAD.EXE then loads and
-unloads MCP9X.VXD that many times.
+With --loads the daemon must run with Driver=0, and MCP9X.VXD must be in the
+directory of the daemon. VXDLOAD.EXE then loads and unloads it in two halves
+of COUNT // 2, so COUNT must be even.
 
-Before, after and, with --hours, every --every minutes VXDLOAD.EXE loads
+Before, after and in between (with --hours every --every minutes, with
+--loads after the first half) VXDLOAD.EXE loads
 the probe driver MCPPROBE.VXD and prints its counts of pages and the
 address of a reservation that the probe makes and gives back
 (src/fixtures/mcpprobe.h). The first reading is not compared: the first
@@ -44,6 +46,7 @@ from mcp9x_bridge.errors import GuestError
 
 ROOT = Path(__file__).resolve().parents[1]
 CODEC = "cp1252"
+SHARING_VIOLATION = 32
 DIR = "C:\\MCP9X\\"
 OUT = DIR + "VXDLOAD.TXT"
 FREE_AREA = 0x4F0
@@ -76,7 +79,16 @@ class Trial:
 
     async def vxdload(self, names: str, seconds: float) -> list[str]:
         """Runs VXDLOAD.EXE and returns the lines that it wrote."""
-        await write_file(self.client, OUT, b"")
+        # VXDLOAD.EXE writes "done" before it closes the file, so the file of
+        # the last run can still be open.
+        for attempt in range(20):
+            try:
+                await write_file(self.client, OUT, b"")
+                break
+            except GuestError as error:
+                if error.code != SHARING_VIOLATION or attempt == 19:
+                    raise
+                await asyncio.sleep(0.1)
         payload = procmsg.pack_proc_exec(
             0, 0, 1, f"{DIR}VXDLOAD.EXE {OUT} {names}", "", CODEC
         )
@@ -219,7 +231,10 @@ def main() -> int:
     what.add_argument("--hours", type=float)
     what.add_argument("--loads", type=int, metavar="COUNT")
     logging.getLogger("mcp9x_bridge").setLevel(logging.ERROR)
-    return asyncio.run(main_async(parser.parse_args()))
+    args = parser.parse_args()
+    if args.loads is not None and (args.loads < 2 or args.loads % 2):
+        parser.error("--loads needs an even number, 2 or more")
+    return asyncio.run(main_async(args))
 
 
 if __name__ == "__main__":

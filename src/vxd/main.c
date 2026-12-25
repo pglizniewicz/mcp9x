@@ -15,6 +15,7 @@
  * through user.c.
  */
 #include "vmm.h"
+#include "disk.h"
 #include "ioctl.h"
 #include "ioseq.h"
 #include "mem.h"
@@ -35,11 +36,11 @@ static u32 s_closing = 0;       /* the driver is being unloaded */
 /* Open handles. Windows counts only the handles of an open by the path of
    the file, not those of an open by the name of the driver, and unloads the
    driver when the last one that it counts is closed. The other handles
-   would then be left without a driver, so the driver refuses the unload
-   while a handle is open. Windows does not report a duplicate of a handle,
+   would then have no driver, so the driver refuses the unload while a
+   handle is open. Windows does not report a duplicate of a handle,
    but it reports the close of the duplicate, so the count can be too low; it
    does not go below 0. A handle without a driver gets errors and does no
-   harm. s_callers protects a call. */
+   harm. A call that is running is protected by s_callers. */
 static u32 s_open = 0;
 
 static u32 get_version(u32 buf)
@@ -60,7 +61,7 @@ static u32 phys_info(const Mcp9xVxdMem *in, u32 buf)
     return user_put(buf, &info, sizeof(info));
 }
 
-/* The parameters and the input structure are checked. */
+/* The caller has checked the parameters and the input structure. */
 static u32 run(const Dioc *p, const IoctlDef *def, const IoctlIn *in)
 {
     u32 more = p->in_buf + def->in_size;
@@ -78,6 +79,12 @@ static u32 run(const Dioc *p, const IoctlDef *def, const IoctlIn *in)
         return mem_kern_read(in->mem.addr, in->mem.len, p->out_buf);
     case MCP9X_IOCTL_IO_SEQ:
         return io_call(more, in->io.count, p->out_buf);
+    case MCP9X_IOCTL_DISK_INFO:
+        return disk_info(in->disk.disk, p->out_buf);
+    case MCP9X_IOCTL_DISK_READ:
+        return disk_read(in->disk.disk, in->disk.lba, in->disk.count, p->out_buf);
+    case MCP9X_IOCTL_VOL_FLUSH:
+        return ifsmgr_vol_flush(in->vol.unit, 0);
     }
     return ERR_NOT_SUPPORTED;
 }
@@ -163,8 +170,8 @@ u32 __cdecl vxd_ioctl(const Dioc *from)
     }
     *place = vmm_thread();
     /* Windows suspends or ends the thread at the earliest in
-       vmm_leave_complete(). A thread that ended in the middle of the call
-       would leave the driver busy. */
+       vmm_leave_complete(). If a thread ended in the middle of the call, the
+       driver would stay busy. */
     vmm_enter_complete();
     err = call(&p);
     vmm_leave_complete();
@@ -172,7 +179,7 @@ u32 __cdecl vxd_ioctl(const Dioc *from)
     return err;
 }
 
-/* Called by vxd_control when Windows has stopped a thread for good. */
+/* Called by vxd_control when Windows has stopped a thread permanently. */
 void __cdecl vxd_thread_ended(u32 thread)
 {
     u32 *place = find_caller(thread);
@@ -186,6 +193,7 @@ void __cdecl vxd_thread_ended(u32 thread)
 void __cdecl vxd_init(void)
 {
     mem_init();
+    disk_init();
 }
 
 /* Called by vxd_control before an unload. Returns 0 to refuse it. The
@@ -205,5 +213,6 @@ u32 __cdecl vxd_exit(void)
     }
     s_closing = 1;
     mem_exit();
+    disk_exit();
     return 1;
 }
