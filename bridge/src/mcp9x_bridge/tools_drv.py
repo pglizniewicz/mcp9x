@@ -170,6 +170,10 @@ _DISK_WRITE_REFUSED = (
 )
 
 
+# The error of the driver for a sector past the end of the disk.
+_PAST_THE_END = 27
+
+
 def disk_written_note(lba: int, done: int, part: int, exc: BridgeError) -> str:
     """What a hw_disk_write call had written when a request failed.
 
@@ -207,6 +211,31 @@ def disk_written_note(lba: int, done: int, part: int, exc: BridgeError) -> str:
                 "written."
             )
         inside = int.from_bytes(exc.payload[4:8], "little")
+        if exc.code == _PAST_THE_END and inside == 0:
+            return text + (
+                "The request goes past the size of the disk that hw_disk_info "
+                "reports. The daemon compares the whole request with that "
+                "size before it writes, and it wrote none of these sectors."
+            )
+        if inside == 0:
+            # The daemon asks the driver for the size of the disk before
+            # the first part, and the response of the daemon does not show
+            # which of the two calls failed.
+            first = min(part, hwmsg.DISK_PART)
+            if first == 1:
+                those, maybe = f"the sector {failed}", "that sector"
+            else:
+                those = f"the first {first} sectors from {failed} on"
+                maybe = "some of those sectors"
+            return text + (
+                "The daemon counts none of them as written. The call of the "
+                "driver that failed was either the one that asks for the "
+                "size of the disk, which the daemon makes before it writes, "
+                f"or the first write call, for {those}. If it was the write "
+                "call and the driver passed it to the BIOS, the BIOS may "
+                f"have written {maybe}. No sector behind those of this "
+                "request was written."
+            )
         return text + (
             f"The driver writes at most {hwmsg.DISK_PART} sectors in one call "
             f"of the BIOS: of this request the first {inside} sectors were "
@@ -725,6 +754,18 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             raw = sector_bytes(data, encoding)
             count = len(raw) // hwmsg.SECTOR_SIZE
             in_range(lba, 0, LBA_END - count, "lba")
+            # A call can be several requests, and the daemon compares one
+            # request with the size of the disk. The bridge asks for the
+            # size and sends no request of a call that goes past it.
+            size = hwmsg.parse_disk_info(
+                await guest.request(proto.HW_DISK_INFO, hwmsg.pack_disk_info(number))
+            ).sectors
+            if lba + count > size:
+                raise Refusal(
+                    f"the {count} sectors from sector {lba} on go past the end "
+                    f"of disk {number}, which has {size} sectors (0 to "
+                    f"{size - 1}); no sector was written"
+                )
             # One request holds at most 64 sectors and has to fit a frame.
             room = (guest.max_payload - _DISK_WRITE_HEAD) // hwmsg.SECTOR_SIZE
             step = max(1, min(hwmsg.SECTORS_MAX, room))

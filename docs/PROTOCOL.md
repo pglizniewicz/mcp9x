@@ -1558,7 +1558,10 @@ In every other case the driver returns 158, and the payload of `E_VXD`
 has that error.
 
 The daemon passes the sectors to the driver in parts of at most 7, as the
-reads. When a part fails, the earlier parts stay written: the payload of
+reads. The driver checks the range of one part, so the daemon first asks
+the driver for the size of the disk and writes no part of a request that
+goes past it: the answer is `E_VXD` with the error 27 and `written` 0.
+When a part fails, the earlier parts stay written: the payload of
 `E_VXD` is `u32 error`, `u32 written`, the number of sectors that the
 request has written. A request whose deadline passes stops before its next
 part, and the client does not learn how many sectors were written.
@@ -1566,7 +1569,7 @@ part, and the client does not learn how many sectors were written.
 | Error of `E_VXD` | Meaning |
 | :--- | :--- |
 | 8, 20, 50, 170 and `DISK_BIOS_ERROR` plus a status | as for `HW_DISK_READ` |
-| 27 | a part goes past the size that `HW_DISK_INFO` reports; that part is not written, the parts before it are (`written`) |
+| 27 | the request goes past the size that `HW_DISK_INFO` reports; no sector of it is written (`written` is 0) |
 | 29 | the BIOS wrote fewer sectors than the driver asked for |
 | 158 | the check of the driver: the process of the daemon does not own the lock of the disk, and Windows has a drive on the disk, or did not answer for every letter |
 

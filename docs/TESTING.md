@@ -10377,13 +10377,16 @@ the corrected tool, and all 41 readings were as expected.
   of a write: under the lock every sector of the disk can be written,
   including the sectors of a volume, and a write that damages a file system
   is not refused.
-* **A request that crosses the end of the disk** is checked part by part.
-  The daemon passes the sectors to the driver in parts of at most 7, and
-  the driver checks the range of the part that it gets. If the first parts
-  of a request are on the disk, they are written before a later part
-  returns the error 27; the payload of `E_VXD` has the number of sectors
-  written. In the runs, the only request that crossed the end had one part
-  (2 sectors at the last sector), and nothing of it was written.
+* **A request that crosses the end of the disk** writes nothing. The
+  daemon passes the sectors to the driver in parts of at most 7, and the
+  driver checks only the range of the part that it gets. The daemon
+  therefore compares the whole request with the size of the disk before
+  the first part and answers `E_VXD` 27 with 0 sectors written. The build
+  of the first record runs of 2026-12-25 had no such check: there the
+  first parts of a
+  request would have been written before a later part returned the
+  error 27, and the only request of those runs that crossed the end had
+  one part (2 sectors at the last sector).
 * **A request that runs past its deadline** is answered with `E_TIMEOUT`
   while the `io` worker may still be writing a part; the worker stops
   before the next part. The client does not learn how many sectors were

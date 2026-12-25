@@ -240,13 +240,15 @@ class FakeHardware:
             raise HwRefused(proto.E_DENIED)
         self.disk_write_log.append((disk, first, count))
         sectors = self.disks[disk][0]
+        # The daemon compares the whole request with the size of the disk
+        # before the first part.
+        if count > sectors or first > sectors - count:
+            raise HwRefused(proto.E_VXD, struct.pack("<II", ERROR_SECTOR_NOT_FOUND, 0))
         # The driver writes parts of at most 7 sectors; a part that it has
         # written stays written when a later part fails.
         for done in range(0, count, DISK_PART):
             part = range(first + done, first + min(done + DISK_PART, count))
             failed = 0
-            if part[-1] >= sectors:
-                failed = ERROR_SECTOR_NOT_FOUND
             for sector in part:
                 if not failed and (disk, sector) in self.bad_sectors:
                     failed = proto.DISK_BIOS_ERROR + self.bad_sectors[disk, sector]

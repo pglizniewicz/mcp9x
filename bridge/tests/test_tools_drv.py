@@ -789,10 +789,33 @@ async def test_the_error_of_a_failed_part_states_what_was_written(
     ) in text
     assert sorted(guest.hw.disk_written) == [(1, n) for n in range(100, 171)]
     assert "No sector was written before the request that failed" in first
-    assert "the first 0 sectors were written" in first
-    assert "E_VXD 27" in behind
-    assert "past the end of the disk" in behind
+    assert "The daemon counts none of them as written." in first
+    assert "the first write call, for the sector 174." in first
+    assert "the BIOS may have written that sector." in first
+    # The bridge compares the whole call with the size of the disk.
+    assert "the 2 sectors from sector 96767 on go past the end of disk 1" in behind
+    assert "which has 96768 sectors (0 to 96767); no sector was written" in behind
     assert sorted(guest.hw.disk_written) == [(1, n) for n in range(100, 171)]
+
+
+async def test_a_disk_write_past_the_end_sends_no_write_request(
+    guest: FakeGuest,
+) -> None:
+    """The sectors of the first two of the three requests of this call are
+    on the disk, and the third request goes past its end. The bridge sends
+    none of them."""
+    guest.caps |= DRIVER
+    guest.write_classes = ALL
+    data = pattern(130, 0x5A)
+    async with tools_for(guest, write_classes=ALL) as tools:
+        await tools.call("hw_disk_lock", disk=1)
+        text = await tools.error("hw_disk_write", disk=1, lba=96639, data=data.hex())
+        after_refusal = sorted(guest.hw.disk_written)
+        whole = await tools.call("hw_disk_write", disk=1, lba=96638, data=data.hex())
+    assert "the 130 sectors from sector 96639 on go past the end of disk 1" in text
+    assert after_refusal == []
+    assert whole["sectors_written"] == 130
+    assert sorted(guest.hw.disk_written) == [(1, n) for n in range(96638, 96768)]
 
 
 def test_only_a_refusal_before_the_first_part_means_that_nothing_was_written() -> None:
@@ -816,6 +839,33 @@ def test_only_a_refusal_before_the_first_part_means_that_nothing_was_written() -
     )
     assert "wrote none" not in short
     assert "does not report how many of them were written" in short
+
+
+def test_a_request_past_the_end_of_the_disk_wrote_nothing() -> None:
+    """The daemon compares the whole request with the size of the disk
+    before its first part and answers E_VXD 27 with 0 sectors written."""
+    past = tools_drv.disk_written_note(
+        100, 64, 9, GuestError(proto.E_VXD, b"\x1b\0\0\0" + bytes(4))
+    )
+    assert "64 sectors from sector 100 on were written" in past
+    assert "it wrote none of these sectors" in past
+    assert "the BIOS may have written" not in past
+    # With a daemon that does not compare the whole request, only the
+    # driver checks, part by part, and the answer has the number of sectors
+    # in the parts before the failed one.
+    parts = tools_drv.disk_written_note(
+        100, 0, 9, GuestError(proto.E_VXD, b"\x1b\0\0\0\x07\0\0\0")
+    )
+    assert "the first 7 sectors were written" in parts
+    # For another error of the driver with 0 sectors written, the note
+    # does not say that the daemon wrote none of the sectors.
+    other = tools_drv.disk_written_note(
+        100, 0, 9, GuestError(proto.E_VXD, b"\x1d\0\0\0" + bytes(4))
+    )
+    assert "it wrote none of these sectors" not in other
+    assert "the one that asks for the size of the disk" in other
+    assert "the first write call, for the first 7 sectors from 100 on." in other
+    assert "the BIOS may have written some of those sectors." in other
 
 
 async def test_the_lock_of_a_disk_ends_with_the_session(guest: FakeGuest) -> None:

@@ -35,9 +35,21 @@ static int has_driver(Job *job)
     return 0;
 }
 
-void hw_disk_info(Job *job)
+/* Asks the driver for the data of the disk, among them its size. Returns
+   0 or the error of the driver. */
+static DWORD disk_info(u8 disk, Mcp9xVxdDiskInfo *info)
 {
     Mcp9xVxdDisk in;
+
+    in.disk = disk;
+    in.lba = 0;
+    in.count = 0;
+    return driver_call(g_driver, MCP9X_IOCTL_DISK_INFO, &in, sizeof(in), sizeof(in), info,
+                       sizeof(*info));
+}
+
+void hw_disk_info(Job *job)
+{
     Mcp9xVxdDiskInfo info;
     DWORD err;
 
@@ -48,11 +60,7 @@ void hw_disk_info(Job *job)
         job_fail(job, MCP9X_E_BAD_ARGS);
         return;
     }
-    in.disk = job->in[0];
-    in.lba = 0;
-    in.count = 0;
-    err = driver_call(g_driver, MCP9X_IOCTL_DISK_INFO, &in, sizeof(in), sizeof(in), &info,
-                      sizeof(info));
+    err = disk_info(job->in[0], &info);
     if (err) {
         fail_vxd(job, err);
         return;
@@ -70,15 +78,9 @@ void hw_disk_info(Job *job)
    driver cannot use the disk. */
 int hw_disk_usable(Job *job, u8 disk)
 {
-    Mcp9xVxdDisk in;
     Mcp9xVxdDiskInfo info;
-    DWORD err;
+    DWORD err = disk_info(disk, &info);
 
-    in.disk = disk;
-    in.lba = 0;
-    in.count = 0;
-    err = driver_call(g_driver, MCP9X_IOCTL_DISK_INFO, &in, sizeof(in), sizeof(in), &info,
-                      sizeof(info));
     if (err) {
         fail_vxd(job, err);
         return 0;
@@ -173,10 +175,15 @@ void hw_disk_read(Job *job)
  * The daemon passes the sectors in parts of at most 7. A part that the
  * driver has written stays written when a later part fails: the response
  * to a failed request has the number of sectors of the parts before it.
+ * The driver checks the range of one part only. So the daemon asks it for
+ * the size of the disk first and writes no part of a request that goes
+ * past that size: the answer is the error that the driver has for such a
+ * part, with 0 sectors written.
  */
 void hw_disk_write(Job *job)
 {
     Reader r;
+    Mcp9xVxdDiskInfo info;
     const u8 *data;
     u32 sector, len, count, done, n;
     u8 disk;
@@ -201,6 +208,15 @@ void hw_disk_write(Job *job)
     }
     if (!hw_disk_locked(disk, job->conn_id)) {
         job_fail(job, MCP9X_E_DENIED);
+        return;
+    }
+    err = disk_info(disk, &info);
+    if (!err && (count > info.sectors || sector > info.sectors - count)) {
+        err = MCP9X_VXD_ERR_SECTOR;
+    }
+    if (err) {
+        fail_vxd(job, err);
+        buf_u32(&job->out, 0);
         return;
     }
     /* A request whose deadline has passed stops before its next part: the

@@ -24,7 +24,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from conftest import seen_in_this_run
-from mcp9x_bridge import fsmsg, proto
+from mcp9x_bridge import fsmsg, hwmsg, proto
+from mcp9x_bridge.errors import GuestError
 
 if TYPE_CHECKING:
     from conftest import Guest, GuestRun
@@ -229,6 +230,46 @@ def test_a_disk_write_needs_the_lock_of_the_disk(guest_run: GuestRun) -> None:
         late = await guest.error("hw_disk_write", disk=disk, lba=lba, data=pattern)
         assert "E_DENIED" in late
         assert (await sectors(guest, disk, lba, 1)).hex() == original
+
+    guest_run(scenario)
+
+
+def test_a_write_that_goes_past_the_end_of_the_disk_writes_nothing(
+    guest_run: GuestRun,
+) -> None:
+    async def scenario(guest: Guest) -> None:
+        volume = await second_disk(guest)
+        disk = volume.disk
+        size = (await guest.call("hw_disk_info", disk=disk))["disks"][0]["sectors"]
+        # Nine sectors are two calls of the driver, and only the last sector
+        # is past the end. The request carries what the disk holds in the
+        # first 8 sectors. A daemon that makes the first call of the driver
+        # therefore changes no sector either, and the test detects that call
+        # from the answer.
+        first = size - 8
+        held = await sectors(guest, disk, first, 8)
+        data = held + bytes(SECTOR)
+
+        async def unlock() -> None:
+            await guest.mcp_client.call_tool("hw_disk_unlock", {"disk": disk})
+
+        await guest.call("hw_disk_lock", disk=disk)
+        guest.later(unlock)
+        # The bridge compares the call with the size and sends no request.
+        text = await guest.error("hw_disk_write", disk=disk, lba=first, data=data.hex())
+        assert f"go past the end of disk {disk}" in text
+        assert "no sector was written" in text
+        # The daemon compares a request with the size before the first call
+        # of the driver.
+        with pytest.raises(GuestError) as refused:
+            await guest.client.request(
+                proto.HW_DISK_WRITE, hwmsg.pack_disk_write(disk, first, data)
+            )
+        answer = refused.value
+        assert (answer.status, answer.code) == (proto.E_VXD, 27)
+        assert int.from_bytes(answer.payload[4:8], "little") == 0
+        assert await sectors(guest, disk, first, 8) == held
+        await guest.call("hw_disk_unlock", disk=disk)
 
     guest_run(scenario)
 
