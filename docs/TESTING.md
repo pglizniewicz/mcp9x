@@ -9085,16 +9085,16 @@ try, and a try takes up to 2 s. In the second row the guest stayed on the
 network, and the answers of the DHCP server to the guest were dropped until 348
 s after the start, which was 300 s after the desktop appeared. In the third and
 the fourth row the script asked the daemon for the first time when the desktop
-had appeared, so the times of 26 and 38 s are upper limits. In the sixth row
-the guest was off the network until 102 s after the start, and the script asked
-the daemon for the first time then. The saved states of the third and the
-fourth row are those of the rows "kept" of the first table. In the runs of
-these two rows the guests asked the server for a new lease during the start
-(DHCPDISCOVER). In two runs of 2026-12-24 with the same saved states and the
-network connected, which are not in the first table, they had renewed the old
-lease (DHCPREQUEST only). The lease of the saved state of Windows 98 SE had
-ended at 09:51 on 2026-12-25; the DHCP server of the bench gives leases of 12
-hours.
+had appeared, so the times of 26 and 38 s are upper limits. In the sixth and
+the seventh row the guest was off the network until 102 s and 96 s after the
+start, and the script asked the daemon for the first time then. The saved
+states of the third and the fourth row are those of the rows "kept" of the
+first table. In the runs of these two rows the guests asked the server for a
+new lease during the start (DHCPDISCOVER). In two runs of 2026-12-24 with the
+same saved states and the network connected, which are not in the first table,
+they had renewed the old lease (DHCPREQUEST only). The lease of the saved state
+of Windows 98 SE had ended at 09:51 on 2026-12-25; the DHCP server of the bench
+gives leases of 12 hours.
 
 | System | Build | Lease of the saved state | Network | DHCP lease came after | Daemon answers after | Starts of a worker | Log lines "cannot listen yet" |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -9104,6 +9104,7 @@ hours.
 | 95 retail | right build | expired | connected | 38 s | 38 s | 1 | 0 |
 | 95 retail | right build | none | disconnected, connected again 60 s after the desktop | 339 s | 339 s | 1 | 1 |
 | 95 retail | right build | kept | disconnected, connected again 60 s after the desktop | no DHCP message before the answer | 102 s | 1 | 0 |
+| 98 SE | right build | kept | disconnected, connected again 60 s after the desktop | no DHCP message before the answer | 96 s | 1 | 0 |
 | 98 SE | control build | none | disconnected, connected again 60 s after the desktop | 356 s | never | 21 | 0 |
 
 * In the three starts without a lease the log of the right build has one line
@@ -9130,8 +9131,16 @@ hours.
   worker (ticks 13458 and 13678), while the guest was off the network, and no
   line "cannot listen yet". The daemon answered at the first try after the
   network was connected again, and the DHCP server of the bench logged no
-  message of the guest before that answer. On Windows 98 SE the right build was
-  not measured with a lease that Windows kept.
+  message of the guest before that answer. The start of the seventh row is the
+  same case on Windows 98 SE, with a lease taken about a minute earlier: the
+  log has the line "net: listening on port 9800" 2.7 s after the start of the
+  worker (ticks 23437 and 26172) and no line "cannot listen yet", the daemon
+  answered at the first try after the network was connected again, and the DHCP
+  server logged no message of the guest before that answer. The daemons of the
+  first trials show the same difference between the systems: where their single
+  worker listened, it did so 1.6 to 2.9 s after its start on Windows 98 SE (5
+  starts) and 0.2 s after it on Windows 95 retail (8 starts). The difference
+  does not come from the wait; its cause was not examined.
 
 ## Phase 4, step 4: physical memory (2026-12-24)
 
