@@ -68,6 +68,16 @@ Cases with a test build of the driver (src/vxd/reset.c, src/vxd/pulse.asm):
                unit: the driver gets no time-out for the unit --unit and
                must not flush it. The reset comes at once; with --unit 3
                the file on C: is whole.
+    delay      MCP9X_VXD_NOTIMER_UNIT=2, and MCP9X_VXD_HANG=1 for the same
+               unit: the test of the wait of the daemon before its first
+               call of the driver (DELAY_MS in src/daemon/hardreset.c). The
+               driver resets without a flush of a volume, so the time to
+               the reset is that of the daemon. The response to the request
+               arrives with the status OK; the reset comes at least
+               DELAY_MS less 50 ms after the request (one tick of the clock
+               of Windows 95 lasts 55 ms); the log on the disk at the reset
+               ends with the line of the reset. A daemon without the wait
+               resets too early.
     noarm      MCP9X_VXD_NOTIMER_ARM, and a debug build of the daemon with
                DBG_RESET_HOLD: the first call of the driver returns an
                error, and the thread of the daemon makes the second call
@@ -141,6 +151,10 @@ EARLY_MS = (DELAY_MS - 100, 20000)
 # the request is sent; the driver sets the time-out DELAY_MS later, and
 # after the reads of the keyboard controller the pulse follows.
 SLACK_MS = (-500, 4000)
+# The case delay: the shortest time from the request to the reset, and the
+# longest one without a flush of a volume. In 9 runs of the case notimer
+# with --unit 2 the reset came 510 to 543 ms after the request.
+WAIT_MS = (DELAY_MS - 50, 5000)
 HOLD_MS = 120000  # DBG_RESET_HOLD of the cases first, foreign and noarm
 STARTED_MS = 5000  # the longest time in which VXDCALL starts and sets its time-out
 
@@ -645,6 +659,24 @@ async def case_notimer(run: ResetRun) -> None:
         run.examine("C")
 
 
+async def case_delay(run: ResetRun) -> None:
+    run.start_wait()
+    try:
+        await run.client.request(proto.SYS_RESET, RESET.pack(proto.RESET_HARD, 0), timeout_ms=5000)
+        answer = "status 0"
+    except GuestError as exc:
+        answer = f"status {exc.status}"
+    except BridgeError as exc:
+        answer = f"no response: {type(exc).__name__}"
+    run.expect(f"the response to the request arrives with the status OK ({answer})", answer == "status 0")
+    await run.client.close()
+    # A driver that flushes the unit of MCP9X_VXD_HANG resets after UNIT_MS.
+    got = await run.wait_reset(UNIT_MS + 10000)
+    run.timed(got, *WAIT_MS)
+    if got is not None:
+        run.examine_log("reset: the driver resets the machine")
+
+
 async def case_noarm(run: ResetRun) -> None:
     if not await hold(run):
         return
@@ -739,6 +771,7 @@ CASES = {
     "unload": case_unload,
     "hang": case_hang,
     "notimer": case_notimer,
+    "delay": case_delay,
     "noarm": case_noarm,
     "nopulse": case_nopulse,
 }
