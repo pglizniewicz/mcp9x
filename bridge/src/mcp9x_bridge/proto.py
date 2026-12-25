@@ -42,7 +42,7 @@ E_BUSY = 9  # worker or resource occupied; the request was not run
 E_CANCELLED = 10  # cancelled by SYS_CANCEL
 E_WIN32 = 11  # payload starts with the GetLastError value
 E_HRESULT = 12  # payload starts with the HRESULT
-E_VXD = 13  # driver not loaded, or its IOCTL failed
+E_VXD = 13  # a call of the driver failed; payload starts with its Win32 error
 
 CAP_DEBUG = 0x00000001  # debug build: the DBG_* commands exist
 CAP_VXD_DYNAMIC = 0x00000002  # driver loaded dynamically
@@ -203,10 +203,20 @@ COM_MEMBERS = 0x0305  # functions and variables from the type information
 COM_RESULT = 0x0306  # the result of a request that was answered E_TIMEOUT
 HW_PORT_READ = 0x0401  # in, 8/16/32 bits (net thread)
 HW_PORT_WRITE = 0x0402  # out (write class W_PORT, net thread)
+HW_IO_SEQ = 0x0403  # a list of port reads and writes in Ring 0 (net thread)
 HW_SECTOR_READ = 0x0410  # sectors of a logical volume (io worker)
 HW_SECTOR_WRITE = 0x0411  # write class W_SECTOR and a held volume lock
 HW_VOL_LOCK = 0x0412
 HW_VOL_UNLOCK = 0x0413
+HW_PHYS_READ = 0x0420  # memory at a physical address (net thread)
+HW_PHYS_WRITE = 0x0421  # write class W_PHYSMEM (net thread)
+HW_KERN_READ = 0x0422  # memory at a linear address of the system (net thread)
+
+PHYS_DEVICE = 0x01  # HW_PHYS_READ: read device memory too
+IO_IN = 0
+IO_OUT = 1  # write class W_PORT
+IO_STEPS_MAX = 64
+
 DBG_CRASH = 0x00F0  # the net thread writes through a null pointer
 DBG_HANG_NET = 0x00F1  # the net thread stops in an endless loop
 DBG_EXIT = 0x00F2  # the worker process exits with the given code
@@ -283,10 +293,14 @@ CMD_NAMES = {
     0x0306: "COM_RESULT",
     0x0401: "HW_PORT_READ",
     0x0402: "HW_PORT_WRITE",
+    0x0403: "HW_IO_SEQ",
     0x0410: "HW_SECTOR_READ",
     0x0411: "HW_SECTOR_WRITE",
     0x0412: "HW_VOL_LOCK",
     0x0413: "HW_VOL_UNLOCK",
+    0x0420: "HW_PHYS_READ",
+    0x0421: "HW_PHYS_WRITE",
+    0x0422: "HW_KERN_READ",
     0x00F0: "DBG_CRASH",
     0x00F1: "DBG_HANG_NET",
     0x00F2: "DBG_EXIT",

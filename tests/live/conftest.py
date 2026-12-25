@@ -773,8 +773,8 @@ def guest_run(
 ) -> GuestRun:
     """Runs a coroutine with a `Guest`: `guest_run(scenario)`.
 
-    The bridge of the run has the write classes general, port, sector
-    and procmem on; the classes of the daemon are those of its
+    The bridge of the run has the write classes general, port, sector,
+    procmem and physmem on; the classes of the daemon are those of its
     MCP9X.INI. `request_timeout_ms` is the request timeout of that
     bridge: a test of a COM call that outlasts its deadline gives a
     shorter one, because the tool returns `pending` only when that time
@@ -801,7 +801,8 @@ def guest_run(
                 write_classes=proto.W_GENERAL
                 | proto.W_PROCMEM
                 | proto.W_PORT
-                | proto.W_SECTOR,
+                | proto.W_SECTOR
+                | proto.W_PHYSMEM,
                 host_dir=host_dir,
             )
             # This log writes no file and keeps the counters of this bridge.

@@ -17,9 +17,10 @@ UTF-16LE; PLAN.md 5.2).
 * A response has `kind = RESPONSE`, the `cmd_id` and `req_id` of its
   request and `timeout_ms = 0`.
 * A response with a status other than `OK` has an empty payload, except
-  `E_WIN32` (payload begins with the `u32` `GetLastError` value) and
-  `E_HRESULT` (payload begins with the `u32` `HRESULT`; section COM,
-  "Errors", has the rest).
+  `E_WIN32` (payload begins with the `u32` `GetLastError` value),
+  `E_VXD` (payload begins with the `u32` Win32 error code of the driver
+  call) and `E_HRESULT` (payload begins with the `u32` `HRESULT`; section
+  COM, "Errors", has the rest).
 * A request that the daemon hands to one of its workers gets one
   answer: the response of the worker, or a status that the daemon sends
   when the deadline of the request passes first (`E_TIMEOUT`, or
@@ -1288,11 +1289,14 @@ after every request of the `io` worker and at least once a second.
 
 ## HW (with the driver)
 
-The commands that need `MCP9X.VXD` have no number and no layout in this
-document: they are defined together with the driver (`PLAN.md`, Phase
-4). `proto/mcp9x.def` has the capabilities that the hello reports for
-them when the guest has the driver. A daemon on a guest without the
-driver reports none of them.
+These commands need the driver `MCP9X.VXD`. `proto/mcp9x.def` has the
+capabilities that the hello reports for them when the guest has the
+driver. A daemon on a guest without the driver reports none of them and
+answers `E_UNSUPPORTED`. The commands for `CAP_HW_DISK` and
+`CAP_HARD_RESET` are not defined yet (`PLAN.md`, Phase 4).
+
+A call of the driver that fails gives `E_VXD`; the payload begins with the
+`u32` Win32 error code of the call.
 
 | Capability | What needs it |
 | :--- | :--- |
@@ -1301,10 +1305,85 @@ driver reports none of them.
 | `CAP_HW_DISK` | sectors of a whole hard disk, and the lock of the physical drive |
 | `CAP_HARD_RESET` | the reset of the machine by the driver, a further mode of `SYS_RESET` |
 
+### `HW_PHYS_READ` (0x0420), `HW_PHYS_WRITE` (0x0421)
+
+Read request: `u32 address`, `u32 length` (1 to 65536), `u8 flags`.
+Response: `blob data` with `length` bytes. The address is a physical
+address, and the range must not go past `0xFFFFFFFF`.
+
+Without the flag `PHYS_DEVICE` (1) every page of the range must be RAM or
+ROM:
+
+* an address below `0xA0000`, or from `0xF0000` to `0x10FFFF`;
+* a page from `0x110000` on that the memory manager of Windows knows as RAM.
+
+For any other page the answer is `E_VXD` with 487 and nothing is read,
+because the read of a device register can change the state of the device.
+`0xA0000` to `0xEFFFF` has the memory, the ROMs and the registers of cards,
+and the driver cannot tell them apart without a read; the video BIOS at
+`0xC0000` therefore needs the flag too. With the flag the daemon reads any
+address; an address without memory returns what the bus returns.
+
+Write request: `u32 address`, `blob data` (1 to 65536 bytes, and the
+request must fit into one frame); write class `W_PHYSMEM`; response:
+empty. The daemon does not check what the pages are used for. Windows does
+not see that a page was changed in this way: when it takes the page away
+from a program, it can drop the change as if the page were still equal to
+its copy on the disk.
+
+The driver copies 32 bits at a time and then the last 2 and the last 1
+bytes. A range of 4, 2 or 1 bytes at an address that is a multiple of its
+length is therefore one access to a device. A longer range is copied in
+parts of at most 16 KB, and Windows can change the memory between two
+parts and during the copy. A write that fails can have written the first
+parts. Errors of `E_VXD`: 8, the driver has no memory, or Windows did not
+map or lock a page; 31, Windows did not remove a mapping, and the driver
+serves no memory request until it is loaded again; 170, another program
+uses the driver at this moment.
+
+### `HW_KERN_READ` (0x0422)
+
+Request: `u32 address` (from `0xC0000000`), `u32 length` (1 to 65536).
+Response: `blob data`. The address is a linear address in the arena of the
+system, which is the same in every process. `E_VXD` with 998 when a page
+of the range has no memory, and with 487 when a page is mapped to memory
+that `HW_PHYS_READ` reads only with `PHYS_DEVICE`. 8 also means that
+Windows moved a page to other physical memory during the read, three times
+in a row. The other errors are those of `HW_PHYS_READ`.
+
+### `HW_IO_SEQ` (0x0403)
+
+Request: `u8 count` (1 to 64), then `count` steps of 8 bytes: `u8 op`
+(`IO_IN` 0, `IO_OUT` 1), `u8 width` (1, 2 or 4), `u16 port`, `u32 value`
+(only of an `IO_OUT`). The last byte of a step must not be after port
+`0xFFFF`. Write class `W_PORT` when a step is an `IO_OUT`. Response:
+`count` times `u32`: the value that an `IO_IN` read, and 0 for an `IO_OUT`.
+
+The driver makes the port accesses in Ring 0, one after the other and with
+the interrupts off. No interrupt handler and no other thread runs between
+two steps, and no driver of Windows traps the accesses.
+
+Some registers are selected through an index port and accessed through a
+data port, and a driver of Windows can rely on the index that it has
+written before. For these pairs the driver of MCP9X reads the index port
+before the first step and writes that value back after the last one:
+
+| Index port | Data port | Registers |
+| :--- | :--- | :--- |
+| `0xCF8`, 32 bits | `0xCFC` to `0xCFF` | PCI configuration |
+| `0x3C4`, `0x3CE`, `0x3B4`, `0x3D4` | the port after it | VGA |
+
+It does so only when the list writes the index port and uses the data
+port. An index that a list writes without the data port stays. The index
+of the CMOS memory (port `0x70`) is not restored, because that port cannot
+be read on every machine.
+
+The `net` thread answers the four commands.
+
 `CAP_VXD_DYNAMIC` and `CAP_VXD_STATIC` say how the driver was loaded.
 The commands of "HW (without the driver)" stay as they are when the
-guest has the driver: the daemon serves them from Ring 3, and a request
-for access to the port itself selects the Ring 0 path.
+guest has the driver: the daemon serves them from Ring 3. The bridge sends
+`HW_IO_SEQ` with one step for a port access in Ring 0.
 
 The bridge has the tools that need these capabilities
 (`bridge/src/mcp9x_bridge/tools_drv.py`; `docs/AUDIT.md`, "The tools of

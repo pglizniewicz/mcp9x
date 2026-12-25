@@ -2,12 +2,12 @@
 hw_physmem_read, hw_physmem_write, hw_kernmem_read, hw_io_seq, hw_disk_info,
 hw_disk_read, hw_disk_write, hw_disk_lock and hw_disk_unlock.
 
-The bridge has these tools, with their names and their arguments, before
-the driver exists (PLAN.md, Phase 4; docs/AUDIT.md). A call on a guest
-whose hello lacks the capability of the tool gets the status "profile",
-and nothing is sent. Phase 4 adds the daemon commands of these tools
-together with the driver: until then a call on a guest that reports the
-capability fails with NO_COMMAND_YET after its arguments were checked.
+A call on a guest whose hello lacks the capability of the tool gets the
+status "profile", and nothing is sent. The three memory tools and hw_io_seq
+have daemon commands (docs/PROTOCOL.md, "HW (with the driver)"). Phase 4 of
+PLAN.md adds those of the disk tools: until then a call on a guest that
+reports the capability fails with NO_COMMAND_YET after its arguments were
+checked.
 
 Two more calls need the driver: hw_port_read and hw_port_write with
 `ring0` true (tools_hw), and sys_reset with the mode 'hard' (tools_sys).
@@ -22,6 +22,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from . import hwmsg, proto
+from .hwmsg import MEMORY_MAX
 from .runtime import (
     CHANGES,
     DESTRUCTIVE,
@@ -36,13 +37,10 @@ from .runtime import (
 )
 from .tools_hw import READ_SECTORS_MAX, port_of, sector_bytes
 
-# Largest number of bytes of one memory call.
-MEMORY_MAX = 0x10000
-# hw_kernmem_read takes addresses from here up. The bound is a rule of the
-# tool; Phase 4 checks it against the DDK when the tool gets its command.
+# hw_kernmem_read takes addresses from here up: the arena of the system.
 KERNEL_BASE = 0xC0000000
 # Largest number of steps of one hw_io_seq call (PLAN.md, 4.2.3).
-IO_STEPS_MAX = 64
+IO_STEPS_MAX = proto.IO_STEPS_MAX
 # Hard disks are numbered from 0; the BIOS numbers them from 0x80.
 DISK_MAX = 127
 # The driver refuses sectors from 2^28 on (PLAN.md, 4.2.4).
@@ -50,6 +48,29 @@ LBA_END = 1 << 28
 
 _FULL = "Needs the Full profile: the driver MCP9X.VXD on the guest."
 _STEP_KEYS = {"op", "port", "width", "value"}
+_PHYS_READ_HINTS = {
+    proto.E_VXD: (
+        "487: the range has a page that can belong to a device: one of "
+        "A0000h to EFFFFh, or one above 10FFFFh that is not RAM that Windows "
+        "knows. Such a page is read only with `device` true. 8: Windows did "
+        "not map or lock a page; the call can be repeated. 170: another "
+        "program uses the driver at this moment."
+    ),
+}
+_PHYS_WRITE_HINTS = {
+    proto.E_VXD: (
+        "8: Windows did not map or lock a page; the call can be repeated. "
+        "170: another program uses the driver at this moment."
+    ),
+}
+_KERN_READ_HINTS = {
+    proto.E_VXD: (
+        "998: a page of the range has no memory. 487: a page of the range is "
+        "the memory of a device, which this tool does not read. 8: Windows "
+        "did not lock a page, or moved it during the read; the call can be "
+        "repeated. 170: another program uses the driver at this moment."
+    ),
+}
 
 
 def check_encoding(encoding: str) -> None:
@@ -87,6 +108,17 @@ def memory_bytes(data: str, encoding: str) -> bytes:
     if len(raw) > MEMORY_MAX:
         raise Refusal(f"data has more than {MEMORY_MAX} bytes.")
     return raw
+
+
+def memory_result(address: int, data: bytes, encoding: str) -> dict[str, Any]:
+    """The result of a tool that has read memory."""
+    text = data.hex() if encoding == "hex" else base64.b64encode(data).decode("ascii")
+    return {
+        "address": f"0x{address:08X}",
+        "bytes": len(data),
+        "encoding": encoding,
+        encoding: text,
+    }
 
 
 def has_out_step(steps: object) -> bool:
@@ -141,6 +173,20 @@ def io_steps(steps: list[dict[str, Any]]) -> list[tuple[str, int, int, int]]:
     return checked
 
 
+def step_result(step: tuple[str, int, int, int], value: int) -> dict[str, Any]:
+    """One entry of the result of hw_io_seq."""
+    op, port, width, written = step
+    if op == "out":
+        value = written
+    return {
+        "op": op,
+        "port": port,
+        "width": width,
+        "value": value,
+        "hex": f"0x{value:0{2 * width}X}",
+    }
+
+
 def disk_of(disk: int) -> int:
     """Checks the number of a hard disk."""
     return in_range(disk, 0, DISK_MAX, "disk")
@@ -154,12 +200,13 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "Read memory of the guest machine by its physical address, "
             "without the page tables of Windows: RAM, the ROMs and the memory "
             "of devices, such as the video buffer. `address` is the physical "
-            "address (a number, or text such as '0xC0000') and `length` is "
+            "address (a number, or text such as '0xF0000') and `length` is "
             "the number of bytes, at most 65536. With `encoding` 'hex' the "
             "result is hexadecimal text, and with 'base64' it is base64 text. "
-            "The tool reads a page of device memory only when `device` is "
-            "true, because reading a device register can change the state of "
-            "the device. The tool reads the pages of one call one after "
+            "The tool reads device memory only when `device` is true, because "
+            "reading a device register can change the state of the device. "
+            "The addresses 0xA0000 to 0xEFFFF, with the video buffer and the "
+            "video BIOS, always count as device memory. The tool reads the pages of one call one after "
             "another, so memory that Windows uses can change while the call "
             "runs. " + _FULL
         ),
@@ -171,10 +218,17 @@ def register(server: MCPServer, bridge: Bridge) -> None:
         device: bool = False,
         encoding: str = "hex",
     ) -> dict[str, Any]:
-        async def body(_guest: Guest) -> dict[str, Any]:
-            memory_range(address, length)
+        async def body(guest: Guest) -> dict[str, Any]:
+            start = memory_range(address, length)
             check_encoding(encoding)
-            raise ToolFailure(NO_COMMAND_YET)
+            # changes: a lost connection does not send the read of a device
+            # again.
+            answer = await guest.request(
+                proto.HW_PHYS_READ,
+                hwmsg.pack_phys_read(start, length, device),
+                changes=device,
+            )
+            return memory_result(start, hwmsg.parse_memory(answer, length), encoding)
 
         arguments = {
             "address": address,
@@ -183,7 +237,11 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "encoding": encoding,
         }
         return await bridge.run(
-            "hw_physmem_read", arguments, body, caps=proto.CAP_HW_PHYSMEM
+            "hw_physmem_read",
+            arguments,
+            body,
+            caps=proto.CAP_HW_PHYSMEM,
+            hints=_PHYS_READ_HINTS,
         )
 
     @server.tool(
@@ -203,10 +261,21 @@ def register(server: MCPServer, bridge: Bridge) -> None:
     async def hw_physmem_write(
         address: int | str, data: str, encoding: str = "hex"
     ) -> dict[str, Any]:
-        async def body(_guest: Guest) -> dict[str, Any]:
+        async def body(guest: Guest) -> dict[str, Any]:
             raw = memory_bytes(data, encoding)
-            memory_range(address, len(raw))
-            raise ToolFailure(NO_COMMAND_YET)
+            start = memory_range(address, len(raw))
+            step = min(
+                hwmsg.MEMORY_WRITE_MAX,
+                guest.session.max_payload - hwmsg.MEMORY_WRITE_HEAD,
+            )
+            for offset in range(0, len(raw), step):
+                part = raw[offset : offset + step]
+                await guest.request(
+                    proto.HW_PHYS_WRITE,
+                    hwmsg.pack_phys_write(start + offset, part),
+                    changes=True,
+                )
+            return {"address": f"0x{start:08X}", "bytes": len(raw), "ok": True}
 
         return await bridge.run(
             "hw_physmem_write",
@@ -215,6 +284,7 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             changes=True,
             write_class=proto.W_PHYSMEM,
             caps=proto.CAP_HW_PHYSMEM,
+            hints=_PHYS_WRITE_HINTS,
         )
 
     @server.tool(
@@ -234,16 +304,20 @@ def register(server: MCPServer, bridge: Bridge) -> None:
     async def hw_kernmem_read(
         address: int | str, length: int = 256, encoding: str = "hex"
     ) -> dict[str, Any]:
-        async def body(_guest: Guest) -> dict[str, Any]:
-            memory_range(address, length, KERNEL_BASE)
+        async def body(guest: Guest) -> dict[str, Any]:
+            start = memory_range(address, length, KERNEL_BASE)
             check_encoding(encoding)
-            raise ToolFailure(NO_COMMAND_YET)
+            answer = await guest.request(
+                proto.HW_KERN_READ, hwmsg.pack_kern_read(start, length)
+            )
+            return memory_result(start, hwmsg.parse_memory(answer, length), encoding)
 
         return await bridge.run(
             "hw_kernmem_read",
             {"address": address, "length": length, "encoding": encoding},
             body,
             caps=proto.CAP_HW_PHYSMEM,
+            hints=_KERN_READ_HINTS,
         )
 
     @server.tool(
@@ -260,7 +334,9 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "or text such as '0x70'), `width` (1, 2 or 4 bytes; 1 when left "
             "out) and, for an 'out', `value`. The result has one entry for "
             "each step; the entry of an 'in' step has the value that was "
-            "read. A wrong write can "
+            "read. When the list writes 0xCF8 or an index port of the VGA "
+            "and also uses the data port of that index port, the driver "
+            "writes the former index back at the end. A wrong write can "
             "stop a device or the whole guest. " + _FULL + " Needs the write "
             "class port for a list with an 'out' step; that class is off by "
             "default on the bridge and on the daemon."
@@ -268,9 +344,17 @@ def register(server: MCPServer, bridge: Bridge) -> None:
         annotations=DESTRUCTIVE,
     )
     async def hw_io_seq(steps: list[dict[str, Any]]) -> dict[str, Any]:
-        async def body(_guest: Guest) -> dict[str, Any]:
-            io_steps(steps)
-            raise ToolFailure(NO_COMMAND_YET)
+        async def body(guest: Guest) -> dict[str, Any]:
+            checked = io_steps(steps)
+            # changes: a lost connection does not send the list again, because
+            # the read of a port can change the state of its device too.
+            answer = await guest.request(
+                proto.HW_IO_SEQ, hwmsg.pack_io_seq(checked), changes=True
+            )
+            values = hwmsg.parse_io_seq(answer, len(checked))
+            return {
+                "steps": [step_result(*s) for s in zip(checked, values, strict=True)]
+            }
 
         writes = has_out_step(steps)
         return await bridge.run(

@@ -13,8 +13,16 @@
  *   name    open "\\.\name" while the first handle is open
  *   after   open "\\.\name" when both handles are closed: 2 when the
  *           driver was unloaded, 0 when it is still loaded
+ *
+ * With a count after the name (name*1000) the program does this that many
+ * times and writes one line for all of them: how often the four results
+ * were 2, 0, 0 and 2, and the results of the first time they were not.
+ *
+ * The name ? opens MCPPROBE.VXD in the same directory and writes one line
+ * with what its call MCPPROBE_MEM returns (mcpprobe.h).
  */
 #include <windows.h>
+#include "mcpprobe.h"
 
 static HANDLE s_out;
 
@@ -45,26 +53,114 @@ static DWORD try_name(const char *device)
     return err;
 }
 
-static void run(const char *dir, const char *name)
+typedef struct {
+    DWORD before, load, name, after;
+} Results;
+
+static HANDLE load_vxd(const char *dir, const char *name, DWORD *err)
+{
+    char path[MAX_PATH + 24];
+
+    wsprintfA(path, "\\\\.\\%s%s.VXD", (LPSTR)dir, (LPSTR)name);
+    return open_vxd(path, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, err);
+}
+
+static void once(const char *dir, const char *name, Results *r)
 {
     char device[MAX_PATH + 8];
-    char path[MAX_PATH + 24];
-    char text[MAX_PATH + 100];
-    DWORD before, load, by_name;
     HANDLE h;
 
     wsprintfA(device, "\\\\.\\%s", (LPSTR)name);
-    wsprintfA(path, "\\\\.\\%s%s.VXD", (LPSTR)dir, (LPSTR)name);
-    put(name);
-    before = try_name(device);
-    h = open_vxd(path, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, &load);
-    by_name = try_name(device);
+    r->before = try_name(device);
+    h = load_vxd(dir, name, &r->load);
+    r->name = try_name(device);
     if (h != INVALID_HANDLE_VALUE) {
         CloseHandle(h);
     }
-    wsprintfA(text, ": before %lu, load %lu, name %lu, after %lu\r\n", before, load, by_name,
-              try_name(device));
+    r->after = try_name(device);
+}
+
+static void put_results(const char *label, const Results *r)
+{
+    char text[200];
+
+    wsprintfA(text, "%s before %lu, load %lu, name %lu, after %lu\r\n", (LPSTR)label, r->before,
+              r->load, r->name, r->after);
     put(text);
+}
+
+/* count is 0 for a name without a count. */
+static void run(const char *dir, const char *name, DWORD count)
+{
+    Results r, wrong;
+    char text[200];
+    DWORD start = GetTickCount();
+    DWORD good = 0;
+    DWORD i;
+
+    put(name);
+    if (count == 0) {
+        once(dir, name, &r);
+        put_results(":", &r);
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        once(dir, name, &r);
+        if (r.before == 2 && r.load == 0 && r.name == 0 && r.after == 2) {
+            good++;
+        } else if (good == i) {
+            wrong = r;
+        }
+    }
+    wsprintfA(text, ": %lu of %lu loads as expected, %lu ms\r\n", good, count,
+              GetTickCount() - start);
+    put(text);
+    if (good != count) {
+        put_results("  the first other one:", &wrong);
+    }
+}
+
+static void put_memory(const char *dir)
+{
+    McpProbeMem mem;
+    char text[200];
+    DWORD err, got;
+    HANDLE h;
+
+    ZeroMemory(&mem, sizeof(mem));
+    h = load_vxd(dir, "MCPPROBE", &err);
+
+    if (h != INVALID_HANDLE_VALUE) {
+        if (!DeviceIoControl(h, MCPPROBE_MEM, NULL, 0, &mem, sizeof(mem), &got, NULL)) {
+            err = GetLastError();
+        }
+        CloseHandle(h);
+    }
+    if (err) {
+        wsprintfA(text, "?: error %lu\r\n", err);
+    } else {
+        wsprintfA(text,
+                  "?: physical %lu, free %lu, locked %lu, committed %lu, reservation at %08lX\r\n",
+                  mem.info[1], mem.info[2], mem.info[1] - mem.info[3], mem.info[13], mem.at);
+    }
+    put(text);
+}
+
+/* Cuts *N off the name and returns N, or 0 when there is none. */
+static DWORD split_count(char *name)
+{
+    DWORD n = 0;
+
+    while (*name && *name != '*') {
+        name++;
+    }
+    if (*name) {
+        *name++ = '\0';
+        while (*name >= '0' && *name <= '9') {
+            n = n * 10 + (DWORD)(*name++ - '0');
+        }
+    }
+    return n;
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
@@ -101,8 +197,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         if (*next) {
             *next++ = '\0';
         }
-        if (*name) {
-            run(dir, name);
+        if (*name == '?') {
+            put_memory(dir);
+        } else if (*name) {
+            run(dir, name, split_count(name));
         }
     }
     put("done\r\n");

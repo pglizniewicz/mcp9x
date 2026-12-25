@@ -8,8 +8,7 @@ each in the configuration of the bridge and in MCP9X.INI of the guest.
 The two port tools have an argument `ring0`. A call with `ring0` true
 needs the driver of the Full profile, as the tools of tools_drv do: on a
 guest without CAP_HW_IO_SEQ it gets the status "profile", and on a guest
-that has the capability it fails with NO_COMMAND_YET until the driver
-has the command.
+that has the capability the bridge sends HW_IO_SEQ with one step.
 """
 
 from __future__ import annotations
@@ -25,13 +24,11 @@ from .errors import BridgeError, GuestError
 from .runtime import (
     CHANGES,
     DESTRUCTIVE,
-    NO_COMMAND_YET,
     READ_ONLY,
     Bridge,
     Guest,
     OutcomeUnknown,
     Refusal,
-    ToolFailure,
     in_range,
     number,
 )
@@ -164,6 +161,24 @@ def written_note(sector: int, done: int, part: int, exc: BridgeError) -> str:
     )
 
 
+async def ring0_step(guest: Guest, step: tuple[str, int, int, int]) -> int:
+    """Makes one port access in the driver, as a list of one step."""
+    answer = await guest.request(
+        proto.HW_IO_SEQ, hwmsg.pack_io_seq([step]), changes=True
+    )
+    (value,) = hwmsg.parse_io_seq(answer, 1)
+    return value
+
+
+def port_result(port: int, width: int, value: int) -> dict[str, Any]:
+    return {
+        "port": port,
+        "width": width,
+        "value": value,
+        "hex": f"0x{value:0{2 * width}X}",
+    }
+
+
 def register(server: MCPServer, bridge: Bridge) -> None:
     """Adds the hardware tools to the server."""
 
@@ -192,7 +207,8 @@ def register(server: MCPServer, bridge: Bridge) -> None:
         async def body(guest: Guest) -> dict[str, Any]:
             number_of_port = port_of(port, width)
             if ring0:
-                raise ToolFailure(NO_COMMAND_YET)
+                value = await ring0_step(guest, ("in", number_of_port, width, 0))
+                return port_result(number_of_port, width, value)
             need_ports(guest)
             # changes=True: a lost connection does not send the read again.
             answer = await guest.request(
@@ -200,13 +216,7 @@ def register(server: MCPServer, bridge: Bridge) -> None:
                 hwmsg.pack_port_read(number_of_port, width),
                 changes=True,
             )
-            value = hwmsg.parse_port_read(answer)
-            return {
-                "port": number_of_port,
-                "width": width,
-                "value": value,
-                "hex": f"0x{value:0{2 * width}X}",
-            }
+            return port_result(number_of_port, width, hwmsg.parse_port_read(answer))
 
         return await bridge.run(
             "hw_port_read",
@@ -241,13 +251,14 @@ def register(server: MCPServer, bridge: Bridge) -> None:
                 number(value, "value"), 0, (1 << (8 * width)) - 1, "value"
             )
             if ring0:
-                raise ToolFailure(NO_COMMAND_YET)
-            need_ports(guest)
-            await guest.request(
-                proto.HW_PORT_WRITE,
-                hwmsg.pack_port_write(number_of_port, width, written),
-                changes=True,
-            )
+                await ring0_step(guest, ("out", number_of_port, width, written))
+            else:
+                need_ports(guest)
+                await guest.request(
+                    proto.HW_PORT_WRITE,
+                    hwmsg.pack_port_write(number_of_port, width, written),
+                    changes=True,
+                )
             return {
                 "port": number_of_port,
                 "width": width,

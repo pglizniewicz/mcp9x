@@ -1,21 +1,34 @@
-"""Payloads of the HW commands that need no driver (docs/PROTOCOL.md, HW)."""
+"""Payloads of the HW commands (docs/PROTOCOL.md, HW)."""
 
 from __future__ import annotations
 
 import struct
+from collections.abc import Sequence
 
-from .text import Cursor, pack_blob
+from . import proto
+from .text import Cursor, PayloadError, pack_blob
 
 SECTOR_SIZE = 512
 # Largest number of sectors of one HW_SECTOR_READ or HW_SECTOR_WRITE.
 SECTORS_MAX = 64
 PORT_WIDTHS = (1, 2, 4)
+# Largest number of bytes of one HW_PHYS_READ or HW_KERN_READ.
+MEMORY_MAX = 0x10000
+# Largest number of bytes that the bridge sends in one HW_PHYS_WRITE: the
+# request with its header has to fit into one frame.
+MEMORY_WRITE_MAX = 0x8000
+# The bytes of an HW_PHYS_WRITE before the data. A session can have a smaller
+# frame than MEMORY_WRITE_MAX and these bytes (MaxPayload in MCP9X.INI).
+MEMORY_WRITE_HEAD = 8
 
 _PORT_READ = struct.Struct("<HB")
 _PORT_WRITE = struct.Struct("<HBI")
 _SECTOR_READ = struct.Struct("<BIH")
 _SECTOR_WRITE = struct.Struct("<BI")
 _VOL_LOCK = struct.Struct("<BBH")
+_PHYS_READ = struct.Struct("<IIB")
+_RANGE = struct.Struct("<II")
+_IO_STEP = struct.Struct("<BBHI")
 
 
 def pack_port_read(port: int, width: int) -> bytes:
@@ -47,6 +60,44 @@ def pack_vol_lock(drive: int, level: int, permissions: int) -> bytes:
 
 def pack_vol_unlock(drive: int) -> bytes:
     return bytes([drive])
+
+
+def pack_phys_read(address: int, length: int, device: bool) -> bytes:
+    return _PHYS_READ.pack(address, length, proto.PHYS_DEVICE if device else 0)
+
+
+def pack_phys_write(address: int, data: bytes) -> bytes:
+    return address.to_bytes(4, "little") + pack_blob(data)
+
+
+def pack_kern_read(address: int, length: int) -> bytes:
+    return _RANGE.pack(address, length)
+
+
+def pack_io_seq(steps: Sequence[tuple[str, int, int, int]]) -> bytes:
+    """An HW_IO_SEQ request; a step is (op, port, width, value)."""
+    ops = {"in": proto.IO_IN, "out": proto.IO_OUT}
+    return bytes([len(steps)]) + b"".join(
+        _IO_STEP.pack(ops[op], width, port, value) for op, port, width, value in steps
+    )
+
+
+def parse_io_seq(payload: bytes, count: int) -> list[int]:
+    """One value for each step; the value of an 'out' step is 0."""
+    cursor = Cursor(payload)
+    values = [cursor.u32() for _ in range(count)]
+    cursor.expect_end()
+    return values
+
+
+def parse_memory(payload: bytes, length: int) -> bytes:
+    """The data of an HW_PHYS_READ or HW_KERN_READ response."""
+    cursor = Cursor(payload)
+    data = cursor.blob()
+    cursor.expect_end()
+    if len(data) != length:
+        raise PayloadError(f"the daemon returned {len(data)} bytes for {length}")
+    return data
 
 
 def drive_number(letter: str) -> int:

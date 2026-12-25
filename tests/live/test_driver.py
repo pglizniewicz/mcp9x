@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 import pytest
 from conftest import FIXTURES, seen_in_this_run
-from mcp9x_bridge import fsmsg, procmsg, proto
+from mcp9x_bridge import fsmsg, hwmsg, procmsg, proto
 from mcp9x_bridge.client import (
     ConnectionLost,
     GuestClient,
@@ -53,6 +53,10 @@ LOG_WAIT_S = 20.0
 NO_LOG_WAIT_S = 4.0
 # On two systems the driver refused 29 and 47 calls in 20 s.
 RACE_SECONDS = 20
+# How many programs a test ends while they call the driver.
+KILLS = 25
+# How often a test loads the driver and closes its handle during a call.
+UNLOADS = 60
 DRIVER_CAPS = (
     proto.CAP_VXD_DYNAMIC
     | proto.CAP_VXD_STATIC
@@ -61,6 +65,8 @@ DRIVER_CAPS = (
     | proto.CAP_HW_IO_SEQ
     | proto.CAP_HARD_RESET
 )
+# What a worker has that has loaded the driver of this build.
+LOADED_CAPS = proto.CAP_VXD_DYNAMIC | proto.CAP_HW_PHYSMEM | proto.CAP_HW_IO_SEQ
 # At most one of these flags is set.
 DRIVER_HEALTH = (
     proto.HEALTH_DRIVER_SKIPPED
@@ -329,7 +335,7 @@ def test_the_worker_loads_the_driver_beside_the_program(daemon: Daemon) -> None:
     """The driver has no command besides the version request, so the hello
     has only the capability of the load itself."""
     caps, log = daemon.start_with(VXD.read_bytes())
-    assert caps & DRIVER_CAPS == proto.CAP_VXD_DYNAMIC
+    assert caps & DRIVER_CAPS == LOADED_CAPS
     assert log == [
         f"loaded by the daemon, interface 0x{interface()[::-1].hex().upper()}"
     ]
@@ -356,7 +362,7 @@ def test_after_a_load_that_did_not_end_the_driver_is_not_loaded(
         ]
         assert daemon.look() == (marker, proto.HEALTH_DRIVER_SKIPPED)
     caps, _ = daemon.start_with(VXD.read_bytes())
-    assert caps & DRIVER_CAPS == proto.CAP_VXD_DYNAMIC
+    assert caps & DRIVER_CAPS == LOADED_CAPS
     assert daemon.look() == (None, 0)
 
 
@@ -364,7 +370,7 @@ def test_an_empty_marker_does_not_stop_a_load(daemon: Daemon) -> None:
     """The daemon empties the marker before it deletes it. When the power
     fails between the two, the disk has an empty marker of a load that ended."""
     caps, log = daemon.start_with(VXD.read_bytes(), marker=b"")
-    assert caps & DRIVER_CAPS == proto.CAP_VXD_DYNAMIC
+    assert caps & DRIVER_CAPS == LOADED_CAPS
     assert len(log) == 1
     assert daemon.look() == (None, 0)
 
@@ -388,7 +394,7 @@ def test_a_driver_of_another_build_is_not_used(daemon: Daemon) -> None:
     ]
     assert daemon.look() == (None, proto.HEALTH_DRIVER_FAILED)
     caps, _ = daemon.start_with(data)
-    assert caps & DRIVER_CAPS == proto.CAP_VXD_DYNAMIC
+    assert caps & DRIVER_CAPS == LOADED_CAPS
     assert daemon.look() == (None, 0)
 
 
@@ -437,13 +443,16 @@ def test_a_file_that_is_no_driver_is_not_loaded(daemon: Daemon) -> None:
     seen_in_this_run(log[0])
 
 
-async def vxdcall(daemon: Daemon, client: GuestClient, seconds: int = 0) -> list[str]:
+async def vxdcall(
+    daemon: Daemon, client: GuestClient, seconds: int = 0, mode: str = ""
+) -> list[str]:
     """Runs VXDCALL.EXE in the directory of the daemon; returns the lines of its report."""
     await client.connect()
     program = f"{daemon.directory}\\VXDCALL.EXE"
     await daemon.write(client, "VXDCALL.EXE", (FIXTURES / "VXDCALL.EXE").read_bytes())
     try:
-        command = f'"{program}" {daemon.directory}\\VXDCALL.TXT {seconds or ""}'
+        what = f"{mode}{seconds}" if seconds else ""
+        command = f'"{program}" {daemon.directory}\\VXDCALL.TXT {what}'
         payload = procmsg.pack_proc_exec(
             0, 0, 0, command, daemon.directory, daemon.codec
         )
@@ -505,3 +514,115 @@ def test_a_buffer_that_is_decommitted_during_the_call(loaded: Daemon) -> None:
     assert good and windows
     assert other == 0
     assert driver > 0, "no page was decommitted between KERNEL32 and the driver"
+
+
+def test_a_program_that_is_ended_during_a_call(loaded: Daemon) -> None:
+    """VXDCALL.EXE reads memory through the driver in a loop, and the daemon
+    ends it. An ended thread that had left the driver busy would make every
+    later read of the daemon fail with ERROR_BUSY (170)."""
+
+    async def step(client: GuestClient) -> int:
+        await client.connect()
+        program = f"{loaded.directory}\\VXDCALL.EXE"
+        await loaded.write(
+            client, "VXDCALL.EXE", (FIXTURES / "VXDCALL.EXE").read_bytes()
+        )
+        payload = procmsg.pack_proc_exec(
+            0,
+            0,
+            0,
+            f'"{program}" {loaded.directory}\\VXDCALL.TXT r60',
+            loaded.directory,
+            loaded.codec,
+        )
+        read = hwmsg.pack_phys_read(0xF0000, 16, device=False)
+        busy = 0
+        for number in range(KILLS):
+            started = await client.request(proto.PROC_EXEC, payload, timeout_ms=10000)
+            pid = procmsg.parse_proc_exec(started)["pid"]
+            assert isinstance(pid, int)
+            await asyncio.sleep(0.5 + 0.037 * number)
+            # The program is in the driver for most of its time.
+            for _ in range(5):
+                try:
+                    await client.request(proto.HW_PHYS_READ, read)
+                except GuestError as error:
+                    assert (error.status, error.code) == (proto.E_VXD, 170)
+                    busy += 1
+            await client.request(proto.PROC_KILL, procmsg.pack_proc_kill(pid, 99))
+            # Windows ends the thread when its call has returned.
+            deadline = time.monotonic() + 5.0
+            while True:
+                try:
+                    answer = await client.request(proto.HW_PHYS_READ, read)
+                    break
+                except GuestError as error:
+                    assert (error.status, error.code) == (proto.E_VXD, 170)
+                    assert time.monotonic() < deadline, f"busy after program {number}"
+                await asyncio.sleep(0.1)
+            assert any(hwmsg.parse_memory(answer, 16)), number
+        await loaded.delete(client, "VXDCALL.EXE")
+        await loaded.delete(client, "VXDCALL.TXT")
+        return busy
+
+    seen_in_this_run(f"{KILLS} programs ended, {loaded.run(step)} reads refused before")
+    # The ended threads do not keep the driver in memory: Windows unloads it
+    # with the worker that had loaded it.
+    loaded.start_with(VXD.read_bytes(), line=b"Driver=0\r\n")
+    lines = loaded.run(lambda client: vxdcall(loaded, client))
+    assert lines[-1].startswith("the driver is not loaded"), lines[-1]
+
+
+def test_the_last_handle_is_closed_during_a_call(daemon: Daemon) -> None:
+    """One thread of VXDCALL.EXE closes the only handle of the driver while
+    another one is in a call. The driver refuses the unload then, because the
+    call returns to its code."""
+    if not (FIXTURES / "VXDCALL.EXE").is_file():
+        pytest.skip("build/fixtures has no VXDCALL.EXE (make fixtures)")
+    caps, _ = daemon.start_with(VXD.read_bytes(), line=b"Driver=0\r\n")
+    assert not caps & DRIVER_CAPS
+    line = daemon.run(lambda client: vxdcall(daemon, client, UNLOADS, "u"))[-1]
+    match = re.fullmatch(
+        r"done, unloads: (\d+) of (\d+) loads, (\d+) reads, (\d+) kept, "
+        r"(\d+) stuck, error (\d+)",
+        line,
+    )
+    assert match, line
+    done, loads, reads, _, stuck, _ = map(int, match.groups())
+    seen_in_this_run(line)
+    assert done == loads
+    assert reads
+    assert stuck == 0
+
+
+def test_a_driver_that_was_left_in_memory_is_unloaded(daemon: Daemon) -> None:
+    """Windows counts only the handle of the open that has loaded the driver.
+    When it is closed while a program has another handle, the driver refuses
+    the unload, and nothing unloads it later. The next worker does that. It
+    has no driver afterwards, because the file is not there."""
+    if not (FIXTURES / "VXDCALL.EXE").is_file():
+        pytest.skip("build/fixtures has no VXDCALL.EXE (make fixtures)")
+    daemon.start_with(VXD.read_bytes(), line=b"Driver=0\r\n")
+    line = daemon.run(lambda client: vxdcall(daemon, client, 1, "k"))[-1]
+    assert line == "done, second handle: error 0, driver in memory: 1"
+    caps, log = daemon.start_with(None)
+    assert not caps & DRIVER_CAPS
+    assert log == ["none, the directory of the daemon has no MCP9X.VXD"]
+
+
+def test_no_thread_runs_between_the_steps_of_a_list(loaded: Daemon) -> None:
+    """One thread of VXDCALL.EXE selects a register of the CMOS memory in a
+    loop, while the driver selects and reads another one 32 times in each
+    list. A thread that ran between two steps of a list would leave its own
+    register selected, and the list would return a wrong value."""
+    line = loaded.run(lambda client: vxdcall(loaded, client, RACE_SECONDS, "c"))[-1]
+    match = re.fullmatch(
+        r"done, ports: (\d+) lists, (\d+) errors, (\d+) wrong values, "
+        r"register \w\w, (\d+) loops",
+        line,
+    )
+    assert match, line
+    lists, errors, wrong, loops = map(int, match.groups())
+    seen_in_this_run(line)
+    assert lists and loops
+    assert (errors, wrong) == (0, 0)

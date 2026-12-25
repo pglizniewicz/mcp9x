@@ -607,8 +607,10 @@ static void dispatch(int link)
         u16 status = MCP9X_OK;
 
         buf_init(&out);
-        if (hw_port_command(cmd, payload, len, &out, &status)) {
-            respond(link, cmd, req_id, status, out.data, status == MCP9X_OK ? out.len : 0);
+        if (hw_port_command(cmd, payload, len, &out, &status) ||
+            hw_mem_command(cmd, payload, len, &out, &status) ||
+            hw_ioseq_command(cmd, payload, len, &out, &status)) {
+            respond(link, cmd, req_id, status, out.data, out.len);
             buf_free(&out);
             return;
         }

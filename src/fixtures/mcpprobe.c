@@ -19,7 +19,9 @@
  *     (MCPPROBE_FAULT);
  *   - whether the service _VolFlush returns while Win16Mutex is held, what
  *     is on the disks after it, and whether the callback of a time-out
- *     runs while a call does not return (MCPPROBE_FLUSH).
+ *     runs while a call does not return (MCPPROBE_FLUSH);
+ *   - whether another driver leaves memory or linear addresses behind
+ *     (MCPPROBE_MEM).
  *
  * Outside a MCPPROBE_FLUSH call it has no time-out and no semaphore, so it
  * has nothing to release when Windows unloads it. The program must not
@@ -99,6 +101,9 @@ DWORD __cdecl probe_sem_create(void);
 void __cdecl probe_sem_wait(DWORD handle);
 void __cdecl probe_sem_signal(DWORD handle);
 void __cdecl probe_sem_destroy(DWORD handle);
+void __cdecl probe_page_info(DWORD *info);
+DWORD __cdecl probe_reserve(DWORD pages);
+DWORD __cdecl probe_page_free(DWORD address);
 
 static DWORD get_state(const DiocParams *p)
 {
@@ -271,6 +276,34 @@ static DWORD release(void)
     return 0;
 }
 
+/* The service writes to a buffer on the stack of the driver, which is in
+ * memory; only the copy can touch a page of the caller that is not. */
+static DWORD get_mem(const DiocParams *p)
+{
+    McpProbeMem *to = (McpProbeMem *)p->out_buf;
+    DWORD info[MCPPROBE_MEM_INFO];
+    DWORD i;
+
+    if (to == 0 || p->out_size < sizeof(McpProbeMem)) {
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+    for (i = 0; i < MCPPROBE_MEM_INFO; i++) {
+        info[i] = 0;
+    }
+    probe_page_info(info);
+    for (i = 0; i < MCPPROBE_MEM_INFO; i++) {
+        to->info[i] = info[i];
+    }
+    to->at = probe_reserve(MCPPROBE_MEM_PAGES);
+    if (to->at != 0xFFFFFFFFUL && !probe_page_free(to->at)) {
+        return ERROR_GEN_FAILURE;
+    }
+    if (p->returned != 0) {
+        *(DWORD *)p->returned = sizeof(McpProbeMem);
+    }
+    return 0;
+}
+
 DWORD __cdecl probe_dioc(const DiocParams *p)
 {
     DWORD code = p->code;
@@ -304,6 +337,9 @@ DWORD __cdecl probe_dioc(const DiocParams *p)
     }
     if (code == MCPPROBE_RELEASE) {
         return release();
+    }
+    if (code == MCPPROBE_MEM) {
+        return get_mem(p);
     }
     return ERROR_NOT_SUPPORTED;
 }

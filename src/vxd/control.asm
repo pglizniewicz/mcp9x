@@ -15,21 +15,28 @@
 ;   23h  W32_DEVICEIOCONTROL: a call of a Win32 program. ESI has the
 ;        address of its parameters (Dioc of ioctl.h); the value returned in
 ;        EAX is 0 or a Win32 error code
+;   1Ch  SYS_DYNAMIC_DEVICE_EXIT: the driver will be unloaded. A set carry
+;        flag refuses that
+;   20h  Thread_Not_Executeable: Windows has stopped the thread in EDI for
+;        good
 ;
-; The driver has nothing to do for any other message, 1Ch among them
-; (SYS_DYNAMIC_DEVICE_EXIT, before the driver is unloaded): it installs
-; nothing.
+; The driver has nothing to do for any other message.
 
         .386p
         .model flat
 
         extrn _vxd_ioctl:near
+        extrn _vxd_init:near
+        extrn _vxd_exit:near
+        extrn _vxd_thread_ended:near
         extrn _vxd_load:dword
 
         public MCP9X_DDB
 
 MSG_DEVICE_INIT     equ 01h
 MSG_DYNAMIC_INIT    equ 1Bh
+MSG_DYNAMIC_EXIT    equ 1Ch
+MSG_THREAD_ENDED    equ 20h
 MSG_DEVICE_CONTROL  equ 23h
 LOAD_DYNAMIC        equ 1           ; MCP9X_VXD_DYNAMIC of mcp9x_vxd.h
 LOAD_STATIC         equ 2           ; MCP9X_VXD_STATIC
@@ -62,11 +69,36 @@ vxd_control proc near
         cmp eax, MSG_DYNAMIC_INIT
         jne short not_dynamic
         mov dword ptr [_vxd_load], LOAD_DYNAMIC
+        jmp short loaded
 not_dynamic:
+        cmp eax, MSG_DYNAMIC_EXIT
+        je short unload
+        cmp eax, MSG_THREAD_ENDED
+        je short thread_ended
         cmp eax, MSG_DEVICE_INIT
-        jne short not_static
+        jne short done
         mov dword ptr [_vxd_load], LOAD_STATIC
-not_static:
+loaded:
+        cld
+        pushad
+        call _vxd_init
+        popad
+        jmp short done
+unload:
+        cld
+        pushad
+        call _vxd_exit
+        cmp eax, 1                      ; carry when it returned 0
+        popad
+        ret
+thread_ended:
+        cld
+        pushad
+        push edi
+        call _vxd_thread_ended
+        add esp, 4
+        popad
+done:
         clc
         ret
 device_control:

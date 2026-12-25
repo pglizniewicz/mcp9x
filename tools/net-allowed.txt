@@ -47,6 +47,10 @@ kernel32!SetFilePointer             # probe read; called at startup only
 kernel32!WriteFile                  # probe append
 kernel32!FlushFileBuffers           # probe append
 
+# --- the driver (drvcall.c) ---
+kernel32!DeviceIoControl            # daemon (a call of MCP9X.VXD)
+kernel32!GetLastError               # daemon (after a failed call of MCP9X.VXD)
+
 # --- Winsock 1.1 ---
 wsock32!WSAStartup                  # called at startup only
 wsock32!WSACleanup                  # called at exit only

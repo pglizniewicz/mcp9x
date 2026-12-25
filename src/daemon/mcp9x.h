@@ -121,6 +121,15 @@ void nonce_make(u8 out[MCP9X_NONCE_SIZE], const u8 *mix, u32 mix_len);
    no such driver it sets g_sys.driver_health. Called once, after
    sysinfo_gather() and before the threads start. */
 void driver_open(void);
+/* The open driver, or INVALID_HANDLE_VALUE. driver_open() sets it before
+   the other threads exist. */
+extern HANDLE g_driver;
+/* A call of the driver with a control code of mcp9x_vxd.h. `in` has in_len
+   bytes and begins with an input structure of head_size bytes, whose first
+   two fields the function fills. Returns 0 when the driver has written
+   out_len bytes, else the Win32 error code. */
+DWORD driver_call(HANDLE driver, u32 code, void *in, u32 head_size, u32 in_len, void *out,
+                  u32 out_len);
 /* Deletes the marker of a load that did not end, so that the next worker
    loads the driver again. Needs g_exe_dir. */
 void driver_marker_delete(void);
@@ -343,6 +352,10 @@ void hw_vol_idle(void);
 /* Net thread: answers HW_PORT_READ and HW_PORT_WRITE. Returns 0 when cmd
    is another command. */
 int  hw_port_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status);
+/* The same for HW_PHYS_READ, HW_PHYS_WRITE and HW_KERN_READ. */
+int  hw_mem_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status);
+/* The same for HW_IO_SEQ. */
+int  hw_ioseq_command(u16 cmd, const u8 *payload, u32 len, Buf *out, u16 *status);
 
 #ifdef MCP9X_DEBUG
 /* Milliseconds that the pulse thread sleeps before its next USER call;

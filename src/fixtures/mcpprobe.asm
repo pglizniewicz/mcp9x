@@ -74,6 +74,9 @@
         public _probe_sem_wait
         public _probe_sem_signal
         public _probe_sem_destroy
+        public _probe_page_info
+        public _probe_reserve
+        public _probe_page_free
 
 MSGS            equ 64              ; MCPPROBE_MSGS of mcpprobe.h
 UNITS           equ 26              ; MCPPROBE_UNITS of mcpprobe.h
@@ -91,11 +94,16 @@ Signal_Semaphore        equ 0028h
 Set_Global_Time_Out     equ 003Ch
 Cancel_Time_Out         equ 003Eh
 Get_System_Time         equ 003Fh
+PageFree                equ 0055h
+GetDemandPageInfo       equ 006Fh
 Set_Async_Time_Out      equ 00FEh
+PageReserve             equ 011Dh
 Get_System_Time_Address equ 0144h
 IFSMGR                  equ 0040h
 VolFlush                equ 004Ch
 BLOCK_SVC_INTS          equ 1       ; events run while the thread waits
+PR_SYSTEM               equ 80080000h   ; anywhere in the system arena
+PR_FIXED                equ 00000008h
 
 service macro device, number
         int 20h
@@ -321,6 +329,39 @@ _probe_sem_destroy proc near
         service VMM, Destroy_Semaphore
         ret
 _probe_sem_destroy endp
+
+; void __cdecl probe_page_info(unsigned long info[16]);
+_probe_page_info proc near
+        mov eax, [esp + 4]
+        push 0
+        push eax
+        service VMM, GetDemandPageInfo
+        add esp, 8
+        ret
+_probe_page_info endp
+
+; unsigned long __cdecl probe_reserve(unsigned long pages);
+; Reserves pages of the system arena. Returns the address, or 0FFFFFFFFh.
+_probe_reserve proc near
+        mov eax, [esp + 4]
+        push PR_FIXED
+        push eax
+        push PR_SYSTEM
+        service VMM, PageReserve
+        add esp, 12
+        ret
+_probe_reserve endp
+
+; unsigned long __cdecl probe_page_free(unsigned long address);
+; Returns 0 when that failed.
+_probe_page_free proc near
+        mov eax, [esp + 4]
+        push 0
+        push eax
+        service VMM, PageFree
+        add esp, 8
+        ret
+_probe_page_free endp
 
 _LTEXT  ends
 

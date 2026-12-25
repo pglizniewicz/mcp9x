@@ -8,6 +8,7 @@ the checks of the arguments.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from typing import TYPE_CHECKING, Any, cast
@@ -72,6 +73,16 @@ CALLS: list[tuple[str, dict[str, Any], str, str]] = [
     ("sys_reset", {"mode": "hard"}, "CAP_HARD_RESET", "general"),
 ]
 TOOLS = [tool for tool, _arguments, _cap, _key in CALLS]
+# The tools whose daemon command exists, and the calls of the others.
+SERVED = {
+    "hw_physmem_read",
+    "hw_physmem_write",
+    "hw_kernmem_read",
+    "hw_io_seq",
+    "hw_port_read",
+    "hw_port_write",
+}
+UNSERVED = [call for call in CALLS if call[0] not in SERVED]
 
 
 async def error_of(tools: Tools, tool: str, arguments: dict[str, Any]) -> str:
@@ -182,19 +193,19 @@ async def test_the_argument_that_needs_the_driver_is_in_the_audit_line(
     assert summary["profile"] == {"hw_port_read": 1, "sys_reset": 1}
 
 
-async def test_with_the_driver_every_call_fails_for_lack_of_a_command(
+async def test_with_the_driver_the_other_calls_fail_for_lack_of_a_command(
     guest: FakeGuest, tmp_path: Path
 ) -> None:
     log = tmp_path / "audit.jsonl"
     guest.caps |= DRIVER
     guest.write_classes = ALL
     async with tools_for(guest, audit=AuditLog(log), write_classes=ALL) as tools:
-        for tool, arguments, _cap, _key in CALLS:
+        for tool, arguments, _cap, _key in UNSERVED:
             assert await error_of(tools, tool, arguments) == NO_COMMAND_YET, tool
     assert tool_commands(guest) == []
     assert guest.resets == []
     (summary,) = audit_summaries(log)
-    assert summary["by_status"] == {"failed": len(CALLS)}
+    assert summary["by_status"] == {"failed": len(UNSERVED)}
     assert summary["profile"] == {}
 
 
@@ -204,6 +215,8 @@ async def test_with_the_driver_the_write_class_is_checked(guest: FakeGuest) -> N
     # The classes are off in the configuration of the bridge.
     async with tools_for(guest, write_classes=0) as tools:
         for tool, arguments, _cap, key in CALLS:
+            if tool in SERVED and not key:
+                continue
             text = await error_of(tools, tool, arguments)
             if key:
                 assert "is off in the configuration of the bridge" in text, tool
@@ -214,6 +227,8 @@ async def test_with_the_driver_the_write_class_is_checked(guest: FakeGuest) -> N
     guest.write_classes = 0
     async with tools_for(guest, write_classes=ALL) as tools:
         for tool, arguments, _cap, key in CALLS:
+            if tool in SERVED and not key:
+                continue
             text = await error_of(tools, tool, arguments)
             if key:
                 assert "is off on the daemon" in text, tool
@@ -229,9 +244,9 @@ async def test_io_seq_needs_the_class_port_for_a_list_with_an_out_step(
     guest.caps |= DRIVER
     reads = [{"op": "in", "port": 0x3DA}, {"op": "in", "port": "0x3C1", "width": 1}]
     async with tools_for(guest, audit=AuditLog(log), write_classes=0) as tools:
-        read = await error_of(tools, "hw_io_seq", {"steps": reads})
+        read = await tools.call("hw_io_seq", steps=reads)
         write = await error_of(tools, "hw_io_seq", {"steps": CMOS_STEPS})
-    assert read == NO_COMMAND_YET
+    assert [step["hex"] for step in read["steps"]] == ["0xFF", "0xFF"]
     assert "The write class port is off in the configuration of the bridge" in write
     # A list without a write is no destructive call: it has no audit line.
     assert [(line["status"], line["destructive"]) for line in audit_lines(log)] == [
@@ -391,13 +406,159 @@ async def test_arguments_are_checked_before_the_missing_command_is_named(
             assert text != NO_COMMAND_YET, (tool, arguments)
         # The last valid values of the ranges.
         ends: list[tuple[str, dict[str, Any]]] = [
-            ("hw_physmem_read", {"address": "0xFFFF0000", "length": 65536}),
-            ("hw_kernmem_read", {"address": 0xC0000000, "length": 1}),
-            ("hw_io_seq", {"steps": [{"op": "in", "port": 0xFFFC, "width": 4}] * 64}),
             ("hw_disk_read", {"disk": 127, "lba": (1 << 28) - 2048, "count": 2048}),
             ("hw_disk_write", {"disk": 0, "lba": (1 << 28) - 1, "data": SECTOR_HEX}),
-            ("hw_physmem_write", {"address": 0, "data": "QQ==", "encoding": "base64"}),
         ]
         for tool, arguments in ends:
             assert await error_of(tools, tool, arguments) == NO_COMMAND_YET, tool
-    assert tool_commands(guest) == []
+        assert tool_commands(guest) == []
+        steps = [{"op": "in", "port": 0xFFFC, "width": 4}] * 64
+        longest = await tools.call("hw_io_seq", steps=steps)
+        last = await tools.call(
+            "hw_physmem_read", address="0xFFFF0000", length=65536, device=True
+        )
+        first = await tools.call("hw_kernmem_read", address=0xC0000000, length=1)
+        text = await tools.call(
+            "hw_physmem_write", address=0, data="QQ==", encoding="base64"
+        )
+    assert (last["bytes"], first["bytes"], text["bytes"]) == (65536, 1, 1)
+    assert [step["value"] for step in longest["steps"]] == [0xFFFFFFFF] * 64
+
+
+async def test_a_list_of_port_steps_is_one_request(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    guest.write_classes = ALL
+    guest.hw.ports.update({0x71: 0x26, 0xCFC: 0x86, 0xCFD: 0x80, 0xCFE: 0x30})
+    steps = [
+        *CMOS_STEPS,
+        {"op": "out", "port": "0xCF8", "width": 4, "value": "0x80000000"},
+        {"op": "in", "port": 0xCFC, "width": 4},
+        {"op": "in", "port": 0xCFD, "width": 2},
+    ]
+    async with tools_for(guest, write_classes=ALL) as tools:
+        result = await tools.call("hw_io_seq", steps=steps)
+    assert result == {
+        "steps": [
+            {"op": "out", "port": 0x70, "width": 1, "value": 10, "hex": "0x0A"},
+            {"op": "in", "port": 0x71, "width": 1, "value": 0x26, "hex": "0x26"},
+            {
+                "op": "out",
+                "port": 0xCF8,
+                "width": 4,
+                "value": 0x80000000,
+                "hex": "0x80000000",
+            },
+            {
+                "op": "in",
+                "port": 0xCFC,
+                "width": 4,
+                "value": 0xFF308086,
+                "hex": "0xFF308086",
+            },
+            {"op": "in", "port": 0xCFD, "width": 2, "value": 0x3080, "hex": "0x3080"},
+        ]
+    }
+    assert tool_commands(guest) == [proto.HW_IO_SEQ]
+    assert guest.hw.ports[0x70] == 0x0A
+
+
+async def test_a_port_access_with_ring0_is_a_list_of_one_step(
+    guest: FakeGuest,
+) -> None:
+    guest.caps |= DRIVER
+    guest.write_classes = ALL
+    guest.hw.ports[0x21] = 0xB8
+    async with tools_for(guest, write_classes=ALL) as tools:
+        read = await tools.call("hw_port_read", port=0x21, ring0=True)
+        written = await tools.call(
+            "hw_port_write", port=0x80, value=0x1234, width=2, ring0=True
+        )
+        ring3 = await tools.call("hw_port_read", port=0x21)
+    assert read == {"port": 0x21, "width": 1, "value": 0xB8, "hex": "0xB8"}
+    assert ring3 == read
+    assert written == {"port": 0x80, "width": 2, "value": 0x1234, "ok": True}
+    assert (guest.hw.ports[0x80], guest.hw.ports[0x81]) == (0x34, 0x12)
+    assert guest.hw.seq_log == [("in", 0x21, 1), ("out", 0x80, 2)]
+    assert guest.hw.port_log == [("in", 0x21, 1, 0xB8)]
+    assert tool_commands(guest) == [
+        proto.HW_IO_SEQ,
+        proto.HW_IO_SEQ,
+        proto.HW_PORT_READ,
+    ]
+
+
+async def test_physical_memory_is_read_and_written(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    guest.write_classes = ALL
+    data = bytes(range(256)) * 200  # more than one HW_PHYS_WRITE holds
+    async with tools_for(guest, write_classes=ALL) as tools:
+        written = await tools.call(
+            "hw_physmem_write", address="0x200FF0", data=data.hex()
+        )
+        read = await tools.call(
+            "hw_physmem_read", address=0x200FF0, length=len(data), encoding="base64"
+        )
+        short = await tools.call("hw_physmem_read", address="0x200FF1", length=2)
+    assert written == {"address": "0x00200FF0", "bytes": len(data), "ok": True}
+    assert base64.b64decode(read.pop("base64")) == data
+    assert read == {"address": "0x00200FF0", "bytes": len(data), "encoding": "base64"}
+    assert short["hex"] == "0102"
+    assert tool_commands(guest) == [
+        proto.HW_PHYS_WRITE,
+        proto.HW_PHYS_WRITE,
+        proto.HW_PHYS_READ,
+        proto.HW_PHYS_READ,
+    ]
+    assert guest.hw.memory[0x200FF0 : 0x200FF0 + len(data)] == data
+
+
+async def test_a_write_fits_into_the_frames_of_the_session(guest: FakeGuest) -> None:
+    """MaxPayload in MCP9X.INI can make the frames smaller than 32 KB."""
+    guest.caps |= DRIVER
+    guest.write_classes = ALL
+    guest.max_payload = 8192
+    data = bytes(range(256)) * 64
+    async with tools_for(guest, write_classes=ALL) as tools:
+        written = await tools.call(
+            "hw_physmem_write", address=0x200000, data=data.hex()
+        )
+    assert written["bytes"] == len(data)
+    assert tool_commands(guest) == [proto.HW_PHYS_WRITE] * 3
+    assert guest.hw.memory[0x200000 : 0x200000 + len(data)] == data
+
+
+async def test_device_memory_is_read_only_with_device(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    guest.hw.memory[0xB8000:0xB8002] = b"A\x07"
+    async with tools_for(guest) as tools:
+        # The range begins in RAM and ends in the video memory.
+        refused = await tools.error("hw_physmem_read", address=0x9FFFF, length=2)
+        read = await tools.call(
+            "hw_physmem_read", address=0xB8000, length=2, device=True
+        )
+        # A ROM can be there, but also the memory of a card.
+        card = await tools.error("hw_physmem_read", address=0xC0000, length=16)
+        bios = await tools.call("hw_physmem_read", address=0xF0000, length=16)
+    assert "E_VXD 487" in refused
+    assert "only with `device` true" in refused
+    assert read["hex"] == "4107"
+    assert "E_VXD 487" in card
+    assert bios["bytes"] == 16
+
+
+async def test_kernel_memory_is_read_by_its_linear_address(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    guest.hw.memory[0x110FFE:0x111000] = b"\x12\x34"
+    async with tools_for(guest) as tools:
+        read = await tools.call("hw_kernmem_read", address=0xC0000FFE, length=2)
+        no_memory = await tools.error("hw_kernmem_read", address=0xC0000FFF, length=2)
+        device = await tools.error("hw_kernmem_read", address=0xC0002000, length=1)
+    assert read == {
+        "address": "0xC0000FFE",
+        "bytes": 2,
+        "encoding": "hex",
+        "hex": "1234",
+    }
+    assert "E_VXD 998" in no_memory
+    assert "has no memory" in no_memory
+    assert "E_VXD 487" in device

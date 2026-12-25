@@ -1,7 +1,7 @@
 /*
  * test_core.c - host tests of the plain C modules of the daemon:
  * sha256.c, auth.c, frame.c, ini.c, buf.c, comwire.c, instwait.c,
- * vxdsum.c, and of ioctl.c of the driver.
+ * vxdsum.c, and of ioctl.c and ioseq.c of the driver.
  *
  * Usage: test_core VECTOR_DIR      (tests/vectors)
  * Built with gcc -fsanitize=address,undefined by "make hosttest".
@@ -18,6 +18,7 @@
 #include "ini.h"
 #include "instwait.h"
 #include "ioctl.h"
+#include "ioseq.h"
 #include "sha256.h"
 #include "vxdsum.h"
 
@@ -650,9 +651,10 @@ static void test_ioctl(void)
     const u32 iface = 0x11223344UL;
     const IoctlDef *def = 0;
     IoctlDef strict;
-    Mcp9xVxdIn in;
+    IoctlIn in;
     Dioc good;
     Dioc p;
+    u32 n;
 
     /* These checks of ioctl_pages() cover the first and the last address
        that a program can use, and lengths that pass the end or wrap. */
@@ -691,7 +693,7 @@ static void test_ioctl(void)
 
     def = 0;
     p = good;
-    p.code = 2;
+    p.code = 99;
     CHECK(ioctl_check(&p, &def) == ERR_NOT_SUPPORTED);
     p = good;
     p.in_size = 7;
@@ -719,18 +721,199 @@ static void test_ioctl(void)
     CHECK(def == 0);
 
     /* The version call accepts any interface; another call does not. */
-    in.size = 8;
-    in.iface = iface;
+    memset(&in, 0, sizeof(in));
+    in.head.size = 8;
+    in.head.iface = iface;
+    memset(&strict, 0, sizeof(strict));
     strict.code = 99;
     strict.in_size = 8;
     strict.out_size = 16;
-    strict.any_iface = 0;
-    CHECK(ioctl_check_in(&strict, &in, iface) == 0);
-    CHECK(ioctl_check_in(&strict, &in, iface + 1) == ERR_REVISION_MISMATCH);
+    CHECK(ioctl_check_in(&strict, &good, &in, iface, &n) == 0 && n == 16);
+    CHECK(ioctl_check_in(&strict, &good, &in, iface + 1, &n) == ERR_REVISION_MISMATCH);
     strict.any_iface = 1;
-    CHECK(ioctl_check_in(&strict, &in, iface + 1) == 0);
-    in.size = 12;
-    CHECK(ioctl_check_in(&strict, &in, iface) == ERR_INVALID_PARAMETER);
+    CHECK(ioctl_check_in(&strict, &good, &in, iface + 1, &n) == 0);
+    in.head.size = 12;
+    CHECK(ioctl_check_in(&strict, &good, &in, iface, &n) == ERR_INVALID_PARAMETER);
+}
+
+/* The calls with a range of memory. */
+static u32 call_check(Dioc *p, const IoctlIn *in, u32 *n)
+{
+    const IoctlDef *def = 0;
+    u32 err = ioctl_check(p, &def);
+
+    *n = 0;
+    return err ? err : ioctl_check_in(def, p, in, in->head.iface, n);
+}
+
+static void test_ioctl_mem(void)
+{
+    IoctlIn in;
+    Dioc p;
+    u32 n;
+
+    CHECK(sizeof(in.mem) == 20);
+    memset(&in, 0, sizeof(in));
+    in.head.size = 20;
+    in.head.iface = 7;
+    in.mem.addr = 0xFFFF0000UL;
+    in.mem.len = 0x10000UL;
+    memset(&p, 0, sizeof(p));
+    p.code = MCP9X_IOCTL_PHYS_READ;
+    p.in_buf = 0x00401000UL;
+    p.in_size = 20;
+    p.out_buf = 0x00500000UL;
+    p.out_size = 0x10000UL;
+
+    /* A read: up to 64 KB, to the last address, into a buffer that holds it. */
+    CHECK(call_check(&p, &in, &n) == 0 && n == 0x10000UL);
+    in.mem.flags = MCP9X_MEM_DEVICE;
+    CHECK(call_check(&p, &in, &n) == 0);
+    in.mem.flags = 2;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.mem.flags = 0;
+    in.mem.addr++;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.mem.addr = 0;
+    in.mem.len = 0x10001UL;
+    p.out_size = 0x20000UL;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.mem.len = 0;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.mem.len = 100;
+    p.out_size = 99;
+    CHECK(call_check(&p, &in, &n) == ERR_INSUFFICIENT_BUFFER);
+    p.out_size = 100;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 100);
+    p.out_buf = 0xBFFFFFF0UL;
+    CHECK(call_check(&p, &in, &n) == ERR_NOACCESS);
+    p.out_buf = 0x00500000UL;
+    p.in_size = 21;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    p.in_size = 20;
+
+    /* The memory of the system begins at C0000000h. */
+    p.code = MCP9X_IOCTL_KERN_READ;
+    in.mem.addr = 0xBFFFFFFFUL;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.mem.addr = 0xC0000000UL;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 100);
+    in.mem.flags = MCP9X_MEM_DEVICE;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.mem.flags = 0;
+
+    /* A write: the data follow the structure, and nothing is returned. */
+    p.code = MCP9X_IOCTL_PHYS_WRITE;
+    p.out_buf = 0;
+    p.out_size = 0;
+    p.in_size = 120;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 0);
+    p.in_size = 119;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    p.in_size = 121;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    p.in_size = 20 + 0x10001UL;
+    in.mem.len = 0x10001UL;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    p.in_size = 19;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+
+    CHECK(mem_pages(0, 1) == 1);
+    CHECK(mem_pages(0xFFF, 2) == 2);
+    CHECK(mem_pages(1, 0x10000UL) == 17);
+    CHECK(mem_pages(0xFFFF0000UL, 0x10000UL) == 16);
+}
+
+static void set_step(Mcp9xVxdStep *s, u32 op, u32 port, u32 width)
+{
+    memset(s, 0, sizeof(*s));
+    s->op = op;
+    s->port = port;
+    s->width = width;
+}
+
+/* The index ports that a list of two steps makes the driver restore. */
+static u32 pairs_of(u32 op1, u32 port1, u32 width1, u32 op2, u32 port2, u32 width2)
+{
+    Mcp9xVxdStep s[2];
+
+    set_step(&s[0], op1, port1, width1);
+    set_step(&s[1], op2, port2, width2);
+    return ioseq_check(s, 2) ? 0xFFFFFFFFUL : ioseq_pairs(s, 2);
+}
+
+static void test_ioseq(void)
+{
+    Mcp9xVxdStep s;
+    IoctlIn in;
+    Dioc p;
+    u32 n;
+
+    CHECK(sizeof(in.io) == 12 && sizeof(s) == 16);
+    memset(&in, 0, sizeof(in));
+    in.head.size = 12;
+    in.io.count = 64;
+    memset(&p, 0, sizeof(p));
+    p.code = MCP9X_IOCTL_IO_SEQ;
+    p.in_buf = 0x00401000UL;
+    p.in_size = 12 + 64 * 16;
+    p.out_buf = 0x00500000UL;
+    p.out_size = 256;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 256);
+    p.out_size = 255;
+    CHECK(call_check(&p, &in, &n) == ERR_INSUFFICIENT_BUFFER);
+    p.out_size = 256;
+    p.out_buf = 0xBFFFFF01UL;
+    CHECK(call_check(&p, &in, &n) == ERR_NOACCESS);
+    p.out_buf = 0x00500000UL;
+    in.io.count = 63;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    p.in_size += 16;
+    in.io.count = 65;
+    p.out_size = 260;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    p.in_size = 12;
+    in.io.count = 0;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    /* A count whose product with the size of a step has the right low bits. */
+    p.in_size = 12 + 16;
+    in.io.count = 0x10000001UL;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+
+    set_step(&s, MCP9X_IO_IN, 0xFFFF, 1);
+    CHECK(ioseq_check(&s, 1) == 0);
+    s.width = 2;
+    CHECK(ioseq_check(&s, 1) == ERR_INVALID_PARAMETER);
+    set_step(&s, MCP9X_IO_OUT, 0xFFFC, 4);
+    CHECK(ioseq_check(&s, 1) == 0);
+    s.port = 0x10000UL;
+    CHECK(ioseq_check(&s, 1) == ERR_INVALID_PARAMETER);
+    set_step(&s, 2, 0x70, 1);
+    CHECK(ioseq_check(&s, 1) == ERR_INVALID_PARAMETER);
+    set_step(&s, MCP9X_IO_IN, 0x70, 3);
+    CHECK(ioseq_check(&s, 1) == ERR_INVALID_PARAMETER);
+    s.width = 0;
+    CHECK(ioseq_check(&s, 1) == ERR_INVALID_PARAMETER);
+
+    /* The index port is restored when the list also uses the data port. */
+    CHECK(pairs_of(MCP9X_IO_OUT, 0xCF8, 4, MCP9X_IO_IN, 0xCFC, 4) == 1);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0xCF8, 4, MCP9X_IO_OUT, 0xCFF, 1) == 1);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0xCF8, 4, MCP9X_IO_IN, 0xD00, 1) == 0);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0xCF8, 4, MCP9X_IO_IN, 0xCF8, 4) == 0);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0xCF8, 1, MCP9X_IO_IN, 0xCFC, 4) == 0);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0xCF9, 1, MCP9X_IO_IN, 0xCFC, 4) == 0);
+    CHECK(pairs_of(MCP9X_IO_IN, 0xCF8, 4, MCP9X_IO_IN, 0xCFC, 4) == 0);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0x3C4, 1, MCP9X_IO_IN, 0x3C5, 1) == 2);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0x3CE, 2, MCP9X_IO_IN, 0x80, 1) == 4);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0x3B4, 1, MCP9X_IO_OUT, 0x3B5, 1) == 8);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0x3D4, 1, MCP9X_IO_IN, 0x3D4, 2) == 16);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0x70, 1, MCP9X_IO_IN, 0x71, 1) == 0);
+    /* A step that starts below the index port writes it too. */
+    CHECK(pairs_of(MCP9X_IO_OUT, 0x3C3, 2, MCP9X_IO_IN, 0x3C5, 1) == 2);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0x3CC, 4, MCP9X_IO_IN, 0x3CF, 1) == 4);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0x3D3, 2, MCP9X_IO_IN, 0x3D5, 1) == 16);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0x3C2, 2, MCP9X_IO_IN, 0x3C5, 1) == 0);
+    CHECK(pairs_of(MCP9X_IO_OUT, 0xCF6, 4, MCP9X_IO_IN, 0xCFC, 4) == 0);
 }
 
 int main(int argc, char **argv)
@@ -749,6 +932,8 @@ int main(int argc, char **argv)
     test_instwait();
     test_vxdsum();
     test_ioctl();
+    test_ioctl_mem();
+    test_ioseq();
     printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;
 }

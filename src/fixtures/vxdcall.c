@@ -2,12 +2,12 @@
  * VXDCALL - device control calls with wrong parameters for MCP9X.VXD
  * (src/vxd). It is not part of the product.
  *
- * Usage: VXDCALL.EXE outfile [seconds]
+ * Usage: VXDCALL.EXE outfile [seconds | cseconds | rseconds | uloads | k1]
  *
  * The program opens the loaded driver by its name, "\\.\MCP9X", and makes
- * the calls of s_cases one after the other. It writes one line per call
- * to outfile: "ok" or "WRONG", the name of the case, the error, the byte
- * count and what was expected. The last line is "done", the number of the
+ * the calls of s_cases, s_mem and s_io one after the other. It writes one
+ * line per call to outfile: "ok" or "WRONG", the name of the case, the error,
+ * the byte count and what was expected. The last line is "done", the number of the
  * cases and the number of the wrong ones. The file is flushed after each
  * line and before each call, so when a call stops Windows, the file ends
  * with the name of that call.
@@ -25,19 +25,42 @@
  * expected error says which of the two returns it: K for KERNEL32, D for
  * the driver.
  *
- * With seconds, the program does not run s_cases. One thread commits and
+ * With seconds, the program does not run these calls. One thread commits and
  * decommits page 2 in a loop, while another calls the driver with its
- * output buffer there. In some of the calls the page is decommitted after
+ * output buffer there, in turn for the version and for a read of the BIOS.
+ * In some of the calls the page is decommitted after
  * KERNEL32 has checked it; then only the driver can detect that. The last
- * line has
- * the number of the calls that succeeded, that KERNEL32 refused, that the
- * driver refused, and that ended in another way.
+ * line has the number of the calls that succeeded, that KERNEL32 refused,
+ * that the driver refused, and that ended in another way.
+ *
+ * With cseconds, one thread selects and reads registers of the CMOS memory
+ * through the ports 70h and 71h in a loop, while another lets the driver
+ * read the register 2Fh in lists of 64 steps. A thread that ran between two
+ * steps of a list would leave another register selected. The last line has
+ * the number of the lists, of the values that differ from the first one, and
+ * of the loops of the other thread.
+ *
+ * With rseconds, the program reads 64 KB of memory through the driver in a
+ * loop. The test ends it with TerminateProcess during that time.
+ *
+ * With uloads, the driver must not be loaded. The program loads MCP9X.VXD
+ * from its own directory that many times. Each time one thread reads memory
+ * through the driver, and the other closes the only handle. The last line
+ * has the number of the loads, of the reads, of the loads after which the
+ * driver was still there when the reads had ended, and of the ones after
+ * which it did not go away when its name was given to DeleteFileA.
+ *
+ * With k1, the driver must not be loaded either. The program opens the file,
+ * opens the driver by its name and closes the first handle. The last line
+ * has the error of a call with the second handle, and whether the driver is
+ * still there after the close of that one. The program does not unload it.
  */
 #include <windows.h>
 
 #include "mcp9x_vxd.h"
 #include "vxdid.h"
 
+#define LOADED   "\\\\.\\MCP9X"    /* the driver that is in memory */
 #define PAGE     4096UL
 #define PAGES    4
 #define NO_CHECK 0xFFFFFFFFUL   /* byte count that is not checked */
@@ -56,6 +79,7 @@
 #define RW_RO (PAGE - 4)        /* the last 4 bytes of page 0, then page 1 */
 #define RO_NONE (2 * PAGE - 4)
 #define NONE_RW (3 * PAGE - 4)
+#define LIST  (3 * PAGE + 0x100) /* in page 3; 65 steps fit there */
 
 #define ILEN  sizeof(Mcp9xVxdIn)
 #define OLEN  sizeof(Mcp9xVxdVersion)
@@ -84,7 +108,7 @@ static const Case s_cases[] = {
     { "input in read-only memory",  GV, RO, ILEN, RW2, OLEN, NO_COUNT, 0, 0, 0, 0 },
     { "input over two pages",       GV, RW_RO, ILEN, RW2, OLEN, NO_COUNT, 0, 0, 0, 0 },
     { "another interface",          GV, RW, ILEN, RW2, OLEN, NO_COUNT, 0, 0x12345678UL, 0, 0 },
-    { "control code 2",              2, RW, ILEN, RW2, OLEN, NO_COUNT, 0, 0, 0, D(50) },
+    { "control code 100h",       0x100, RW, ILEN, RW2, OLEN, NO_COUNT, 0, 0, 0, D(50) },
     { "control code 7FFFFFFFh", 0x7FFFFFFFUL, RW, ILEN, RW2, OLEN, NO_COUNT, 0, 0, 0, D(50) },
     { "input size 0",               GV, RW, 0, RW2, OLEN, NO_COUNT, 0, 0, 0, D(87) },
     { "input 1 byte short",         GV, RW, ILEN - 1, RW2, OLEN, NO_COUNT, 0, 0, 0, D(87) },
@@ -114,6 +138,95 @@ static const Case s_cases[] = {
 };
 
 #define CASES ((int)(sizeof(s_cases) / sizeof(s_cases[0])))
+
+/* Calls of the memory codes. The input, a Mcp9xVxdMem, is at RW. No case
+   may change memory: a right driver refuses every write, and a wrong one
+   writes to 4F0h, the area that the BIOS leaves to programs. */
+typedef struct {
+    const char *name;
+    DWORD code;
+    DWORD addr, len, flags;
+    DWORD data;                 /* bytes after the structure in the input */
+    DWORD out, out_size;
+    DWORD iface;                /* 0 = the right one */
+    DWORD error;                /* as in Case; 0 = the count is out_size */
+} MemCase;
+
+#define INFO  MCP9X_IOCTL_PHYS_INFO
+#define READ  MCP9X_IOCTL_PHYS_READ
+#define WRITE MCP9X_IOCTL_PHYS_WRITE
+#define KERN  MCP9X_IOCTL_KERN_READ
+#define BIOS  0x000F0000UL
+#define FREE  0x000004F0UL
+#define VMM   0xC0001000UL
+
+static const MemCase s_mem[] = {
+    { "info",                       INFO, 0x200000UL, 1, 0, 0, RW2, 4, 0, 0 },
+    { "info, 3 bytes of output",    INFO, 0x200000UL, 1, 0, 0, RW2, 3, 0, D(122) },
+    { "read of the BIOS",           READ, BIOS, 16, 0, 0, RW2, 16, 0, 0 },
+    { "read, another interface",    READ, BIOS, 16, 0, 0, RW2, 16, 0x12345678UL, D(1306) },
+    { "read of 0 bytes",            READ, BIOS, 0, 0, 0, RW2, 16, 0, D(87) },
+    { "read of 10001h bytes",       READ, BIOS, MCP9X_MEM_MAX + 1, 0, 0, RW2, 16, 0, D(87) },
+    { "read of FFFFFFFFh bytes",    READ, 1, 0xFFFFFFFFUL, 0, 0, RW2, 16, 0, D(87) },
+    { "read past the last address", READ, 0xFFFFFFFFUL, 2, 1, 0, RW2, 16, 0, D(87) },
+    { "read with the flag 2",       READ, BIOS, 16, 2, 0, RW2, 16, 0, D(87) },
+    { "read with bytes after the input", READ, BIOS, 16, 0, 1, RW2, 16, 0, D(87) },
+    { "read, output 1 byte short",  READ, BIOS, 16, 0, 0, RW2, 15, 0, D(122) },
+    { "read, output at 0",          READ, BIOS, 16, 0, 0, AT_NULL, 16, 0, D(998) },
+    { "read, output in system memory", READ, BIOS, 16, 0, 0, AT_SYSTEM, 16, 0, D(998) },
+    { "read, output in read-only memory", READ, BIOS, 16, 0, 0, RO, 16, 0, K },
+    { "read, output not committed", READ, BIOS, 16, 0, 0, NONE, 16, 0, K },
+    { "read of device memory",      READ, 0xA0000UL, 1, 0, 0, RW2, 1, 0, D(487) },
+    { "write, 1 byte of data missing", WRITE, FREE, 16, 0, 15, RW2, 0, 0, D(87) },
+    { "write, 1 byte too much",     WRITE, FREE, 16, 0, 17, RW2, 0, 0, D(87) },
+    { "write without data",         WRITE, FREE, 16, 0, 0, RW2, 0, 0, D(87) },
+    { "write of 0 bytes",           WRITE, FREE, 0, 0, 0, RW2, 0, 0, D(87) },
+    { "write with the flag 1",      WRITE, FREE, 16, 1, 16, RW2, 0, 0, D(87) },
+    { "write past the last address", WRITE, 0xFFFFFFFFUL, 2, 0, 2, RW2, 0, 0, D(87) },
+    { "read of the VMM",            KERN, VMM, 16, 0, 0, RW2, 16, 0, 0 },
+    { "read below the system",      KERN, 0xBFFFFFFFUL, 1, 0, 0, RW2, 1, 0, D(87) },
+    { "read of the system with the flag 1", KERN, VMM, 16, 1, 0, RW2, 16, 0, D(87) },
+    { "read of a page without memory", KERN, 0xFFFFF000UL, 1, 0, 0, RW2, 1, 0, D(998) },
+    { "read of the BIOS at the end", READ, BIOS, 16, 0, 0, RW2, 16, 0, 0 }
+};
+
+#define MEM_CASES ((int)(sizeof(s_mem) / sizeof(s_mem[0])))
+
+/* Calls with a list of port steps, at LIST. Every step uses port 80h, the
+   port for the codes of the BIOS self-test, in a list without a wrong
+   field. The wrong field is in the last step. */
+typedef struct {
+    const char *name;
+    DWORD count;                /* the field of the structure */
+    DWORD steps;                /* that follow in the input */
+    DWORD op, port, width;      /* of the last step */
+    DWORD out, out_size;
+    DWORD iface;                /* 0 = the right one */
+    DWORD error;                /* as in Case; 0 = the count is out_size */
+} IoCase;
+
+#define POST 0x80UL
+
+static const IoCase s_io[] = {
+    { "ports, one read",            1, 1, MCP9X_IO_IN, POST, 1, RW2, 4, 0, 0 },
+    { "ports, 64 steps",            64, 64, MCP9X_IO_OUT, POST, 1, RW2, 256, 0, 0 },
+    { "ports, another interface",   1, 1, MCP9X_IO_IN, POST, 1, RW2, 4, 0x12345678UL, D(1306) },
+    { "ports, 0 steps",             0, 0, MCP9X_IO_IN, POST, 1, RW2, 4, 0, D(87) },
+    { "ports, 65 steps",            65, 65, MCP9X_IO_IN, POST, 1, RW2, 260, 0, D(87) },
+    { "ports, 1 step missing",      3, 2, MCP9X_IO_IN, POST, 1, RW2, 12, 0, D(87) },
+    { "ports, 1 step too much",     1, 2, MCP9X_IO_IN, POST, 1, RW2, 4, 0, D(87) },
+    { "ports, 10000001h steps",     0x10000001UL, 1, MCP9X_IO_IN, POST, 1, RW2, 4, 0, D(87) },
+    { "ports, operation 2",         2, 2, 2, POST, 1, RW2, 8, 0, D(87) },
+    { "ports, width 3",             2, 2, MCP9X_IO_IN, POST, 3, RW2, 8, 0, D(87) },
+    { "ports, port 10000h",         2, 2, MCP9X_IO_IN, 0x10000UL, 1, RW2, 8, 0, D(87) },
+    { "ports, 2 bytes at FFFFh",    2, 2, MCP9X_IO_IN, 0xFFFFUL, 2, RW2, 8, 0, D(87) },
+    { "ports, output 1 byte short", 2, 2, MCP9X_IO_IN, POST, 1, RW2, 7, 0, D(122) },
+    { "ports, output at 0",         1, 1, MCP9X_IO_IN, POST, 1, AT_NULL, 4, 0, D(998) },
+    { "ports, output in system memory", 1, 1, MCP9X_IO_IN, POST, 1, AT_SYSTEM, 4, 0, D(998) },
+    { "ports, output in read-only memory", 1, 1, MCP9X_IO_IN, POST, 1, RO, 4, 0, K }
+};
+
+#define IO_CASES ((int)(sizeof(s_io) / sizeof(s_io[0])))
 
 static HANDLE s_out;
 static HANDLE s_driver;
@@ -212,6 +325,87 @@ static int run(const Case *c)
     return right;
 }
 
+/* The same for a call of s_mem. */
+static int run_mem(const MemCase *m)
+{
+    Mcp9xVxdMem *in = (Mcp9xVxdMem *)(s_area + RW);
+    DWORD own = 0xAAAAAAAAUL;
+    char text[256];
+    DWORD err;
+    Case c;
+    int right;
+
+    ZeroMemory(s_area + RW, 0x300);
+    in->head.size = sizeof(*in);
+    in->head.iface = m->iface ? m->iface : MCP9X_VXD_INTERFACE;
+    in->addr = m->addr;
+    in->len = m->len;
+    in->flags = m->flags;
+    ZeroMemory(&c, sizeof(c));
+    c.code = m->code;
+    c.in = RW;
+    c.in_size = sizeof(*in) + m->data;
+    c.out = m->out;
+    c.out_size = m->out_size;
+    put(m->name);
+    err = call(&c, &own, NULL);
+    right = err == m->error && (err != 0 || own == m->out_size);
+    wsprintfA(text, ": %s, error %lu (%lu expected), count %08lX\r\n",
+              (LPSTR)(right ? "ok" : "WRONG"), err, m->error, own);
+    put(text);
+    return right;
+}
+
+/* Writes a list at LIST: the structure and `steps` steps that read port 80h. */
+static Mcp9xVxdStep *write_list(DWORD count, DWORD steps, DWORD iface)
+{
+    Mcp9xVxdIo *in = (Mcp9xVxdIo *)(s_area + LIST);
+    Mcp9xVxdStep *step = (Mcp9xVxdStep *)(in + 1);
+    DWORD i;
+
+    in->head.size = sizeof(*in);
+    in->head.iface = iface;
+    in->count = count;
+    for (i = 0; i < steps; i++) {
+        step[i].op = MCP9X_IO_IN;
+        step[i].port = POST;
+        step[i].width = 1;
+        step[i].value = 0;
+    }
+    return step;
+}
+
+/* The same for a call of s_io. */
+static int run_io(const IoCase *m)
+{
+    Mcp9xVxdStep *step = write_list(m->count, m->steps, m->iface ? m->iface : MCP9X_VXD_INTERFACE);
+    DWORD own = 0xAAAAAAAAUL;
+    char text[256];
+    DWORD err;
+    Case c;
+    int right;
+
+    if (m->steps) {
+        step += m->steps - 1;
+        step->op = m->op;
+        step->port = m->port;
+        step->width = m->width;
+    }
+    ZeroMemory(&c, sizeof(c));
+    c.code = MCP9X_IOCTL_IO_SEQ;
+    c.in = LIST;
+    c.in_size = sizeof(Mcp9xVxdIo) + m->steps * sizeof(*step);
+    c.out = m->out;
+    c.out_size = m->out_size;
+    put(m->name);
+    err = call(&c, &own, NULL);
+    right = err == m->error && (err != 0 || own == m->out_size);
+    wsprintfA(text, ": %s, error %lu (%lu expected), count %08lX\r\n",
+              (LPSTR)(right ? "ok" : "WRONG"), err, m->error, own);
+    put(text);
+    return right;
+}
+
 static volatile LONG s_end;
 
 static DWORD WINAPI commit_and_decommit(LPVOID arg)
@@ -227,16 +421,149 @@ static DWORD WINAPI commit_and_decommit(LPVOID arg)
     return 0;
 }
 
+/* Writes the input of a read of physical memory at LIST. */
+static void write_read(DWORD addr, DWORD len)
+{
+    Mcp9xVxdMem *in = (Mcp9xVxdMem *)(s_area + LIST);
+
+    in->head.size = sizeof(*in);
+    in->head.iface = MCP9X_VXD_INTERFACE;
+    in->addr = addr;
+    in->len = len;
+    in->flags = 0;
+}
+
+static void read_loop(DWORD seconds)
+{
+    char *to = VirtualAlloc(NULL, MCP9X_MEM_MAX, MEM_COMMIT, PAGE_READWRITE);
+    DWORD start = GetTickCount();
+    DWORD calls = 0, errors = 0, got;
+    char text[80];
+
+    if (!to) {
+        put("no memory\r\n");
+        return;
+    }
+    write_read(0x00200000UL, MCP9X_MEM_MAX);
+    while (GetTickCount() - start < seconds * 1000) {
+        if (DeviceIoControl(s_driver, READ, s_area + LIST, sizeof(Mcp9xVxdMem), to,
+                            MCP9X_MEM_MAX, &got, NULL)) {
+            calls++;
+        } else {
+            errors++;
+        }
+    }
+    wsprintfA(text, "done, reads: %lu, errors: %lu\r\n", calls, errors);
+    put(text);
+}
+
+static volatile LONG s_reads;
+
+static DWORD WINAPI read_until_closed(LPVOID to)
+{
+    DWORD got;
+
+    while (DeviceIoControl(s_driver, READ, s_area + LIST, sizeof(Mcp9xVxdMem), to,
+                           MCP9X_MEM_MAX, &got, NULL)) {
+        s_reads++;
+    }
+    return 0;
+}
+
+static int is_loaded(void)
+{
+    HANDLE h = CreateFileA(LOADED, 0, 0, NULL, 0, 0, NULL);
+
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    CloseHandle(h);
+    return 1;
+}
+
+static HANDLE load(void)
+{
+    char path[MAX_PATH + 24] = "\\\\.\\";
+    char *p;
+
+    GetModuleFileNameA(NULL, path + 4, MAX_PATH);
+    for (p = path + lstrlenA(path); p[-1] != '\\'; p--) {
+        /* the start of the file name */
+    }
+    lstrcpyA(p, "MCP9X.VXD");
+    return CreateFileA(path, 0, 0, NULL, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+}
+
+static void two_handles(void)
+{
+    Mcp9xVxdVersion v;
+    Mcp9xVxdIn in;
+    HANDLE second;
+    DWORD got, err = 0;
+    char text[160];
+
+    s_driver = load();
+    second = CreateFileA(LOADED, 0, 0, NULL, 0, 0, NULL);
+    if (s_driver == INVALID_HANDLE_VALUE || second == INVALID_HANDLE_VALUE) {
+        wsprintfA(text, "done, not opened, error %lu\r\n", GetLastError());
+        put(text);
+        return;
+    }
+    CloseHandle(s_driver);
+    in.size = sizeof(in);
+    in.iface = MCP9X_VXD_INTERFACE;
+    if (!DeviceIoControl(second, GV, &in, sizeof(in), &v, sizeof(v), &got, NULL)) {
+        err = GetLastError();
+    }
+    CloseHandle(second);
+    wsprintfA(text, "done, second handle: error %lu, driver in memory: %d\r\n", err, is_loaded());
+    put(text);
+}
+
+static void unload_loop(DWORD loads)
+{
+    char *to = VirtualAlloc(NULL, MCP9X_MEM_MAX, MEM_COMMIT, PAGE_READWRITE);
+    DWORD kept = 0, stuck = 0, n, id;
+    char text[160];
+    HANDLE thread;
+
+    write_read(0x00200000UL, MCP9X_MEM_MAX);
+    for (n = 0; n < loads && to; n++) {
+        s_driver = load();
+        if (s_driver == INVALID_HANDLE_VALUE) {
+            break;
+        }
+        thread = CreateThread(NULL, 0, read_until_closed, to, 0, &id);
+        if (!thread) {
+            break;
+        }
+        Sleep(20 + n % 30);
+        CloseHandle(s_driver);
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
+        kept += is_loaded();
+        DeleteFileA(LOADED);
+        stuck += is_loaded();
+    }
+    wsprintfA(text, "done, unloads: %lu of %lu loads, %ld reads, %lu kept, %lu stuck, error %lu\r\n",
+              n, loads, s_reads, kept, stuck, n < loads ? GetLastError() : 0);
+    put(text);
+}
+
 static void race(DWORD seconds)
 {
-    static const Case c = { "race", GV, RW, ILEN, NONE, OLEN, NO_COUNT, 0, 0, 0, 0 };
-    DWORD good = 0, windows = 0, driver = 0, other = 0, last = 0;
+    static const Case cases[] = {
+        { "race", GV, RW, ILEN, NONE, OLEN, NO_COUNT, 0, 0, 0, 0 },
+        { "race", READ, LIST, sizeof(Mcp9xVxdMem), NONE, 16, NO_COUNT, 0, 0, 0, 0 }
+    };
+    DWORD good = 0, windows = 0, driver = 0, other = 0, last = 0, calls = 0;
     DWORD start = GetTickCount();
     char text[160];
     HANDLE thread;
     DWORD id;
 
     write_inputs(ILEN, MCP9X_VXD_INTERFACE);
+    write_read(BIOS, 16);
     thread = CreateThread(NULL, 0, commit_and_decommit, NULL, 0, &id);
     if (!thread) {
         put("no thread\r\n");
@@ -244,7 +571,7 @@ static void race(DWORD seconds)
     }
     while (GetTickCount() - start < seconds * 1000) {
         DWORD count = 0;
-        DWORD err = call(&c, &count, NULL);
+        DWORD err = call(&cases[calls++ & 1], &count, NULL);
 
         if (err == 0) {
             good++;
@@ -265,10 +592,83 @@ static void race(DWORD seconds)
     put(text);
 }
 
+#define CMOS_INDEX  0x70UL
+#define CMOS_DATA   0x71UL
+#define CMOS_SUM    0x2F        /* the low byte of the checksum of the BIOS */
+#define CMOS_OTHER  0x0D        /* a status register; bit 7 is set */
+
+/* Selects a register of the CMOS memory and reads it. */
+DWORD cmos_read(DWORD index);
+#pragma aux cmos_read = "out 70h,al" "in al,71h" "and eax,0FFh" parm [eax] value [eax] modify exact [eax];
+
+static volatile LONG s_loops;
+
+static DWORD WINAPI select_other(LPVOID arg)
+{
+    (void)arg;
+    while (!s_end) {
+        cmos_read(CMOS_OTHER);
+        s_loops++;
+    }
+    return 0;
+}
+
+static void cmos_race(DWORD seconds)
+{
+    const DWORD *values = (const DWORD *)(s_area + RW2);
+    DWORD lists = 0, wrong = 0, errors = 0;
+    DWORD right = cmos_read(CMOS_SUM);
+    DWORD start = GetTickCount();
+    Mcp9xVxdStep *step;
+    char text[160];
+    HANDLE thread;
+    DWORD id;
+    Case c;
+    int i;
+
+    step = write_list(MCP9X_IO_STEPS_MAX, MCP9X_IO_STEPS_MAX, MCP9X_VXD_INTERFACE);
+    for (i = 0; i < MCP9X_IO_STEPS_MAX; i += 2) {
+        step[i].op = MCP9X_IO_OUT;
+        step[i].port = CMOS_INDEX;
+        step[i].value = CMOS_SUM;
+        step[i + 1].port = CMOS_DATA;
+    }
+    ZeroMemory(&c, sizeof(c));
+    c.code = MCP9X_IOCTL_IO_SEQ;
+    c.in = LIST;
+    c.in_size = sizeof(Mcp9xVxdIo) + MCP9X_IO_STEPS_MAX * sizeof(*step);
+    c.out = RW2;
+    c.out_size = MCP9X_IO_STEPS_MAX * sizeof(DWORD);
+    thread = CreateThread(NULL, 0, select_other, NULL, 0, &id);
+    if (!thread) {
+        put("no thread\r\n");
+        return;
+    }
+    while (GetTickCount() - start < seconds * 1000) {
+        DWORD count = 0;
+
+        if (call(&c, &count, NULL)) {
+            errors++;
+            continue;
+        }
+        lists++;
+        for (i = 1; i < MCP9X_IO_STEPS_MAX; i += 2) {
+            wrong += values[i] != right;
+        }
+    }
+    s_end = 1;
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    wsprintfA(text, "done, ports: %lu lists, %lu errors, %lu wrong values, register %02lX, "
+                    "%ld loops\r\n", lists, errors, wrong, right, s_loops);
+    put(text);
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
     char text[80];
     DWORD seconds = 0;
+    char mode = 0;
     int wrong = 0;
     char *p;
     int i;
@@ -281,6 +681,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     }
     if (*p) {
         *p++ = '\0';
+        if (*p == 'c' || *p == 'k' || *p == 'r' || *p == 'u') {
+            mode = *p++;
+        }
         for (; *p >= '0' && *p <= '9'; p++) {
             seconds = seconds * 10 + (DWORD)(*p - '0');
         }
@@ -300,25 +703,49 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         put("no memory\r\n");
         return 2;
     }
-    s_driver = CreateFileA("\\\\.\\MCP9X", 0, 0, NULL, 0, 0, NULL);
+    if (mode == 'u') {
+        unload_loop(seconds);
+        return 0;
+    }
+    if (mode == 'k') {
+        two_handles();
+        return 0;
+    }
+    s_driver = CreateFileA(LOADED, 0, 0, NULL, 0, 0, NULL);
     if (s_driver == INVALID_HANDLE_VALUE) {
         wsprintfA(text, "the driver is not loaded, error %lu\r\n", GetLastError());
         put(text);
         return 2;
     }
     if (seconds) {
-        race(seconds);
+        if (mode == 'c') {
+            cmos_race(seconds);
+        } else if (mode == 'r') {
+            read_loop(seconds);
+        } else {
+            race(seconds);
+        }
         return 0;
     }
-    s_driver_ov = CreateFileA("\\\\.\\MCP9X", 0, 0, NULL, 0, FILE_FLAG_OVERLAPPED, NULL);
+    s_driver_ov = CreateFileA(LOADED, 0, 0, NULL, 0, FILE_FLAG_OVERLAPPED, NULL);
     for (i = 0; i < CASES; i++) {
         if (!run(&s_cases[i])) {
             wrong++;
         }
     }
+    for (i = 0; i < MEM_CASES; i++) {
+        if (!run_mem(&s_mem[i])) {
+            wrong++;
+        }
+    }
+    for (i = 0; i < IO_CASES; i++) {
+        if (!run_io(&s_io[i])) {
+            wrong++;
+        }
+    }
     CloseHandle(s_driver_ov);
     CloseHandle(s_driver);
-    wsprintfA(text, "done, %d cases, %d wrong\r\n", CASES, wrong);
+    wsprintfA(text, "done, %d cases, %d wrong\r\n", CASES + MEM_CASES + IO_CASES, wrong);
     put(text);
     CloseHandle(s_out);
     return wrong ? 1 : 0;

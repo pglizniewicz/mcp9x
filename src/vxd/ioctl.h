@@ -30,34 +30,60 @@ typedef struct {
 #define DIOC_CLOSE  0xFFFFFFFFUL
 
 /* The Win32 error codes that the driver returns (winerror.h). */
+#define ERR_NOT_ENOUGH_MEMORY    8UL    /* no window, or Windows did not map or lock a page */
+#define ERR_NOT_READY            21UL   /* the driver is being unloaded */
+#define ERR_GEN_FAILURE          31UL   /* Windows did not remove a mapping */
 #define ERR_NOT_SUPPORTED        50UL   /* unknown control code */
 #define ERR_INVALID_PARAMETER    87UL   /* a length, a size field or an overlapped call */
 #define ERR_INSUFFICIENT_BUFFER  122UL  /* the output buffer is too small */
-#define ERR_NOACCESS             998UL  /* a buffer that the caller cannot use */
+#define ERR_BUSY                 170UL  /* another call uses the window */
+#define ERR_NOACCESS             998UL  /* a buffer that the caller cannot use, or
+                                           an address without memory */
 #define ERR_REVISION_MISMATCH    1306UL /* another MCP9X_VXD_INTERFACE */
 
 #define PAGE_SHIFT  12
+#define PAGE_SIZE   0x1000UL
+
+/* Where the `len` bytes of a Mcp9xVxdMem are; DATA_NONE for a call without them. */
+#define DATA_NONE  0
+#define DATA_IN    1        /* they follow the structure in the input */
+#define DATA_OUT   2        /* they are the output */
 
 typedef struct {
     u32 code;
-    u32 in_size;            /* the exact size of the input */
-    u32 out_size;           /* the smallest output buffer */
+    u32 in_size;            /* the size of the input structure */
+    u32 out_size;           /* the size of the output structure */
+    u32 in_more;            /* the largest number of bytes after the structure */
+    int data;               /* DATA_* */
     int any_iface;          /* accepts a caller with another interface */
 } IoctlDef;
+
+/* The input structure of a call. */
+typedef union {
+    Mcp9xVxdIn head;
+    Mcp9xVxdMem mem;
+    Mcp9xVxdIo io;
+} IoctlIn;
 
 /* The number of pages that hold the bytes from addr on, or 0 when len is
    0 or a byte is outside the addresses that Win32 programs use for their
    memory. The function cannot tell whether the pages exist; for that the
-   driver calls services of Windows (pin() in main.c). */
+   driver calls services of Windows (user.c). */
 u32 ioctl_pages(u32 addr, u32 len);
 
 /* Checks the parameters of a call without reading a buffer of the caller.
    Returns 0 and the definition of the call, or an error code. */
 u32 ioctl_check(const Dioc *p, const IoctlDef **def);
 
-/* Checks the first fields of the input, which the caller of this function
-   has copied from the buffer. iface is the interface of the driver.
-   Returns 0 or an error code. */
-u32 ioctl_check_in(const IoctlDef *def, const Mcp9xVxdIn *in, u32 iface);
+/* Checks the input structure, which the caller of this function has copied
+   from the buffer. iface is the interface of the driver. Returns 0 and the
+   number of bytes that the call writes to the output buffer, or an error
+   code. */
+u32 ioctl_check_in(const IoctlDef *def, const Dioc *p, const IoctlIn *in, u32 iface,
+                   u32 *out_len);
+
+/* The number of pages that hold len bytes from addr on, for a range that
+   ioctl_check_in() has accepted. */
+u32 mem_pages(u32 addr, u32 len);
 
 #endif

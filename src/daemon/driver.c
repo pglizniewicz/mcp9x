@@ -35,8 +35,7 @@
 
 #define DRIVER_FILE  "MCP9X.VXD"
 #define MARKER_FILE  "MCP9XVXD.TRY"     /* 8.3, readable from MS-DOS */
-
-static HANDLE s_driver = INVALID_HANDLE_VALUE;
+#define LOADED_NAME  "\\\\.\\MCP9X"      /* a driver that is in memory */
 
 static DWORD last_error(void)
 {
@@ -48,19 +47,36 @@ static DWORD last_error(void)
 static DWORD get_version(HANDLE driver, Mcp9xVxdVersion *v)
 {
     Mcp9xVxdIn in;
-    DWORD got = 0;
+    DWORD err;
 
-    in.size = sizeof(in);
-    in.iface = MCP9X_VXD_INTERFACE;
     mem_zero(v, sizeof(*v));
-    if (!DeviceIoControl(driver, MCP9X_IOCTL_GET_VERSION, &in, sizeof(in), v, sizeof(*v),
-                         &got, NULL)) {
-        return last_error();
+    err = driver_call(driver, MCP9X_IOCTL_GET_VERSION, &in, sizeof(in), sizeof(in), v,
+                      sizeof(*v));
+    return err || v->size == sizeof(*v) ? err : ERROR_INVALID_DATA;
+}
+
+/* Sets the capabilities of the hello for what the driver can do. A driver
+   with the interface of this daemon can always run a list of port reads and
+   writes, but it may have got no memory for its window and its buffer. The
+   first page of the ROM of the BIOS exists on every machine, and the driver
+   reads it without the flag for device memory. ERROR_BUSY means that another
+   program reads memory through the driver now, so it has both. */
+static void find_caps(HANDLE driver)
+{
+    Mcp9xVxdMem in;
+    DWORD err;
+    u8 byte;
+
+    g_sys.caps |= MCP9X_CAP_HW_IO_SEQ;
+    in.addr = 0xF0000UL;
+    in.len = 1;
+    in.flags = 0;
+    err = driver_call(driver, MCP9X_IOCTL_PHYS_READ, &in, sizeof(in), sizeof(in), &byte, 1);
+    if (err && err != ERROR_BUSY) {
+        log_text_u("driver: no access to physical memory, error ", err);
+    } else {
+        g_sys.caps |= MCP9X_CAP_HW_PHYSMEM;
     }
-    if (got != sizeof(*v) || v->size != sizeof(*v)) {
-        return ERROR_INVALID_DATA;
-    }
-    return 0;
 }
 
 static void marker_path(char *path)
@@ -274,6 +290,12 @@ static int usable(HANDLE driver)
     return (g_sys.caps & (MCP9X_CAP_VXD_DYNAMIC | MCP9X_CAP_VXD_STATIC)) != 0;
 }
 
+/* Opens a driver that is in memory already. */
+static HANDLE open_loaded(void)
+{
+    return CreateFileA(LOADED_NAME, 0, 0, NULL, 0, 0, NULL);
+}
+
 void driver_open(void)
 {
     char path[MAX_PATH + 16];
@@ -299,15 +321,26 @@ void driver_open(void)
         return;
     }
     /* A driver can be in memory already, because Windows loaded it at its
-       start or because the handle of another process is still open. */
-    driver = CreateFileA("\\\\.\\MCP9X", 0, 0, NULL, 0, 0, NULL);
+       start, because the handle of another process is still open, or because
+       it refused to be unloaded while a handle was open or during a call.
+       Nothing unloads the third when its last handle is closed later.
+       DeleteFileA with the name of a driver asks Windows for the unload. Its
+       return value does not tell whether that has worked, so the driver is
+       opened again. When it is gone, load() takes it from the file. */
+    driver = open_loaded();
+    if (driver != INVALID_HANDLE_VALUE) {
+        CloseHandle(driver);
+        DeleteFileA(LOADED_NAME);
+        driver = open_loaded();
+    }
     if (driver == INVALID_HANDLE_VALUE) {
         driver = load(&marked);
     }
     if (driver != INVALID_HANDLE_VALUE) {
         if (usable(driver)) {
-            s_driver = driver;
+            g_driver = driver;
             g_sys.driver_health = 0;
+            find_caps(driver);
         } else {
             /* When load() has loaded the driver, this close unloads it, and
                the driver can stop Windows during the unload too. The marker

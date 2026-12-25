@@ -20,6 +20,14 @@
 /* Control codes. Windows itself sends 0 when a program opens the driver
    and 0xFFFFFFFF when the program closes the handle. */
 #define MCP9X_IOCTL_GET_VERSION  1UL    /* out: a Mcp9xVxdVersion */
+#define MCP9X_IOCTL_PHYS_INFO    2UL    /* in: a Mcp9xVxdMem, out: one of the
+                                           MCP9X_PHYS_* values, 32 bits */
+#define MCP9X_IOCTL_PHYS_READ    3UL    /* in: a Mcp9xVxdMem, out: len bytes */
+#define MCP9X_IOCTL_PHYS_WRITE   4UL    /* in: a Mcp9xVxdMem, then len bytes */
+#define MCP9X_IOCTL_KERN_READ    5UL    /* in: a Mcp9xVxdMem, out: len bytes */
+#define MCP9X_IOCTL_IO_SEQ       6UL    /* in: a Mcp9xVxdIo, then count times a
+                                           Mcp9xVxdStep, out: count values,
+                                           32 bits each */
 
 typedef struct {
     MCP9X_U32 size;         /* size of the input structure of the call */
@@ -36,5 +44,43 @@ typedef struct {
     MCP9X_U32 version;      /* MCP9X_DAEMON_VERSION of the build of the driver */
     MCP9X_U32 load;         /* MCP9X_VXD_DYNAMIC or MCP9X_VXD_STATIC */
 } Mcp9xVxdVersion;
+
+/* A range of memory: physical addresses for PHYS_*, linear addresses of
+   the system (from MCP9X_KERN_FIRST on) for KERN_READ. */
+#define MCP9X_MEM_MAX     0x10000UL     /* the largest len */
+#define MCP9X_KERN_FIRST  0xC0000000UL
+#define MCP9X_MEM_DEVICE  1UL           /* PHYS_READ: read device memory too */
+
+typedef struct {
+    Mcp9xVxdIn head;
+    MCP9X_U32 addr;
+    MCP9X_U32 len;          /* 1 to MCP9X_MEM_MAX */
+    MCP9X_U32 flags;        /* 0 or MCP9X_MEM_DEVICE */
+} Mcp9xVxdMem;
+
+/* PHYS_INFO: the pages of the range that the memory manager of Windows
+   uses as RAM. */
+#define MCP9X_PHYS_NONE  0UL
+#define MCP9X_PHYS_SOME  1UL
+#define MCP9X_PHYS_ALL   2UL
+
+/* The error of a read without MCP9X_MEM_DEVICE whose range has a page that
+   is neither RAM nor the ROM of the BIOS. Reading a register of a device can change the
+   state of the device. (ERROR_INVALID_ADDRESS of Win32) */
+#define MCP9X_VXD_ERR_DEVICE  487UL
+
+/* Port reads and writes, which the driver makes one after the other with
+   the interrupts off. */
+typedef struct {
+    Mcp9xVxdIn head;
+    MCP9X_U32 count;        /* 1 to MCP9X_IO_STEPS_MAX */
+} Mcp9xVxdIo;
+
+typedef struct {
+    MCP9X_U32 op;           /* MCP9X_IO_IN or MCP9X_IO_OUT */
+    MCP9X_U32 port;         /* the last byte is at most at FFFFh */
+    MCP9X_U32 width;        /* 1, 2 or 4 bytes */
+    MCP9X_U32 value;        /* of an MCP9X_IO_OUT; its output value is 0 */
+} Mcp9xVxdStep;
 
 #endif

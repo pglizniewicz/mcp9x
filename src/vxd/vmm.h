@@ -2,7 +2,8 @@
  * vmm.h - the declarations that the driver needs from the virtual machine
  * manager of Windows (VMM). They were written for this project from the
  * documentation and the headers of the Windows 95 DDK; the build needs no
- * DDK.
+ * DDK. One service is of the device VWIN32, which passes the calls of Win32
+ * programs to drivers.
  *
  * A service is called with the instruction INT 20h, followed by the
  * number of the service and the number of the device that offers it (1 for
@@ -15,6 +16,10 @@
 #define MCP9X_VMM_H
 
 #include "types.h"
+
+/* No service: returns the previous value of *flag and sets it to 1. */
+u32 set_flag(u32 *flag);
+#pragma aux set_flag = "mov eax,1" "xchg eax,[edx]" parm [edx] value [eax] modify exact [eax];
 
 /* Bits of a page table entry. */
 #define P_PRES   0x01UL
@@ -45,5 +50,94 @@ u32 vmm_page_table(u32 page, u32 pages, u32 *entries, u32 flags);
 #pragma aux vmm_page_table = \
     0xCD 0x20 0x61 0x00 0x01 0x00 \
     parm caller [] value [eax] modify exact [eax ecx edx];
+
+/* _PageReserve: reserves linear addresses without memory. Returns the
+   address, or 0xFFFFFFFF when that failed. */
+#define PR_SYSTEM  0x80080000UL         /* `page`: anywhere in the system arena */
+#define PR_FIXED   0x00000008UL
+u32 vmm_reserve(u32 page, u32 pages, u32 flags);
+#pragma aux vmm_reserve = \
+    0xCD 0x20 0x1D 0x01 0x01 0x00 \
+    parm caller [] value [eax] modify exact [eax ecx edx];
+
+/* _PageCommitPhys: maps physical pages to reserved linear pages. Returns
+   0 when that failed. */
+#define PC_INCR       0x40000000UL      /* consecutive physical pages */
+#define PC_WRITEABLE  0x00020000UL
+u32 vmm_commit_phys(u32 page, u32 pages, u32 physical_page, u32 flags);
+#pragma aux vmm_commit_phys = \
+    0xCD 0x20 0x28 0x01 0x01 0x00 \
+    parm caller [] value [eax] modify exact [eax ecx edx];
+
+/* _PageDecommit: removes the mapping. Returns 0 when that failed. */
+u32 vmm_decommit(u32 page, u32 pages, u32 flags);
+#pragma aux vmm_decommit = \
+    0xCD 0x20 0x1F 0x01 0x01 0x00 \
+    parm caller [] value [eax] modify exact [eax ecx edx];
+
+/* _PageFree: gives back the addresses of vmm_reserve(). */
+u32 vmm_free(u32 address, u32 flags);
+#pragma aux vmm_free = \
+    0xCD 0x20 0x55 0x00 0x01 0x00 \
+    parm caller [] value [eax] modify exact [eax ecx edx];
+
+/* _GetPhysPageInfo: returns 0, 1 or 2 when the memory manager uses none,
+   some or all of these physical pages as RAM. It can wait. */
+u32 vmm_phys_info(u32 physical_page, u32 pages, u32 flags);
+#pragma aux vmm_phys_info = \
+    0xCD 0x20 0x5D 0x01 0x01 0x00 \
+    parm caller [] value [eax] modify exact [eax ecx edx];
+
+/* _HeapAllocate: n bytes of locked memory, or 0. */
+void *vmm_heap_allocate(u32 n, u32 flags);
+#pragma aux vmm_heap_allocate = \
+    0xCD 0x20 0x4F 0x00 0x01 0x00 \
+    parm caller [] value [eax] modify exact [eax ecx edx];
+
+u32 vmm_heap_free(void *block, u32 flags);
+#pragma aux vmm_heap_free = \
+    0xCD 0x20 0x51 0x00 0x01 0x00 \
+    parm caller [] value [eax] modify exact [eax ecx edx];
+
+/* _EnterMustComplete, _LeaveMustComplete: Windows does not suspend or end
+   the thread in between. */
+void vmm_enter_complete(void);
+#pragma aux vmm_enter_complete = \
+    0xCD 0x20 0x35 0x01 0x01 0x00 \
+    modify exact [eax ecx edx];
+
+void vmm_leave_complete(void);
+#pragma aux vmm_leave_complete = \
+    0xCD 0x20 0x36 0x01 0x01 0x00 \
+    modify exact [eax ecx edx];
+
+/* _VWIN32_CopyMem of the device VWIN32 (2Ah): copies n bytes. Returns 0
+   when Windows cannot resolve a page fault of the copy. Where copied is not
+   0, it receives the number of the copied bytes. */
+u32 vwin32_copy(const void *from, void *to, u32 n, u32 *copied);
+#pragma aux vwin32_copy = \
+    0xCD 0x20 0x05 0x00 0x2A 0x00 \
+    parm caller [] value [eax] modify exact [eax ecx edx];
+
+/* Get_Cur_Thread_Handle: the control block of the thread that runs. */
+u32 vmm_thread(void);
+#pragma aux vmm_thread = \
+    0xCD 0x20 0x08 0x01 0x01 0x00 \
+    value [edi] modify exact [edi];
+
+/* WAIT_HERE stands where a check is followed by a service that can wait. It
+   does nothing in the driver of the product. In a test build with
+   MCP9X_VXD_SLOW the thread sleeps there, so that other threads run between
+   the check and the service in every call. */
+#ifdef MCP9X_VXD_SLOW
+/* Time_Slice_Sleep */
+void vmm_sleep(u32 ms);
+#pragma aux vmm_sleep = \
+    0xCD 0x20 0x61 0x01 0x01 0x00 \
+    parm [eax] modify exact [eax];
+#define WAIT_HERE  vmm_sleep(3)
+#else
+#define WAIT_HERE  ((void)0)
+#endif
 
 #endif

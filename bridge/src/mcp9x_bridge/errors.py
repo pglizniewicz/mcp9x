@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import struct
 
-from .proto import E_HRESULT, E_WIN32, STATUS_NAMES
+from .proto import E_HRESULT, E_VXD, E_WIN32, STATUS_NAMES
 
 
 class BridgeError(Exception):
@@ -15,8 +15,8 @@ class GuestError(BridgeError):
     """The daemon answered a request with a status other than OK.
 
     The session is intact. `status` is the status code and `payload` the
-    payload of the response: empty, except for E_WIN32 and E_HRESULT, where
-    it begins with the 32-bit error value.
+    payload of the response: empty, except for E_WIN32, E_HRESULT and E_VXD,
+    where it begins with the 32-bit error value.
     """
 
     def __init__(
@@ -37,8 +37,8 @@ class GuestError(BridgeError):
 
     @property
     def code(self) -> int | None:
-        """The GetLastError value or the HRESULT, for E_WIN32 and E_HRESULT."""
-        if self.status in (E_WIN32, E_HRESULT) and len(self.payload) >= 4:
+        """The error value: a Win32 error for E_WIN32 and E_VXD, or an HRESULT."""
+        if self.status in (E_WIN32, E_HRESULT, E_VXD) and len(self.payload) >= 4:
             return struct.unpack_from("<I", self.payload)[0]
         return None
 

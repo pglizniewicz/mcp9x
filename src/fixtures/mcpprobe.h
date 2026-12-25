@@ -23,6 +23,9 @@
  *                         running MCPPROBE_FLUSH
  *   MCPPROBE_RELEASE      ends the wait of a MCPPROBE_FLUSH that runs with
  *                         MCPPROBE_HANG_WAIT
+ *   MCPPROBE_MEM          output buffer: a McpProbeMem, counters of the
+ *                         memory manager and the address of a reservation
+ *                         that the driver makes and gives back
  *
  * The two pulse codes run the same code of the driver and differ only in
  * the command byte. The input buffer of the pulse codes, of MCPPROBE_FAULT
@@ -66,6 +69,7 @@
 #define MCPPROBE_FLUSH       5UL
 #define MCPPROBE_FLUSHED     6UL
 #define MCPPROBE_RELEASE     7UL
+#define MCPPROBE_MEM         8UL
 
 /* Flags of a McpProbeFlush. */
 #define MCPPROBE_PULSE_AFTER 0x01UL     /* the pulse FEh after the last _VolFlush */
@@ -75,6 +79,10 @@
 #define MCPPROBE_HANG_SPIN   0x10UL     /* loop before the first _VolFlush */
 
 #define MCPPROBE_SPIN_MS     10000UL
+
+/* Pages of the reservation of MCPPROBE_MEM: as many as MCP9X.VXD reserves. */
+#define MCPPROBE_MEM_PAGES   16UL
+#define MCPPROBE_MEM_INFO    16
 #define MCPPROBE_UNITS       26
 
 #define MCPPROBE_FAULT_AT    0xFFFFF000UL
@@ -121,5 +129,21 @@ typedef struct {
     unsigned long error[MCPPROBE_UNITS];    /* what _VolFlush returned */
     unsigned long ms[MCPPROBE_UNITS];       /* how long it took */
 } McpProbeFlushed;
+
+/* Counts of pages. info is the DemandInfoStruc of the Windows 95 DDK, as
+ * the service _GetDemandPageInfo fills it in; among its members are
+ *
+ *   info[1]    physical pages of the memory manager
+ *   info[2]    free ones
+ *   info[3]    pages that are not locked; the free ones are among them
+ *   info[13]   committed pages
+ */
+typedef struct {
+    unsigned long info[MCPPROBE_MEM_INFO];
+    unsigned long at;           /* where MCPPROBE_MEM_PAGES pages of the system
+                                   arena were reserved and given back, or
+                                   0xFFFFFFFF. An address that rises from call to
+                                   call shows that reserved pages stay behind */
+} McpProbeMem;
 
 #endif

@@ -78,7 +78,7 @@ FIX      = build/fixtures
 FIXTURES = $(FIX)/HANG16.EXE $(FIX)/HANG32.EXE $(FIX)/NETPROBE.EXE \
            $(FIX)/MODALSRV.EXE $(FIX)/TESTSRV.DLL $(FIX)/MODALCLI.EXE \
            $(FIX)/COMPROBE.EXE $(FIX)/PORTHOLD.EXE $(FIX)/MCPPROBE.VXD \
-           $(FIX)/VXDCALL.EXE $(FIX)/VXDLOAD.EXE
+           $(FIX)/VXDCALL.EXE $(FIX)/VXDLOAD.EXE $(FIX)/MEMHOLD.EXE
 # Drivers that stop Windows while they are loaded or unloaded. They have the
 # file name of the driver itself, so they are not in the guest kit.
 BADVXDS  = $(FIX)/hang/MCP9X.VXD $(FIX)/fault/MCP9X.VXD $(FIX)/exit/MCP9X.VXD
@@ -98,7 +98,7 @@ KIT      = build/mcp9x-kit.iso
 # or a process, or calls a function that waits for Win16Mutex belongs to
 # OTHER_MODS.
 NET_MODS   = net transport_tcp frame auth sha256 nonce buf mem jobs log sys \
-             dbg_net globals hw_port
+             dbg_net globals hw_port hw_mem hw_ioseq drvcall
 OTHER_MODS = main super worker config ini sysinfo driver vxdsum threads routes dbg \
              fs reg proc ui uiinput hw_vol com comvar comwire instwait
 MODS       = $(NET_MODS) $(OTHER_MODS)
@@ -160,8 +160,8 @@ obj/dbg/mcp9x.res: src/daemon/mcp9x.rc src/daemon/resid.h obj/version.h | obj/db
 # VXD_PURE are the modules without a service of Windows; make hosttest
 # tests them on the host.
 VXD      = build/MCP9X.VXD
-VXD_PURE = ioctl
-VXD_MODS = main $(VXD_PURE)
+VXD_PURE = ioctl ioseq
+VXD_MODS = main mem io user $(VXD_PURE)
 VXD_OBJS = $(VXD_MODS:%=obj/vxd/%.obj) obj/vxd/control.obj
 VXDINCS  = -i=include -i=src/daemon -i=src/vxd -i=obj
 # The code of the C modules goes to the segment of control.asm.
@@ -182,7 +182,7 @@ obj/vxdid.h: include/mcp9x_vxd.h | obj
 
 # These objects need obj/vxdid.h before their first compilation. Later the
 # dependency files name it.
-obj/rel/driver.obj obj/dbg/driver.obj obj/fix/vxdcall.obj: obj/vxdid.h
+obj/rel/driver.obj obj/dbg/driver.obj obj/rel/drvcall.obj obj/dbg/drvcall.obj obj/fix/vxdcall.obj: obj/vxdid.h
 
 obj/vxd/%.obj: src/vxd/%.c obj/vxdid.h include/mcp9x_proto.h | obj/vxd
 	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
@@ -195,7 +195,9 @@ obj/vxd/control.obj: src/vxd/control.asm | obj/vxd
 # also has an object for its data, which wlink by default makes neither
 # executable nor shared. Windows does not load a driver with such an object
 # (docs/TESTING.md, "Phase 4, step 3: the file of the driver"). The
-# directive "segment" makes it shared.
+# directive "segment" makes it shared. Data without an initial value would
+# get a third object, for which the directive does not count; vxdfix.py
+# refuses such a file. Every variable of src/vxd therefore has a value.
 $(VXD): $(VXD_OBJS) tools/vxdfix.py Makefile | build
 	$(LD) option quiet format windows vxd dynamic name $@ option nodefaultlibs \
 	    option map=build/MCP9XVXD.map export MCP9X_DDB.1 \
@@ -363,6 +365,9 @@ $(FIX)/VXDLOAD.EXE: obj/fix/vxdload.obj | $(FIX)
 $(FIX)/VXDCALL.EXE: obj/fix/vxdcall.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ file $<
 
+$(FIX)/MEMHOLD.EXE: obj/fix/memhold.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ file $<
+
 $(FIX)/PORTHOLD.EXE: obj/fix/porthold.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ library wsock32 file $<
 
@@ -448,7 +453,9 @@ CPPCHECK_SRCS  = $(MODS:%=src/daemon/%.c) src/fixtures/hang32.c \
                  src/fixtures/testobj.c src/fixtures/testsrv.c \
                  src/fixtures/modalcli.c src/fixtures/comprobe.c \
                  src/fixtures/porthold.c src/fixtures/mcpprobe.c \
-                 src/fixtures/vxdcall.c src/fixtures/vxdload.c src/vxd/main.c src/vxd/ioctl.c
+                 src/fixtures/vxdcall.c src/fixtures/vxdload.c src/fixtures/memhold.c \
+                 src/vxd/main.c src/vxd/mem.c src/vxd/io.c src/vxd/ioctl.c \
+                 src/vxd/ioseq.c src/vxd/user.c
 
 cppcheck: obj/vxdid.h
 	$(CPPCHECK) $(CPPCHECKFLAGS) $(DEFS) -D_WIN32 -DMCP9X_DEBUG \

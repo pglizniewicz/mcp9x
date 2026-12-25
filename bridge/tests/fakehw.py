@@ -1,5 +1,5 @@
 """Model of the HW commands for the fake daemon: ports, sectors of logical
-volumes and volume locks (docs/PROTOCOL.md, HW).
+volumes, volume locks and memory (docs/PROTOCOL.md, HW).
 
 The model decodes the requests by itself, without the codecs of the bridge.
 It follows the order of the checks of the daemon: the form of the request,
@@ -18,6 +18,11 @@ SECTORS_MAX = 64
 ERROR_ACCESS_DENIED = 5
 ERROR_INVALID_DRIVE = 15
 ERROR_SECTOR_NOT_FOUND = 27
+ERROR_INVALID_ADDRESS = 487
+ERROR_NOACCESS = 998
+PAGE = 4096
+MEMORY_MAX = 0x10000
+KERNEL_BASE = 0xC0000000
 
 
 class HwRefused(Exception):
@@ -31,6 +36,10 @@ class HwRefused(Exception):
 
 def _win32(code: int) -> HwRefused:
     return HwRefused(proto.E_WIN32, struct.pack("<I", code))
+
+
+def _vxd(code: int) -> HwRefused:
+    return HwRefused(proto.E_VXD, struct.pack("<I", code))
 
 
 class Owner(Protocol):
@@ -74,6 +83,8 @@ class FakeHardware:
         self.ports: dict[int, int] = {}
         # Every port access in order: ("in" or "out", port, width, value).
         self.port_log: list[tuple[str, int, int, int]] = []
+        # The steps of HW_IO_SEQ: operation, port, width.
+        self.seq_log: list[tuple[str, int, int]] = []
         # Drive number (2 = C:) to volume. C: is the drive of Windows.
         self.volumes: dict[int, Volume] = {
             2: Volume(409600, open_files=True),
@@ -92,6 +103,12 @@ class FakeHardware:
         self.no_lock_levels = False
         # (drive, level, permissions) of every lock that was granted.
         self.granted: list[tuple[int, int, int]] = []
+        # Physical memory: 8 MB of RAM with a hole for the video memory.
+        self.memory = bytearray(0x800000)
+        self.device_pages = set(range(0xA0, 0xF0))
+        # The first linear page of the system is physical page 0x110, and
+        # the third is a page of the video memory; the second has no memory.
+        self.kernel_pages = {0xC0000: 0x110, 0xC0002: 0xB8}
 
     def snapshot(self) -> dict[str, object]:
         """Ports, sectors and locks, for a comparison."""
@@ -117,6 +134,10 @@ class FakeHardware:
         """
         if cmd_id in (proto.HW_PORT_READ, proto.HW_PORT_WRITE):
             return self._port(cmd_id, payload)
+        if cmd_id == proto.HW_IO_SEQ:
+            return self._io_seq(payload)
+        if cmd_id in (proto.HW_PHYS_READ, proto.HW_PHYS_WRITE, proto.HW_KERN_READ):
+            return self._memory(cmd_id, payload)
         handlers = {
             proto.HW_SECTOR_READ: self._sector_read,
             proto.HW_SECTOR_WRITE: self._sector_write,
@@ -133,6 +154,49 @@ class FakeHardware:
             raise HwRefused(proto.E_DENIED)
 
     # -- ports -----------------------------------------------------------
+
+    def _memory(self, cmd_id: int, payload: bytes) -> bytes:
+        if not self.owner.caps & proto.CAP_HW_PHYSMEM:
+            raise HwRefused(proto.E_UNSUPPORTED)
+        if len(payload) < 8:
+            raise HwRefused(proto.E_BAD_ARGS)
+        address, length = struct.unpack_from("<II", payload)
+        rest = payload[8:]
+        if not 1 <= length <= MEMORY_MAX or address + length > 1 << 32:
+            raise HwRefused(proto.E_BAD_ARGS)
+        if cmd_id == proto.HW_PHYS_WRITE:
+            if len(rest) != length:
+                raise HwRefused(proto.E_BAD_ARGS)
+            if not self.owner.write_classes & proto.W_PHYSMEM:
+                raise HwRefused(proto.E_DENIED)
+            self.memory[address : address + length] = rest
+            return b""
+        pages = range(address // PAGE, (address + length - 1) // PAGE + 1)
+        if cmd_id == proto.HW_KERN_READ:
+            if rest or address < KERNEL_BASE:
+                raise HwRefused(proto.E_BAD_ARGS)
+            if any(page not in self.kernel_pages for page in pages):
+                raise _vxd(ERROR_NOACCESS)
+            frames = [self.kernel_pages[page] for page in pages]
+            device = False
+        else:
+            if rest not in (b"\0", bytes([proto.PHYS_DEVICE])):
+                raise HwRefused(proto.E_BAD_ARGS)
+            frames = list(pages)
+            device = rest != b"\0"
+        if not device and any(self._is_device(frame) for frame in frames):
+            raise _vxd(ERROR_INVALID_ADDRESS)
+        data = b"".join(self._page(frame) for frame in frames)
+        start = address % PAGE
+        return struct.pack("<I", length) + data[start : start + length]
+
+    def _is_device(self, frame: int) -> bool:
+        return frame in self.device_pages or frame * PAGE >= len(self.memory)
+
+    def _page(self, frame: int) -> bytes:
+        """One page; an address without a device reads as FFh."""
+        data = bytes(self.memory[frame * PAGE : (frame + 1) * PAGE])
+        return data or b"\xff" * PAGE
 
     def _port(self, cmd_id: int, payload: bytes) -> bytes:
         if not self.owner.caps & proto.CAP_WIN9X:
@@ -157,6 +221,34 @@ class FakeHardware:
             self.ports[(port + index) & 0xFFFF] = (value >> (8 * index)) & 0xFF
         self.port_log.append(("out", port, width, value))
         return b""
+
+    def _io_seq(self, payload: bytes) -> bytes:
+        if not self.owner.caps & proto.CAP_HW_IO_SEQ:
+            raise HwRefused(proto.E_UNSUPPORTED)
+        if (
+            not payload
+            or not 1 <= payload[0] <= 64
+            or len(payload) != 1 + 8 * payload[0]
+        ):
+            raise HwRefused(proto.E_BAD_ARGS)
+        steps = list(struct.iter_unpack("<BBHI", payload[1:]))
+        for op, width, port, _value in steps:
+            if op > 1 or width not in (1, 2, 4) or port + width > 0x10000:
+                raise HwRefused(proto.E_BAD_ARGS)
+        if any(op for op, *_rest in steps):
+            self._allowed(proto.W_PORT)
+        answer = b""
+        for op, width, port, value in steps:
+            if op:
+                written = value.to_bytes(4, "little")[:width]
+                self.ports.update({port + i: byte for i, byte in enumerate(written)})
+                value = 0
+            else:
+                read = bytes(self.ports.get(port + i, 0xFF) for i in range(width))
+                value = int.from_bytes(read, "little")
+            self.seq_log.append(("out" if op else "in", port, width))
+            answer += struct.pack("<I", value)
+        return answer
 
     # -- sectors and locks -------------------------------------------------
 

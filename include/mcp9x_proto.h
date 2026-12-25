@@ -48,7 +48,7 @@
 #define MCP9X_E_CANCELLED          10            /* cancelled by SYS_CANCEL */
 #define MCP9X_E_WIN32              11            /* payload starts with the GetLastError value */
 #define MCP9X_E_HRESULT            12            /* payload starts with the HRESULT */
-#define MCP9X_E_VXD                13            /* driver not loaded, or its IOCTL failed */
+#define MCP9X_E_VXD                13            /* a call of the driver failed; payload starts with its Win32 error */
 
 #define MCP9X_CAP_DEBUG            0x00000001    /* debug build: the DBG_* commands exist */
 #define MCP9X_CAP_VXD_DYNAMIC      0x00000002    /* driver loaded dynamically */
@@ -209,10 +209,20 @@
 #define MCP9X_COM_RESULT           0x0306        /* the result of a request that was answered E_TIMEOUT */
 #define MCP9X_HW_PORT_READ         0x0401        /* in, 8/16/32 bits (net thread) */
 #define MCP9X_HW_PORT_WRITE        0x0402        /* out (write class W_PORT, net thread) */
+#define MCP9X_HW_IO_SEQ            0x0403        /* a list of port reads and writes in Ring 0 (net thread) */
 #define MCP9X_HW_SECTOR_READ       0x0410        /* sectors of a logical volume (io worker) */
 #define MCP9X_HW_SECTOR_WRITE      0x0411        /* write class W_SECTOR and a held volume lock */
 #define MCP9X_HW_VOL_LOCK          0x0412
 #define MCP9X_HW_VOL_UNLOCK        0x0413
+#define MCP9X_HW_PHYS_READ         0x0420        /* memory at a physical address (net thread) */
+#define MCP9X_HW_PHYS_WRITE        0x0421        /* write class W_PHYSMEM (net thread) */
+#define MCP9X_HW_KERN_READ         0x0422        /* memory at a linear address of the system (net thread) */
+
+#define MCP9X_PHYS_DEVICE          0x01          /* HW_PHYS_READ: read device memory too */
+#define MCP9X_IO_IN                0
+#define MCP9X_IO_OUT               1             /* write class W_PORT */
+#define MCP9X_IO_STEPS_MAX         64
+
 #define MCP9X_DBG_CRASH            0x00F0        /* the net thread writes through a null pointer */
 #define MCP9X_DBG_HANG_NET         0x00F1        /* the net thread stops in an endless loop */
 #define MCP9X_DBG_EXIT             0x00F2        /* the worker process exits with the given code */
