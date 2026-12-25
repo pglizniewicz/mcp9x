@@ -599,6 +599,11 @@ static void test_instwait(void)
     CHECK(inst_verdict(SH_LISTEN_FAILED, 10048, 0, 30500, limit) == INST_PORT_IN_USE);
     CHECK(inst_verdict(SH_LISTEN_FAILED, 10048, 1, limit + 1, limit) == INST_PORT_IN_USE);
     CHECK(inst_verdict(SH_LISTEN_FAILED, 10050, 0, 300, limit) == INST_WINSOCK);
+    /* A worker that goes on trying for its address is a result too. */
+    CHECK(inst_verdict(SH_LISTEN_LATER, 10049, 0, 300, limit) == INST_BAD_ADDRESS);
+    CHECK(inst_verdict(SH_LISTEN_LATER, 10049, 1, limit + 1, limit) == INST_BAD_ADDRESS);
+    CHECK(inst_verdict(SH_LISTEN_LATER, 10050, 0, 300, limit) == INST_WINSOCK);
+    CHECK(inst_verdict(SH_LISTEN_LATER, 0, 0, 300, limit) == INST_WAIT);
     /* "failed" with the error 0 is a read while the supervisor clears the
        fields: no result. */
     CHECK(inst_verdict(SH_LISTEN_FAILED, 0, 0, 300, limit) == INST_WAIT);

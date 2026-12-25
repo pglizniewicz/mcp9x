@@ -233,7 +233,12 @@ is "/install returned in less than 10 s" [ "$took" -lt 10 ]
 is "no process of MCP9X.EXE runs when /install has returned" [ "$(daemons)" -eq 0 ]
 is "the RunServices value is written" value_set
 is "nothing listens" port_closed
-is "MCP9X.LOG names the error" grep -q 'net: cannot listen, Winsock error 10049' "$RUN/MCP9X.LOG"
+# The worker of such a daemon goes on trying for its address, and
+# /install stops it: the log has the line of a worker that waits, not the
+# line of one that gave up.
+is "MCP9X.LOG names the error" grep -q 'net: cannot listen yet, Winsock error 10049' "$RUN/MCP9X.LOG"
+is "the worker did not give up by itself: MCP9X.LOG has the stop that /install asked for" \
+    grep -q 'net: stop requested' "$RUN/MCP9X.LOG"
 is "no daemon is left running: one start of a worker in MCP9X.LOG 5 s later" one_start_later
 run /uninstall /quiet
 is "/uninstall: exit status 0" [ "$code" -eq 0 ]

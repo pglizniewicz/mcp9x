@@ -1076,7 +1076,9 @@ class Guest:
 
     async def worker_log(self, client, directory: str, error: int, what: str) -> None:
         """The log of a daemon that /install started and that could not
-        listen: one worker, which gave up with the Winsock error."""
+        listen: one worker. With a port in use (10048) it gave up with the
+        Winsock error. Without its Bind address (10049) it wrote the error
+        once and went on trying, until /install stopped it."""
         try:
             log = (await self.read(client, f"{directory}\\MCP9X.LOG")).decode(CODEC, "replace")
         except self.GuestError as exc:
@@ -1085,6 +1087,14 @@ class Guest:
         for line in log.splitlines():
             say(f"  MCP9X.LOG: {line}")
         starts = log.count("worker: start")
+        if error == 10049:
+            refused = log.count(f"net: cannot listen yet, Winsock error {error}")
+            stopped = log.count("net: stop requested")
+            self.check(starts == 1 and refused == 1 and stopped == 1,
+                       f"{what}: MCP9X.LOG has {starts} start of a worker (1), {refused} "
+                       f"line that the worker cannot listen yet with the Winsock error "
+                       f"{error} (1) and {stopped} line of the stop (1)")
+            return
         self.check(starts == 1 and f"net: cannot listen, Winsock error {error}" in log,
                    f"{what}: MCP9X.LOG has {starts} start of a worker (1) and the Winsock "
                    f"error {error}")

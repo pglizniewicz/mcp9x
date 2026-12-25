@@ -15,6 +15,9 @@
 #define SH_LISTEN_BUSY   1      /* the port is in use; the worker tries again */
 #define SH_LISTEN_OPEN   2      /* the worker listens */
 #define SH_LISTEN_FAILED 3      /* the worker has given up; listen_error has its error */
+#define SH_LISTEN_LATER  4      /* the machine does not have the Bind address;
+                                   listen_error has the error; the worker tries
+                                   again until it listens or is stopped */
 
 /* The two Winsock errors that /install names in words. */
 #define INST_WSAEADDRINUSE    10048UL
@@ -34,9 +37,11 @@
 /* state and error are the two fields of struct Shared, read in this
    order. ended is nonzero when the supervisor that /install started has
    ended. A result in the fields takes precedence over the end of the
-   supervisor and over the limit. For INST_BAD_ADDRESS and INST_PORT_IN_USE
-   the Winsock error is the constant that the comment of the value names;
-   for INST_WINSOCK it is the argument error, which is not 0 then. */
+   supervisor and over the limit. SH_LISTEN_LATER is a result like
+   SH_LISTEN_FAILED: /install does not wait for an address that may come.
+   For INST_BAD_ADDRESS and INST_PORT_IN_USE the Winsock error is the
+   constant that the comment of the value names; for INST_WINSOCK it is
+   the argument error, which is not 0 then. */
 int inst_verdict(u32 state, u32 error, int ended, u32 elapsed_ms, u32 limit_ms);
 
 /* The seconds that a worker has left for a port in use, rounded up, for

@@ -660,10 +660,21 @@ static void dispatch(int link)
 #define REOPEN_MS       2000
 
 static int   s_net_down;        /* the transport is closed */
+static int   s_first_open;      /* the worker has not listened yet (net_run) */
 static int   s_wait_failures;
 static int   s_reopen_error;
 static DWORD s_check_tick;
 static DWORD s_reopen_tick;
+
+/* 1 for the error of bind() that can end by itself: the machine does not
+   have the Bind address yet, as with a DHCP lease that comes after
+   RunServices has run (PLAN.md section 10, item 25). The lease came minutes
+   after the start of Windows in the measurements, so the worker does not
+   give up. */
+static int comes_later(int err)
+{
+    return err == WSAEADDRNOTAVAIL;
+}
 
 static void net_watch(DWORD now, const TpEvents *ev)
 {
@@ -680,13 +691,33 @@ static void net_watch(DWORD now, const TpEvents *ev)
             s_net_down = 0;
             s_reopen_error = 0;
             s_check_tick = now;
-            log_text_u("net: listening again on port ", g_cfg.port);
+            if (s_first_open) {
+                s_first_open = 0;
+                g_shared->listen_error = 0;
+                g_shared->listen_state = SH_LISTEN_OPEN;
+                log_text_u("net: listening on port ", g_cfg.port);
+            } else {
+                log_text_u("net: listening again on port ", g_cfg.port);
+            }
             return;
         }
         tp_close();
+        if (s_first_open && !comes_later(err)) {
+            /* Another error than the one the worker waits for, such as a
+               port in use: the worker ends, and the supervisor starts the
+               next one, which tries a port in use for BIND_RETRY_MS. */
+            g_shared->listen_error = (DWORD)err;
+            g_shared->listen_state = SH_LISTEN_FAILED;
+            log_text_u("net: cannot listen, Winsock error ", (u32)err);
+            s_exit_requested = 1;
+            s_exit_code = EXIT_BIND;
+            return;
+        }
         if (err != s_reopen_error) {
             s_reopen_error = err;
-            log_text_u("net: cannot listen again yet, Winsock error ", (u32)err);
+            log_text_u(s_first_open ? "net: cannot listen yet, Winsock error "
+                                    : "net: cannot listen again yet, Winsock error ",
+                       (u32)err);
         }
         return;
     }
@@ -910,15 +941,28 @@ int net_run(void)
         g_shared->listen_state = SH_LISTEN_BUSY;
         err = tp_open(BIND_RETRY_MS);
     }
-    if (err != 0) {
+    if (comes_later(err)) {
+        /* The worker stays and tries again each REOPEN_MS (net_watch),
+           without a line in the log for each attempt. /install gets this
+           first result and does not wait for the address. */
+        tp_close();
+        g_shared->listen_error = (DWORD)err;
+        g_shared->listen_state = SH_LISTEN_LATER;
+        log_text_u("net: cannot listen yet, Winsock error ", (u32)err);
+        s_net_down = 1;
+        s_first_open = 1;
+        s_reopen_error = err;
+        s_reopen_tick = GetTickCount();
+    } else if (err != 0) {
         g_shared->listen_error = (DWORD)err;
         g_shared->listen_state = SH_LISTEN_FAILED;
         log_text_u("net: cannot listen, Winsock error ", (u32)err);
         return EXIT_BIND;
+    } else {
+        g_shared->listen_error = 0;
+        g_shared->listen_state = SH_LISTEN_OPEN;
+        log_text_u("net: listening on port ", g_cfg.port);
     }
-    g_shared->listen_error = 0;
-    g_shared->listen_state = SH_LISTEN_OPEN;
-    log_text_u("net: listening on port ", g_cfg.port);
 
     for (;;) {
         TpEvents ev;
