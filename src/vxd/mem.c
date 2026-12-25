@@ -46,6 +46,32 @@ static u32 s_window_lost = 0;       /* a mapping was not removed */
 static u8 *s_buffer = 0;            /* WINDOW_SIZE bytes */
 static u32 s_busy = 0;
 
+/* A test build with MCP9X_VXD_GATE stops in phys_read() after the copy of
+   each part, so that tools/physmem_run.py can read the same part from the
+   emulator at that moment. The interrupts are off from before the copy until
+   the tool sets s_release, so nothing else runs in between. While the thread
+   waits, EAX holds GATE_MARK, EBX the physical address of the part, ECX its
+   length, ESI the address of s_gate and EDI the address of s_release.
+   s_gate names the memory that the call itself uses: the buffer of the
+   driver, the window, and where the part goes in the memory of the caller.
+   The driver of the product has none of this. */
+#ifdef MCP9X_VXD_GATE
+static u32 s_release = 0;
+static u32 s_gate[3] = { 0, 0, 0 };
+
+static u32 gate_shut(void);
+#pragma aux gate_shut = "pushfd" "cli" "pop eax" value [eax] modify exact [eax];
+static void gate_wait(u32 addr, u32 n, const u32 *gate, u32 *release, u32 flags);
+#pragma aux gate_wait = \
+    "mov eax,4D395847h" \
+    "again: cmp dword ptr [edi],0" \
+    "je again" \
+    "mov dword ptr [edi],0" \
+    "push edx" \
+    "popfd" \
+    parm [ebx] [ecx] [esi] [edi] [edx] modify exact [eax];
+#endif
+
 /* Copies n bytes, 32 bits at a time and then the last 2 and the last 1. So
    an aligned range of 4, 2 or 1 bytes is one access to a device. */
 static void copy(void *to, const void *from, u32 n);
@@ -154,11 +180,23 @@ static u32 phys_read(u32 addr, u32 len, u32 flags, u32 buf)
     while (len != 0 && !err) {
         u32 n = part(addr, len);
         u32 at = map(addr, n, 0);
+#ifdef MCP9X_VXD_GATE
+        u32 gate;
+#endif
 
         if (!at) {
             return ERR_NOT_ENOUGH_MEMORY;
         }
+#ifdef MCP9X_VXD_GATE
+        s_gate[0] = (u32)s_buffer;
+        s_gate[1] = s_window;
+        s_gate[2] = buf;
+        gate = gate_shut();
+#endif
         copy(s_buffer, (const void *)at, n);
+#ifdef MCP9X_VXD_GATE
+        gate_wait(addr, n, s_gate, &s_release, gate);
+#endif
         err = unmap(addr, n);
         if (!err) {
             err = user_put(buf, s_buffer, n);
