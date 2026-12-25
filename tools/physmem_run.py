@@ -39,9 +39,10 @@ Steps:
    Statistics with the driver of the product: a read of the driver, a read
    of the emulator, a second read of the driver. A byte is "live" when the
    two reads of the driver differ, and "apart" when they agree and the
-   emulator has another value. A block with bytes apart gets four more
-   rounds. Windows gives some memory other values for the time of a call
-   than between the calls, and the request writes into memory that it reads
+   emulator has another value. A block with bytes apart gets up to four
+   more rounds, unless more than a window of it is apart. Windows gives
+   some memory other values for the time of a call than between the
+   calls, and the request writes into memory that it reads
    (its stacks, the buffers of the network, the buffer of the driver); such
    bytes are apart in every round. The tool prints the live bytes and the
    bytes apart with their pages, linear addresses and classes. Each page
@@ -68,10 +69,11 @@ Steps:
    bytes that differ from the emulator are zero line 2. Checks: the
    emulator has the same bytes in both areas after the reads, and C0000h is
    refused without the flag.
-3. MEMHOLD.EXE holds HOLD_PAGES pages; no two of them have the same 32-bit
-   value at the same offset. The tool finds them in the memory of the
-   emulator, writes ranges into the first WRITE_PAGES of them through the
-   daemon and compares them with the emulator. Then it reads ranges of
+3. MEMHOLD.EXE holds HOLD_PAGES pages; from byte 16 of a page on no two of
+   them have the same 32-bit value at the same offset. The tool finds
+   them in the memory of the emulator, writes ranges into the first
+   WRITE_PAGES of them through the daemon and compares them with the
+   emulator. Then it reads ranges of
    1 byte to 64 KB that begin and end anywhere inside runs of pages that
    are adjacent in physical memory, each after a read of another address.
    The window of the driver has 4 pages, so a long range is copied in
@@ -200,7 +202,8 @@ ZERO_LINES = {
 HELD_LENGTHS = (1, 2, 3, 4, 100, PAGE - 1, PAGE, PAGE + 1, 2 * PAGE)
 HELD_LENGTHS += (WINDOW - 1, WINDOW, WINDOW + 1, 2 * WINDOW - 1, 2 * WINDOW + 1)
 HELD_LENGTHS += (3 * WINDOW, 3 * WINDOW + 1, BLOCK - 1, BLOCK)
-# GATE_MARK of src/vxd/mem.c: the value of EAX while a test build waits.
+# The value that gate_wait() of src/vxd/mem.c puts into EAX while a test build
+# waits.
 GATE_MARK = 0x4D395847
 GATE_SECONDS = 20.0
 # --start-gate waits this long for the read that the daemon makes at its start.

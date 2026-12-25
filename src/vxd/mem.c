@@ -50,11 +50,12 @@ static u32 s_busy = 0;
    each part, so that tools/physmem_run.py can read the same part from the
    emulator at that moment. The interrupts are off from before the copy until
    the tool sets s_release, so nothing else runs in between. While the thread
-   waits, EAX holds GATE_MARK, EBX the physical address of the part, ECX its
-   length, ESI the address of s_gate and EDI the address of s_release.
-   s_gate names the memory that the call itself uses: the buffer of the
-   driver, the window, and where the part goes in the memory of the caller.
-   The driver of the product has none of this. */
+   waits, EAX holds 4D395847h (GATE_MARK in tools/physmem_run.py), EBX the
+   physical address of the part, ECX its length, ESI the address of s_gate
+   and EDI the address of s_release. s_gate has the addresses of the memory
+   that the call itself uses: the buffer of the driver, the window, and
+   where the part goes in the memory of the caller. The driver of the
+   product has none of this. */
 #ifdef MCP9X_VXD_GATE
 static u32 s_release = 0;
 static u32 s_gate[3] = { 0, 0, 0 };
