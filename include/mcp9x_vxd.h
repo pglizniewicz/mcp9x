@@ -35,6 +35,13 @@
 #define MCP9X_IOCTL_RESET_ARM    10UL   /* in: a Mcp9xVxdIn */
 #define MCP9X_IOCTL_RESET        11UL   /* in: a Mcp9xVxdIn; returns only when
                                            the machine was not reset */
+#define MCP9X_IOCTL_DISK_WRITE   12UL   /* in: a Mcp9xVxdDisk, then count
+                                           sectors */
+#define MCP9X_IOCTL_LOCK_STATE   13UL   /* in: a Mcp9xVxdDisk with the unit of
+                                           a volume in lba and count 0, out:
+                                           a Mcp9xVxdLockState */
+#define MCP9X_IOCTL_DRIVE_MAP    14UL   /* in: a Mcp9xVxdIn, out: a
+                                           Mcp9xVxdDriveMap */
 
 typedef struct {
     MCP9X_U32 size;         /* size of the input structure of the call */
@@ -112,6 +119,35 @@ typedef struct {
     MCP9X_U32 heads;        /* when it returned none */
     MCP9X_U32 per_track;
 } Mcp9xVxdDiskInfo;
+
+/* DRIVE_MAP: what Windows answers to Get Drive Map Info (Interrupt 21h
+   Function 440Dh, minor code 6Fh) for the drives A: to Z:, when the driver
+   issues the interrupt. */
+#define MCP9X_DRIVES      26UL
+#define MCP9X_DRIVE_INFO  16UL
+
+typedef struct {
+    MCP9X_U32 carry;        /* the carry flag after the interrupt */
+    MCP9X_U32 ax;           /* AX after it: with the carry flag an error code */
+    unsigned char info[MCP9X_DRIVE_INFO];   /* the DRIVE_MAP_INFO structure:
+                               its byte 2 are flags, its byte 3 is the unit
+                               of interrupt 13h, FFh when Windows has none */
+} Mcp9xVxdDriveEntry;
+
+typedef struct {
+    Mcp9xVxdDriveEntry drive[MCP9X_DRIVES];     /* [0] is A: */
+} Mcp9xVxdDriveMap;
+
+/* LOCK_STATE: what the file system manager of Windows says about the locks
+   of a disk and of a volume. */
+typedef struct {
+    MCP9X_U32 disk_owner;   /* 1: the calling process owns the lock of the disk */
+    MCP9X_U32 error;        /* of the question about the volume; 0: the next
+                               three members are valid */
+    MCP9X_U32 level;        /* of the lock of the volume; FFFFFFFFh: none */
+    MCP9X_U32 flags;        /* the permissions of that lock */
+    MCP9X_U32 owner;        /* a number that Windows has for its owner */
+} Mcp9xVxdLockState;
 
 /* VOL_FLUSH: Windows writes the changed data that it holds for a volume to
    the disk. An error is one of Win32, such as ERROR_INVALID_DRIVE for a unit

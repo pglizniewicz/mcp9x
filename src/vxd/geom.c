@@ -64,3 +64,11 @@ u32 geom_cx(const Mcp9xVxdDiskInfo *g, u32 lba, u32 *head)
     *head = track % g->heads;
     return ((cylinder & 0xFF) << 8) | ((cylinder >> 2) & 0xC0) | (lba % g->per_track + 1);
 }
+
+int geom_off_unit(u32 carry, u32 ax, const u8 *info, u32 unit)
+{
+    if (carry) {
+        return (ax & 0xFFFFUL) == GEOM_NO_DRIVE;
+    }
+    return info[1] >= 4 && info[3] != unit;
+}

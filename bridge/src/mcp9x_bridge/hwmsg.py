@@ -12,6 +12,8 @@ from .text import Cursor, PayloadError, pack_blob
 SECTOR_SIZE = 512
 # Largest number of sectors of one HW_SECTOR_READ or HW_SECTOR_WRITE.
 SECTORS_MAX = 64
+# Largest number of sectors that the driver passes to the BIOS in one call.
+DISK_PART = 7
 PORT_WIDTHS = (1, 2, 4)
 # Largest number of bytes of one HW_PHYS_READ or HW_KERN_READ.
 MEMORY_MAX = 0x10000
@@ -100,6 +102,15 @@ def parse_disk_info(payload: bytes) -> DiskInfo:
 
 def pack_disk_read(disk: int, lba: int, count: int, flush: bool) -> bytes:
     return _DISK_READ.pack(disk, lba, count, proto.DISK_FLUSH if flush else 0)
+
+
+def pack_disk_write(disk: int, sector: int, data: bytes) -> bytes:
+    return _SECTOR_WRITE.pack(disk, sector) + pack_blob(data)
+
+
+def pack_disk_lock(disk: int) -> bytes:
+    """The request of HW_DISK_LOCK and of HW_DISK_UNLOCK."""
+    return bytes([disk])
 
 
 def pack_kern_read(address: int, length: int) -> bytes:

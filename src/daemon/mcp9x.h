@@ -348,10 +348,16 @@ void hw_sector_read(Job *job);
 void hw_sector_write(Job *job);
 void hw_disk_info(Job *job);
 void hw_disk_read(Job *job);
+void hw_disk_write(Job *job);
 void hw_vol_lock(Job *job);
 void hw_vol_unlock(Job *job);
-/* io thread, between jobs: releases the volume locks of a session that
-   has ended. */
+void hw_disk_lock(Job *job);
+void hw_disk_unlock(Job *job);
+/* 1 when this session holds the lock of the disk that HW_DISK_LOCK takes. */
+int  hw_disk_locked(u8 disk, u32 conn_id);
+int  hw_disk_usable(Job *job, u8 disk);
+/* io thread, between jobs: releases the volume locks and the disk locks of
+   a session that has ended. */
 void hw_vol_idle(void);
 /* Net thread: answers HW_PORT_READ and HW_PORT_WRITE. Returns 0 when cmd
    is another command. */

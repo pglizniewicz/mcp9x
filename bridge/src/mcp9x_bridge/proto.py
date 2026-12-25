@@ -213,12 +213,16 @@ HW_PHYS_WRITE = 0x0421  # write class W_PHYSMEM (net thread)
 HW_KERN_READ = 0x0422  # memory at a linear address of the system (net thread)
 HW_DISK_INFO = 0x0430  # the size and the geometry of a hard disk (io worker)
 HW_DISK_READ = 0x0431  # sectors of a whole hard disk (io worker)
+HW_DISK_WRITE = 0x0432  # write class W_SECTOR and a held disk lock (io worker)
+HW_DISK_LOCK = 0x0433  # the lock of a physical disk, with the format flag (io worker)
+HW_DISK_UNLOCK = 0x0434
 
 PHYS_DEVICE = 0x01  # HW_PHYS_READ: read device memory too
 RESET_HARD = 3  # SYS_RESET: the mode of the reset by the driver (net thread)
 DISK_FLUSH = 0x01  # HW_DISK_READ: first write the cached data of the volumes
 DISK_EXTENDED = 0x01  # HW_DISK_INFO: `sectors` comes from the function 48h of the BIOS
 DISK_BIOS_ERROR = 0x20001300  # E_VXD of HW_DISK_*: this plus the status of interrupt 13h
+DISK_LOCKS = 8  # HW_DISK_LOCK: the disks 0 to 7 can be locked, and so written
 IO_IN = 0
 IO_OUT = 1  # write class W_PORT
 IO_STEPS_MAX = 64
@@ -310,6 +314,9 @@ CMD_NAMES = {
     0x0422: "HW_KERN_READ",
     0x0430: "HW_DISK_INFO",
     0x0431: "HW_DISK_READ",
+    0x0432: "HW_DISK_WRITE",
+    0x0433: "HW_DISK_LOCK",
+    0x0434: "HW_DISK_UNLOCK",
     0x00F0: "DBG_CRASH",
     0x00F1: "DBG_HANG_NET",
     0x00F2: "DBG_EXIT",

@@ -3,11 +3,8 @@ hw_physmem_read, hw_physmem_write, hw_kernmem_read, hw_io_seq, hw_disk_info,
 hw_disk_read, hw_disk_write, hw_disk_lock and hw_disk_unlock.
 
 A call on a guest whose hello lacks the capability of the tool gets the
-status "profile", and nothing is sent. The three memory tools, hw_io_seq,
-hw_disk_info and hw_disk_read have daemon commands (docs/PROTOCOL.md, "HW
-(with the driver)"). The other disk tools have none (PLAN.md, Phase 4): a
-call on a guest that reports the capability fails with NO_COMMAND_YET after
-its arguments were checked.
+status "profile", and nothing is sent. The daemon commands are in
+docs/PROTOCOL.md, "HW (with the driver)".
 
 Two more calls need the driver: hw_port_read and hw_port_write with
 `ring0` true (tools_hw), and sys_reset with the mode 'hard' (tools_sys).
@@ -22,17 +19,16 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from . import hwmsg, proto
-from .errors import GuestError
+from .errors import BridgeError, GuestError
 from .hwmsg import MEMORY_MAX
 from .runtime import (
     CHANGES,
     DESTRUCTIVE,
-    NO_COMMAND_YET,
     READ_ONLY,
     Bridge,
     Guest,
+    OutcomeUnknown,
     Refusal,
-    ToolFailure,
     explain,
     in_range,
     number,
@@ -101,6 +97,108 @@ _DISK_HINTS = {
         "40 means that a program has locked the volume at level 0."
     ),
 }
+
+
+_DISK_WRITE_HINTS = {
+    proto.E_VXD: (
+        "Error 158 means that Windows no longer has the daemon as the owner "
+        "of the lock of the disk; nothing was written by that request. "
+        "Release the lock with hw_disk_unlock and take it again. Error 29 "
+        "means that the BIOS wrote fewer sectors than the driver asked for. "
+        "Error 27 means that a sector is past the end of the disk, and error "
+        "20 that the guest has no hard disk with this number. Error 50 means "
+        "that the disk has no size that the driver can use, or that the "
+        "driver could not confirm that the BIOS addresses the right sectors "
+        "after the geometry of the disk. Error 170 means that another "
+        "program uses a disk through the driver at this moment. After any "
+        "error read the sectors back with hw_disk_read."
+    ),
+    proto.E_DENIED: (
+        "The session holds no lock on the disk, or the write class sector is "
+        "off on the daemon. Call hw_disk_lock for the disk first; a lock "
+        "that an earlier session took ended with that session."
+    ),
+}
+_DISK_LOCK_HINTS = {
+    proto.E_VXD: (
+        "The daemon asks the driver for the disk before it takes the lock; "
+        "no lock was taken. Error 20 means that the guest has no hard disk "
+        "with this number. Error 50 means that the disk has no size that the "
+        "driver can use, or that its sectors do not have 512 bytes. Error 170 "
+        "means that another program uses a disk through the driver at this "
+        "moment; the call can be repeated."
+    ),
+    proto.E_WIN32: (
+        "Windows refused the lock of the disk. Error 5 is its answer while a "
+        "program has a file open on a volume of the disk, which is always "
+        "the case for the disk that Windows runs from, and while another "
+        "program holds the lock of the disk. Close the programs that use "
+        "the volumes of the disk and call the tool again."
+    ),
+    proto.E_BUSY: (
+        "The daemon holds locks of one kind at a time. Either this disk is "
+        "locked already, by this session or by an earlier one whose unlock "
+        "call Windows has refused so far (the log of the daemon has 'an "
+        "unlock call failed'), or a session holds the lock of a volume. "
+        "Release that lock first."
+    ),
+}
+_DISK_UNLOCK_HINTS = {
+    proto.E_BAD_ARGS: "The session holds no lock on this disk.",
+    proto.E_WIN32: (
+        "Windows refused an unlock call. The session still holds the lock; "
+        "call the tool again. The daemon also makes the call again when the "
+        "session ends."
+    ),
+}
+# Bytes of an HW_DISK_WRITE request before the data: disk, sector and the
+# length of the blob.
+_DISK_WRITE_HEAD = 9
+
+
+def disk_written_note(lba: int, done: int, part: int, exc: BridgeError) -> str:
+    """What a hw_disk_write call had written when a request failed.
+
+    `done` sectors from `lba` on were written by the requests before; the
+    request that failed held the next `part` sectors.
+    """
+    failed = lba + done
+    before = (
+        f"{done} sectors from sector {lba} on were written (sectors {lba} to "
+        f"{failed - 1}) before "
+        if done
+        else "No sector was written before "
+    )
+    if isinstance(exc, OutcomeUnknown):
+        return before + (
+            f"the request that got no answer, which held the {part} sectors "
+            f"from sector {failed} on: whether those were written is unknown. "
+            "No sector behind those was written. The lock of the disk ended "
+            "with the session: take it again with hw_disk_lock, then read "
+            "the sectors back with hw_disk_read."
+        )
+    if isinstance(exc, GuestError):
+        text = before + (
+            f"the request that failed, which held the {part} sectors from "
+            f"sector {failed} on. "
+        )
+        if exc.status != proto.E_VXD or len(exc.payload) < 8:
+            return text + "The daemon refused it, and it wrote none of them."
+        inside = int.from_bytes(exc.payload[4:8], "little")
+        return text + (
+            f"The driver writes at most {hwmsg.DISK_PART} sectors in one call "
+            f"of the BIOS: of this request the first {inside} sectors were "
+            f"written, the call for the sectors from {failed + inside} on "
+            f"failed, and the BIOS may have written some of the at most "
+            f"{hwmsg.DISK_PART} sectors of that call. No sector behind those "
+            "was written."
+        )
+    return before + (
+        f"this failure. The request for the {part} sectors from sector "
+        f"{failed} on was not sent, and no sector behind those was written. "
+        "A lock of the disk ends with its session: take it again with "
+        "hw_disk_lock before you write the rest."
+    )
 
 
 def bios_note(error: GuestError) -> None:
@@ -248,6 +346,16 @@ def step_result(step: tuple[str, int, int, int], value: int) -> dict[str, Any]:
 def disk_of(disk: int) -> int:
     """Checks the number of a hard disk."""
     return in_range(disk, 0, DISK_MAX, "disk")
+
+
+def locked_disk_of(disk: int) -> int:
+    """Checks the number of a disk for the tools that need its lock: Windows
+    keeps the owner of a lock for the first disks only."""
+    return in_range(disk, 0, proto.DISK_LOCKS - 1, "disk")
+
+
+def disk_result(number: int, locked: bool) -> dict[str, Any]:
+    return {"disk": number, "locked": locked}
 
 
 def register(server: MCPServer, bridge: Bridge) -> None:
@@ -577,22 +685,50 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             "spaces and line breaks between the bytes are skipped. The "
             "content must be whole sectors of 512 bytes, at most 2048 "
             "sectors. The session must hold the lock of the disk: call "
-            "hw_disk_lock first and hw_disk_unlock afterwards. To write a "
-            "sector of a mounted volume, the session must also hold the lock "
-            "of that volume. Read the sectors back with hw_disk_read to "
-            "verify. " + _FULL + " Needs the write class sector, which is off "
-            "by default on the bridge and on the daemon."
+            "hw_disk_lock first and hw_disk_unlock afterwards. That lock "
+            "covers every sector of the disk, those of its volumes included. "
+            "A disk on which Windows has no drive, such as one without a "
+            "partition table, needs the same two calls. "
+            "Read the sectors back with hw_disk_read to verify. " + _FULL + " "
+            "Needs the write class sector, which is off by default on the "
+            "bridge and on the daemon."
         ),
         annotations=DESTRUCTIVE,
     )
     async def hw_disk_write(
         disk: int, lba: int, data: str, encoding: str = "hex"
     ) -> dict[str, Any]:
-        async def body(_guest: Guest) -> dict[str, Any]:
-            disk_of(disk)
+        async def body(guest: Guest) -> dict[str, Any]:
+            number = locked_disk_of(disk)
             raw = sector_bytes(data, encoding)
-            in_range(lba, 0, LBA_END - len(raw) // hwmsg.SECTOR_SIZE, "lba")
-            raise ToolFailure(NO_COMMAND_YET)
+            count = len(raw) // hwmsg.SECTOR_SIZE
+            in_range(lba, 0, LBA_END - count, "lba")
+            # One request holds at most 64 sectors and has to fit a frame.
+            room = (guest.max_payload - _DISK_WRITE_HEAD) // hwmsg.SECTOR_SIZE
+            step = max(1, min(hwmsg.SECTORS_MAX, room))
+            done = 0
+            while done < count:
+                part = raw[done * hwmsg.SECTOR_SIZE : (done + step) * hwmsg.SECTOR_SIZE]
+                sectors = len(part) // hwmsg.SECTOR_SIZE
+                try:
+                    await guest.request(
+                        proto.HW_DISK_WRITE,
+                        hwmsg.pack_disk_write(number, lba + done, part),
+                        changes=True,
+                    )
+                except BridgeError as exc:
+                    if isinstance(exc, GuestError):
+                        bios_note(exc)
+                    exc.add_note(disk_written_note(lba, done, sectors, exc))
+                    raise
+                done += sectors
+            return {
+                "disk": number,
+                "lba": lba,
+                "sectors_written": done,
+                "bytes_written": done * hwmsg.SECTOR_SIZE,
+                "ok": True,
+            }
 
         return await bridge.run(
             "hw_disk_write",
@@ -601,22 +737,36 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             changes=True,
             write_class=proto.W_SECTOR,
             caps=proto.CAP_HW_DISK,
+            hints=_DISK_WRITE_HINTS,
         )
 
     @server.tool(
         description=(
-            "Lock a hard disk of the guest machine for hw_disk_write, with "
-            "the physical drive lock of Windows 9x. `disk` is the number of "
-            "the hard disk (0 is the first). Release the lock with "
-            "hw_disk_unlock as soon as the write is done. The daemon releases "
-            "it when the session ends. " + _FULL + " Needs the write class sector."
+            "Lock a hard disk of the guest machine for hw_disk_write. `disk` "
+            "is the number of the hard disk (0 is the first). The lock is the "
+            "physical drive lock of Windows 9x at level 0, taken as for "
+            "formatting. It covers every volume of the disk. Windows refuses "
+            "it while a file is open on one of these volumes, so the disk "
+            "that Windows runs from cannot be locked. While the session holds "
+            "the lock, no program of the guest can open a file on these "
+            "volumes, and the daemon cannot either. After the lock has ended, "
+            "files read what the disk holds, the written sectors included. "
+            "On a disk on which Windows has no drive there is nothing to "
+            "lock: the call succeeds, and the driver writes such a disk "
+            "because no drive letter is on it. "
+            "Release the lock with hw_disk_unlock as soon as the writes are "
+            "done; the daemon releases it when the session ends. " + _FULL + " "
+            "Needs the write class sector."
         ),
         annotations=CHANGES,
     )
     async def hw_disk_lock(disk: int) -> dict[str, Any]:
-        async def body(_guest: Guest) -> dict[str, Any]:
-            disk_of(disk)
-            raise ToolFailure(NO_COMMAND_YET)
+        async def body(guest: Guest) -> dict[str, Any]:
+            number = locked_disk_of(disk)
+            await guest.request(
+                proto.HW_DISK_LOCK, hwmsg.pack_disk_lock(number), changes=True
+            )
+            return disk_result(number, True)
 
         return await bridge.run(
             "hw_disk_lock",
@@ -625,6 +775,7 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             changes=True,
             write_class=proto.W_SECTOR,
             caps=proto.CAP_HW_DISK,
+            hints=_DISK_LOCK_HINTS,
         )
 
     @server.tool(
@@ -636,9 +787,12 @@ def register(server: MCPServer, bridge: Bridge) -> None:
         annotations=CHANGES,
     )
     async def hw_disk_unlock(disk: int) -> dict[str, Any]:
-        async def body(_guest: Guest) -> dict[str, Any]:
-            disk_of(disk)
-            raise ToolFailure(NO_COMMAND_YET)
+        async def body(guest: Guest) -> dict[str, Any]:
+            number = locked_disk_of(disk)
+            await guest.request(
+                proto.HW_DISK_UNLOCK, hwmsg.pack_disk_lock(number), changes=True
+            )
+            return disk_result(number, False)
 
         return await bridge.run(
             "hw_disk_unlock",
@@ -647,4 +801,5 @@ def register(server: MCPServer, bridge: Bridge) -> None:
             changes=True,
             write_class=proto.W_SECTOR,
             caps=proto.CAP_HW_DISK,
+            hints=_DISK_UNLOCK_HINTS,
         )

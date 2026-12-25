@@ -127,6 +127,28 @@ u32 ifsmgr_vol_flush(u32 unit, u32 flags);
     0xCD 0x20 0x4C 0x00 0x40 0x00 \
     parm caller [] value [eax] modify exact [eax ebx ecx edx esi edi];
 
+/* Query_PhysLock of the file system manager: returns 1 when the process
+   that runs owns the lock of the physical disk with this unit number of
+   interrupt 13h (80h to 87h), and 0 when it does not. The service returns
+   the answer in the carry flag. IFSMGR.INC of the DDK says that it keeps
+   EBX and EDI only, so EBP is saved here. */
+u32 ifsmgr_phys_lock(u32 unit);
+#pragma aux ifsmgr_phys_lock = \
+    0x55 \
+    0xCD 0x20 0x4B 0x00 0x40 0x00 \
+    0x5D \
+    0x1B 0xC0 \
+    0x40 \
+    parm [eax] value [eax] modify exact [eax ebx ecx edx esi edi];
+
+/* IFSMgr_GetLockState: the lock of a volume (unit 0 is A:). Returns 0 or an
+   error. *type is the level of the lock, or FFFFFFFFh when the volume has
+   none. */
+u32 ifsmgr_lock_state(u32 unit, u32 *type, u32 *flags, u32 *owner);
+#pragma aux ifsmgr_lock_state = \
+    0xCD 0x20 0x6F 0x00 0x40 0x00 \
+    parm caller [] value [eax] modify exact [eax ebx ecx edx esi edi];
+
 /* Get_Cur_Thread_Handle: the control block of the thread that runs. */
 u32 vmm_thread(void);
 #pragma aux vmm_thread = \

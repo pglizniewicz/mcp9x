@@ -62,6 +62,16 @@ static u32 phys_info(const Mcp9xVxdMem *in, u32 buf)
     return user_put(buf, &info, sizeof(info));
 }
 
+static u32 lock_state(u32 disk, u32 unit, u32 buf)
+{
+    Mcp9xVxdLockState s;
+
+    s.level = s.flags = s.owner = 0;
+    s.disk_owner = disk_locked(disk);
+    s.error = ifsmgr_lock_state(unit, &s.level, &s.flags, &s.owner);
+    return user_put(buf, &s, sizeof(s));
+}
+
 /* The caller has checked the parameters and the input structure. */
 static u32 run(const Dioc *p, const IoctlDef *def, const IoctlIn *in)
 {
@@ -90,6 +100,12 @@ static u32 run(const Dioc *p, const IoctlDef *def, const IoctlIn *in)
         return reset_arm(p->device, p->process);
     case MCP9X_IOCTL_RESET:
         return reset_run();
+    case MCP9X_IOCTL_DISK_WRITE:
+        return disk_write(in->disk.disk, in->disk.lba, in->disk.count, more);
+    case MCP9X_IOCTL_LOCK_STATE:
+        return lock_state(in->disk.disk, in->disk.lba, p->out_buf);
+    case MCP9X_IOCTL_DRIVE_MAP:
+        return disk_drive_map(p->out_buf);
     }
     return ERR_NOT_SUPPORTED;
 }

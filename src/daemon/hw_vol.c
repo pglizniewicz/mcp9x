@@ -1,7 +1,9 @@
 /*
  * hw_vol.c - sectors and locks of logical volumes without the driver
- * (docs/PROTOCOL.md, HW_SECTOR_*, HW_VOL_*). Windows 9x only: the calls
- * go to VWIN32 through DeviceIoControl. They run on the io worker.
+ * (docs/PROTOCOL.md, HW_SECTOR_*, HW_VOL_*), and the lock of a physical
+ * disk for the sector writes of the driver (HW_DISK_LOCK, HW_DISK_UNLOCK).
+ * Windows 9x only: the calls go to VWIN32 through DeviceIoControl. They
+ * run on the io worker.
  *
  * Reading and writing use Int 21h function 7305h from Windows 95 OSR2 on
  * (build 1111; it is the one call that works on FAT32) and Int 25h/26h on
@@ -61,6 +63,30 @@ static u8     s_locked[26];         /* 1 + lock level, 0 = not locked */
 static u8     s_above[26];          /* number of levels above 1 still held */
 static u32    s_lock_owner[26];     /* session that took the lock */
 static u8     s_unlock_failed[26];  /* the failed unlock call is logged */
+
+/*
+ * The lock of a physical disk is two calls of Lock Physical Volume (Int 21h
+ * function 440Dh, minor code 4Bh), both at level 0: the first takes the
+ * disk and, with it, every volume on it, and fails while a volume has an
+ * open file. The second, with the permission bit 2 (lock for formatting),
+ * is what makes Windows read the volumes anew after the unlock. Measured
+ * (docs/TESTING.md): after a level 0 lock without that bit, a program read
+ * the old content of a file whose sectors the driver had written.
+ *
+ * The driver checks the lock by itself (Query_PhysLock): it refuses a
+ * write when this process does not own the lock of the disk.
+ *
+ * The daemon holds locks of one kind at a time: a volume lock is refused
+ * while a session holds a disk, and a disk lock while a session holds a
+ * volume. The second lock call of a process for a volume that it has
+ * locked already is another request to Windows (the format flag above),
+ * and the records of this file would then not say which unlock call ends
+ * which lock.
+ */
+#define LOCK_FOR_FORMAT 4
+static u8     s_disk_calls[MCP9X_DISK_LOCKS];   /* lock calls not given back: 0 to 2 */
+static u32    s_disk_owner[MCP9X_DISK_LOCKS];   /* session that took the lock */
+static u8     s_disk_failed[MCP9X_DISK_LOCKS];  /* the failed unlock call is logged */
 
 #define STEP_DOWN_TRIES 3
 
@@ -312,6 +338,142 @@ void hw_sector_write(Job *job)
     }
 }
 
+/* Int 21h 440Dh, category 08h: 4Bh locks, 6Bh unlocks a physical disk. BL
+   is its unit number of interrupt 13h, and the level in BH is 0. */
+static DWORD disk_lock_call(u8 disk, int lock, u16 permissions)
+{
+    Regs regs;
+
+    mem_zero(&regs, sizeof(regs));
+    regs.eax = 0x440D;
+    regs.ebx = 0x80 + (DWORD)disk;
+    regs.ecx = 0x0800 | (lock ? 0x4B : 0x6B);
+    regs.edx = permissions;
+    return dos_call(VWIN32_DIOC_DOS_IOCTL, &regs);
+}
+
+/* Gives back every lock call of a disk. Returns 0, or the error of the
+   unlock call that failed; the calls that are left stay recorded. */
+static DWORD release_disk(u8 disk)
+{
+    while (s_disk_calls[disk]) {
+        DWORD err = disk_lock_call(disk, 0, 0);
+
+        if (err) {
+            return err;
+        }
+        s_disk_calls[disk]--;
+    }
+    s_disk_failed[disk] = 0;
+    return 0;
+}
+
+static int any_volume_locked(void)
+{
+    int i;
+
+    for (i = 0; i < 26; i++) {
+        if (s_locked[i]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int any_disk_locked(void)
+{
+    int i;
+
+    for (i = 0; i < MCP9X_DISK_LOCKS; i++) {
+        if (s_disk_calls[i]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int hw_disk_locked(u8 disk, u32 conn_id)
+{
+    return disk < MCP9X_DISK_LOCKS && s_disk_calls[disk] == 2 && s_disk_owner[disk] == conn_id;
+}
+
+void hw_disk_lock(Job *job)
+{
+    u8 disk;
+    DWORD err;
+
+    if (!(g_sys.caps & MCP9X_CAP_HW_DISK)) {
+        job_fail(job, MCP9X_E_UNSUPPORTED);
+        return;
+    }
+    if (job->in_len != 1 || job->in[0] >= MCP9X_DISK_LOCKS) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    disk = job->in[0];
+    if (!job_allowed(job, MCP9X_W_SECTOR)) {
+        return;
+    }
+    if (!open_vwin32()) {
+        job_fail(job, MCP9X_E_UNSUPPORTED);
+        return;
+    }
+    /* As in hw_vol_lock(): first the locks of a session that has ended,
+       and no lock for a job whose session has ended. */
+    hw_vol_idle();
+    if (job->conn_id != (u32)g_session_id) {
+        job_fail(job, MCP9X_E_CANCELLED);
+        return;
+    }
+    if (s_disk_calls[disk] || any_volume_locked()) {
+        job_fail(job, MCP9X_E_BUSY);
+        return;
+    }
+    /* Windows 98 answered the lock call of a drive that the machine does
+       not have with 0, so the driver is asked for the disk first. */
+    if (!hw_disk_usable(job, disk)) {
+        return;
+    }
+    err = disk_lock_call(disk, 1, 0);
+    if (err) {
+        job_fail_win32(job, err);
+        return;
+    }
+    s_disk_calls[disk] = 1;
+    s_disk_owner[disk] = job->conn_id;
+    err = disk_lock_call(disk, 1, LOCK_FOR_FORMAT);
+    if (err) {
+        /* Without the format flag the session gets no lock. When this
+           unlock call fails too, hw_vol_idle() makes it again: the record
+           then belongs to no session. */
+        s_disk_owner[disk] = 0;
+        release_disk(disk);
+        job_fail_win32(job, err);
+        return;
+    }
+    s_disk_calls[disk] = 2;
+}
+
+void hw_disk_unlock(Job *job)
+{
+    u8 disk;
+    DWORD err;
+
+    if (job->in_len != 1 || job->in[0] >= MCP9X_DISK_LOCKS) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    disk = job->in[0];
+    if (!s_disk_calls[disk] || s_disk_owner[disk] != job->conn_id) {
+        job_fail(job, MCP9X_E_BAD_ARGS);
+        return;
+    }
+    err = release_disk(disk);
+    if (err) {
+        job_fail_win32(job, err);
+    }
+}
+
 void hw_vol_lock(Job *job)
 {
     Reader r;
@@ -343,7 +505,7 @@ void hw_vol_lock(Job *job)
         job_fail(job, MCP9X_E_CANCELLED);
         return;
     }
-    if (s_locked[drive]) {
+    if (s_locked[drive] || any_disk_locked()) {
         job_fail(job, MCP9X_E_BUSY);
         return;
     }
@@ -407,6 +569,23 @@ void hw_vol_idle(void)
             /* Logged once; the call is made again on every pass. */
             s_unlock_failed[i] = 1;
             log_text_u("hw: an unlock call failed for drive ", (u32)i);
+            log_text_u("hw: the error of that unlock call is ", err);
+        }
+    }
+    for (i = 0; i < MCP9X_DISK_LOCKS; i++) {
+        DWORD err;
+
+        /* The owner 0 is the record of a lock call that hw_disk_lock()
+           could not give back; no session has that number. */
+        if (!s_disk_calls[i] || (s_disk_owner[i] && s_disk_owner[i] == session)) {
+            continue;
+        }
+        err = release_disk((u8)i);
+        if (!err) {
+            log_text_u("hw: released the lock of disk ", (u32)i);
+        } else if (!s_disk_failed[i]) {
+            s_disk_failed[i] = 1;
+            log_text_u("hw: an unlock call failed for disk ", (u32)i);
             log_text_u("hw: the error of that unlock call is ", err);
         }
     }

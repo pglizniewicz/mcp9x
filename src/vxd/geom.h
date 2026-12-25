@@ -40,4 +40,16 @@ u32 geom_part(const Mcp9xVxdDiskInfo *g, u32 lba, u32 count);
 /* Returns CX for function 02h and stores the head. */
 u32 geom_cx(const Mcp9xVxdDiskInfo *g, u32 lba, u32 *head);
 
+/* The error with which Get Drive Map Info (Interrupt 21h Function 440Dh,
+   minor code 6Fh) answers for a letter that is no drive. */
+#define GEOM_NO_DRIVE  0x000FUL
+
+/* What one answer to Get Drive Map Info says about a unit of interrupt 13h:
+   1 when the letter is no drive (the carry flag with the error
+   GEOM_NO_DRIVE in AX), or when Windows has the drive on another unit
+   (`info` is the structure after the call: its byte 1 is its length, its
+   byte 3 the unit, FFh for a drive without one). 0 for every other answer:
+   the caller then takes the drive as one that may be on the unit. */
+int geom_off_unit(u32 carry, u32 ax, const u8 *info, u32 unit);
+
 #endif

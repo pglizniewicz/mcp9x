@@ -924,8 +924,44 @@ static void test_ioctl_disk(void)
         CHECK(def && ioctl_check_in(def, &p, &in, in.head.iface + 1, &n) ==
                          ERR_REVISION_MISMATCH);
     }
-    p.code = 12;
+    p.code = 15;
     CHECK(call_check(&p, &in, &n) == ERR_NOT_SUPPORTED);
+
+    /* DISK_WRITE: the sectors follow the structure, and there are as many
+       bytes of them as `count` says. */
+    p.code = MCP9X_IOCTL_DISK_WRITE;
+    in.head.size = 20;
+    in.disk.disk = 127;
+    in.disk.lba = 0xFFFFFFFFUL;
+    in.disk.count = 7;
+    p.in_size = 20 + 7 * 512;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 0);
+    p.in_size--;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    p.in_size = 20 + 8 * 512;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.disk.count = 8;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.disk.count = 1;
+    p.in_size = 20 + 2 * 512;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    p.in_size = 20;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    p.in_size = 20 + 512;
+    CHECK(call_check(&p, &in, &n) == 0 && n == 0);
+    in.disk.count = 0;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.disk.count = 1;
+    in.disk.disk = 128;
+    CHECK(call_check(&p, &in, &n) == ERR_INVALID_PARAMETER);
+    in.disk.disk = 0;
+    {
+        const IoctlDef *def = 0;
+
+        CHECK(ioctl_check(&p, &def) == 0 && def && def->code == MCP9X_IOCTL_DISK_WRITE);
+        CHECK(def && ioctl_check_in(def, &p, &in, in.head.iface + 1, &n) ==
+                         ERR_REVISION_MISMATCH);
+    }
 
     p.code = MCP9X_IOCTL_DISK_INFO;
     p.in_size = in.head.size = 20;
@@ -948,6 +984,43 @@ static void test_ioctl_disk(void)
 /* The size and the geometry of a disk (src/vxd/geom.c). The registers and
    the block of the first disk are those that Windows 98 SE returned on the
    bench. */
+static void test_drive_answers(void)
+{
+    u8 info[16];
+    u32 i;
+
+    for (i = 0; i < sizeof(info); i++) {
+        info[i] = 0;
+    }
+    info[0] = 16;
+    info[1] = 16;
+    info[2] = 0x03;
+    info[3] = 0x81;
+    /* A drive on the unit, and on another one. */
+    CHECK(geom_off_unit(0, 0x440D, info, 0x81) == 0);
+    CHECK(geom_off_unit(0, 0x440D, info, 0x80) == 1);
+    CHECK(geom_off_unit(0, 0x440D, info, 0x82) == 1);
+    /* A drive without a unit, such as a CD-ROM drive. */
+    info[3] = 0xFF;
+    CHECK(geom_off_unit(0, 0x440D, info, 0x81) == 1);
+    /* A structure that Windows did not fill up to the unit says nothing. */
+    info[1] = 3;
+    CHECK(geom_off_unit(0, 0x440D, info, 0x81) == 0);
+    info[1] = 0;
+    CHECK(geom_off_unit(0, 0x440D, info, 0x81) == 0);
+    info[1] = 4;
+    CHECK(geom_off_unit(0, 0x440D, info, 0x81) == 1);
+    /* Only the error "no such drive" says that the letter is no drive. The
+       unit in the structure does not count then. */
+    info[3] = 0x80;
+    CHECK(geom_off_unit(1, 0x000F, info, 0x81) == 1);
+    CHECK(geom_off_unit(1, 0x0001, info, 0x81) == 0);
+    CHECK(geom_off_unit(1, 0x0005, info, 0x81) == 0);
+    CHECK(geom_off_unit(1, 0x0015, info, 0x81) == 0);
+    CHECK(geom_off_unit(1, 0x440D, info, 0x81) == 0);
+    CHECK(geom_off_unit(1, 0x1234000FUL, info, 0x81) == 1);     /* AX is 16 bits */
+}
+
 static void test_geom(void)
 {
     static const u8 bench[26] = { 0x1A, 0, 2, 0, 0x20, 8, 0, 0, 0x10, 0, 0, 0, 0x3F, 0, 0, 0,
@@ -1125,6 +1198,7 @@ int main(int argc, char **argv)
     test_ioctl_mem();
     test_ioctl_disk();
     test_geom();
+    test_drive_answers();
     test_ioseq();
     printf("%d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;

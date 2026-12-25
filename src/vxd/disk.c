@@ -43,9 +43,11 @@ typedef char buffer_fits_one_page[BUFFER_SIZE <= PAGE_SIZE ? 1 : -1];
 
 /* Functions of interrupt 13h. */
 #define FN_READ         0x0200UL    /* + the number of sectors */
+#define FN_WRITE        0x0300UL    /* + the number of sectors */
 #define FN_GEOMETRY     0x0800UL
 #define FN_EXTENSIONS   0x4100UL
 #define FN_READ_LBA     0x4200UL
+#define FN_WRITE_LBA    0x4300UL    /* AL 0: the BIOS does not verify */
 #define FN_SIZE         0x4800UL
 
 /* The status that the BIOS returns in AH for a disk that does not exist:
@@ -69,6 +71,8 @@ typedef struct {
 #define INT13_PACKET  1UL   /* data is a packet: its bytes 4 to 7 receive the
                                address of the byte behind it */
 #define INT13_BX      2UL   /* ES:BX is the address of the byte PACKET */
+#define INT13_DOS     4UL   /* the interrupt is 21h, and DS:DX is the address
+                               of the data */
 
 /* Issues the interrupt. Returns 0 when the translation buffer of Windows did
    not have enough free space; the interrupt was not issued then. */
@@ -189,9 +193,11 @@ static u32 identify(u32 unit, Mcp9xVxdDiskInfo *g)
     return g->extended ? 0 : check_sector_size(unit);
 }
 
-/* Reads n sectors to s_buffer + PACKET, with function 42h when by_number is
-   not 0. */
-static u32 read_part(const Mcp9xVxdDiskInfo *g, u32 unit, u32 lba, u32 n, int by_number)
+/* Transfers n sectors between the disk and s_buffer + PACKET: a read, or a
+   write when `write` is not 0. With by_number it uses the function 42h or
+   43h, and otherwise 02h or 03h. */
+static u32 transfer(const Mcp9xVxdDiskInfo *g, u32 unit, u32 lba, u32 n, int by_number,
+                    int write)
 {
     u32 *packet = (u32 *)s_buffer;
     u32 bytes = PACKET + n * MCP9X_DISK_SECTOR;
@@ -207,15 +213,23 @@ static u32 read_part(const Mcp9xVxdDiskInfo *g, u32 unit, u32 lba, u32 n, int by
         packet[1] = 0;
         packet[2] = lba;
         packet[3] = 0;
-        err = int13(&r, FN_READ_LBA, unit, INT13_PACKET, bytes);
-        /* The BIOS returns the number of the sectors that it has read in
-           the packet. The function 02h has no such number that every BIOS
-           returns. */
-        return !err && packet[0] >> 16 != n ? ERR_READ_FAULT : err;
+        err = int13(&r, write ? FN_WRITE_LBA : FN_READ_LBA, unit, INT13_PACKET, bytes);
+        /* The BIOS returns the number of the sectors that it has
+           transferred in the packet. The functions 02h and 03h have no
+           such number that every BIOS returns. */
+        if (!err && packet[0] >> 16 != n) {
+            err = write ? ERR_WRITE_FAULT : ERR_READ_FAULT;
+        }
+        return err;
     }
     r.ecx = geom_cx(g, lba, &head);
     r.edx = head << 8;
-    return int13(&r, FN_READ | n, unit, INT13_BX, bytes);
+    return int13(&r, (write ? FN_WRITE : FN_READ) | n, unit, INT13_BX, bytes);
+}
+
+static u32 read_part(const Mcp9xVxdDiskInfo *g, u32 unit, u32 lba, u32 n, int by_number)
+{
+    return transfer(g, unit, lba, n, by_number, 0);
 }
 
 /* Reads one sector with both functions. An error of function 02h is returned
@@ -314,6 +328,128 @@ u32 disk_read(u32 disk, u32 lba, u32 count, u32 buf)
         err = read_part(&g, unit, lba, n, lba >= geom_by_chs(&g));
         if (!err) {
             err = user_put(buf, s_buffer + PACKET, n * MCP9X_DISK_SECTOR);
+        }
+        lba += n;
+        buf += n * MCP9X_DISK_SECTOR;
+        count -= n;
+    }
+    s_busy = 0;
+    return err;
+}
+
+/* Int 21h function 440Dh, minor code 6Fh (Get Drive Map Info), device
+   category 08h, for the drives A: to Z:. */
+#define FN_GENERIC     0x440DUL
+#define DRIVE_MAP      0x086FUL
+
+/* Asks Windows for the drive d (0 is A:). The registers after the interrupt
+   are in *r and the structure is in the first MCP9X_DRIVE_INFO bytes of
+   s_buffer. Returns 0 when the interrupt was not issued. */
+static u32 drive_map(u32 d, Int13 *r)
+{
+    clear(MCP9X_DRIVE_INFO);
+    s_buffer[0] = (u8)MCP9X_DRIVE_INFO;
+    r->eax = FN_GENERIC;
+    r->ebx = d + 1;
+    r->ecx = DRIVE_MAP;
+    r->edx = 0;
+    r->how = INT13_DOS;
+    r->bytes = MCP9X_DRIVE_INFO;
+    r->data = s_buffer;
+    return int13_call(r);
+}
+
+/* 1 when Windows has no drive on the unit: each of the 26 letters is no
+   drive, or a drive on another unit. One answer of another kind makes it
+   0. */
+static u32 no_volume(u32 unit)
+{
+    Int13 r;
+    u32 d;
+
+    for (d = 0; d < MCP9X_DRIVES; d++) {
+        if (!drive_map(d, &r) ||
+            !geom_off_unit(r.flags & CARRY, r.eax, s_buffer, unit)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+u32 disk_drive_map(u32 buf)
+{
+    static Mcp9xVxdDriveMap s_map = { { { 0 } } };   /* a value: see the Makefile */
+    Int13 r;
+    u32 d;
+    u32 i;
+    u32 err = begin();
+
+    if (err) {
+        return err;
+    }
+    for (d = 0; d < MCP9X_DRIVES; d++) {
+        if (!drive_map(d, &r)) {
+            s_busy = 0;
+            return ERR_NOT_ENOUGH_MEMORY;
+        }
+        s_map.drive[d].carry = (r.flags & CARRY) ? 1 : 0;
+        s_map.drive[d].ax = r.eax & 0xFFFFUL;
+        for (i = 0; i < MCP9X_DRIVE_INFO; i++) {
+            s_map.drive[d].info[i] = s_buffer[i];
+        }
+    }
+    s_busy = 0;
+    return user_put(buf, &s_map, sizeof(s_map));
+}
+
+/* The file system manager keeps the owner of a lock for the units 80h to
+   87h. */
+#define LOCK_UNITS 8
+
+u32 disk_locked(u32 disk)
+{
+    return disk < LOCK_UNITS ? ifsmgr_phys_lock(FIRST_UNIT + disk) : 0;
+}
+
+/* Windows does not check the interrupt 13h of a driver against the lock of
+   a volume or of a disk: without the check a write succeeds while a program
+   has files open on the disk, and Windows later writes its own copy of a
+   sector over it (docs/TESTING.md). So the driver writes in two cases only.
+   Either the calling process owns the lock of the disk. Or Windows has no
+   drive on the disk: Windows answers the lock call for such a disk with 0
+   and names no owner afterwards, and it holds no data of the disk that a
+   write could disagree with. The check is made once, before the first part.
+   A part that the BIOS has written stays written when a later part fails. */
+u32 disk_write(u32 disk, u32 lba, u32 count, u32 buf)
+{
+    Mcp9xVxdDiskInfo g;
+    u32 unit = FIRST_UNIT + disk;
+    u32 err;
+
+    if (disk >= LOCK_UNITS) {
+        return ERR_NOT_LOCKED;
+    }
+    err = begin();
+    if (err) {
+        return err;
+    }
+    if (!ifsmgr_phys_lock(unit) && !no_volume(unit)) {
+        s_busy = 0;
+        return ERR_NOT_LOCKED;
+    }
+    err = identify(unit, &g);
+    if (!err) {
+        err = geom_check(&g, lba, count);
+    }
+    if (!err && lba + count > geom_by_chs(&g)) {
+        err = check_numbers(&g, unit);
+    }
+    while (count != 0 && !err) {
+        u32 n = geom_part(&g, lba, count);
+
+        err = user_get(s_buffer + PACKET, buf, n * MCP9X_DISK_SECTOR);
+        if (!err) {
+            err = transfer(&g, unit, lba, n, lba >= geom_by_chs(&g), 1);
         }
         lba += n;
         buf += n * MCP9X_DISK_SECTOR;

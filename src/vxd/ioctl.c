@@ -25,7 +25,13 @@ static const IoctlDef s_defs[] = {
     { MCP9X_IOCTL_DISK_READ, sizeof(Mcp9xVxdDisk), 0, 0, IN_DISK, DATA_OUT, 0 },
     { MCP9X_IOCTL_VOL_FLUSH, sizeof(Mcp9xVxdVolume), 0, 0, IN_VOL, DATA_NONE, 0 },
     { MCP9X_IOCTL_RESET_ARM, sizeof(Mcp9xVxdIn), 0, 0, IN_HEAD, DATA_NONE, 0 },
-    { MCP9X_IOCTL_RESET, sizeof(Mcp9xVxdIn), 0, 0, IN_HEAD, DATA_NONE, 0 }
+    { MCP9X_IOCTL_RESET, sizeof(Mcp9xVxdIn), 0, 0, IN_HEAD, DATA_NONE, 0 },
+    { MCP9X_IOCTL_DISK_WRITE, sizeof(Mcp9xVxdDisk), 0,
+      MCP9X_DISK_SECTORS_MAX * MCP9X_DISK_SECTOR, IN_DISK, DATA_IN, 0 },
+    { MCP9X_IOCTL_LOCK_STATE, sizeof(Mcp9xVxdDisk), sizeof(Mcp9xVxdLockState), 0, IN_DISK,
+      DATA_NONE, 0 },
+    { MCP9X_IOCTL_DRIVE_MAP, sizeof(Mcp9xVxdIn), sizeof(Mcp9xVxdDriveMap), 0, IN_HEAD,
+      DATA_NONE, 0 }
 };
 
 u32 ioctl_pages(u32 addr, u32 len)
@@ -103,16 +109,24 @@ static u32 check_io(const IoctlDef *def, const Dioc *p, const Mcp9xVxdIo *in, u3
     return 0;
 }
 
-static u32 check_disk(const IoctlDef *def, const Mcp9xVxdDisk *in, u32 *out_len)
+static u32 check_disk(const IoctlDef *def, const Dioc *p, const Mcp9xVxdDisk *in,
+                      u32 *out_len)
 {
     if (in->disk >= MCP9X_DISKS_MAX) {
         return ERR_INVALID_PARAMETER;
+    }
+    if (def->code == MCP9X_IOCTL_LOCK_STATE) {
+        return in->lba < MCP9X_UNITS_MAX && in->count == 0 ? 0 : ERR_INVALID_PARAMETER;
     }
     if (def->data == DATA_NONE) {
         return in->lba == 0 && in->count == 0 ? 0 : ERR_INVALID_PARAMETER;
     }
     if (in->count == 0 || in->count > MCP9X_DISK_SECTORS_MAX) {
         return ERR_INVALID_PARAMETER;
+    }
+    if (def->data == DATA_IN) {
+        return p->in_size - def->in_size == in->count * MCP9X_DISK_SECTOR
+                   ? 0 : ERR_INVALID_PARAMETER;
     }
     *out_len = in->count * MCP9X_DISK_SECTOR;
     return 0;
@@ -138,7 +152,7 @@ u32 ioctl_check_in(const IoctlDef *def, const Dioc *p, const IoctlIn *in, u32 if
         err = check_io(def, p, &in->io, out_len);
         break;
     case IN_DISK:
-        err = check_disk(def, &in->disk, out_len);
+        err = check_disk(def, p, &in->disk, out_len);
         break;
     case IN_VOL:
         err = in->vol.unit < MCP9X_UNITS_MAX ? 0 : ERR_INVALID_PARAMETER;

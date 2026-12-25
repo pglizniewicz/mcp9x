@@ -1,11 +1,18 @@
 """Live tests of the disk commands of the driver (hw_disk_info,
-hw_disk_read; docs/PROTOCOL.md, "HW (with the driver)").
+hw_disk_read, hw_disk_lock, hw_disk_write, hw_disk_unlock; docs/PROTOCOL.md,
+"HW (with the driver)").
 
 They need a guest whose daemon has loaded MCP9X.VXD; without it the tests
-are skipped. No test writes a sector. hw_sector_read, which reads a volume
-through another part of Windows, is the comparison: the partition table says
-where on the disk the volume is. tools/disk_run.py compares the commands with
-the images of the disks on the host.
+are skipped. hw_sector_read, which reads a volume through another part of
+Windows, is the comparison for the reads: the partition table says where on
+the disk the volume is. tools/disk_run.py compares the read commands with
+the images of the disks on the host, and tools/diskwrite_run.py the write
+commands.
+
+The write tests change sectors of the second hard disk only, the disk of
+the volume D:. One writes a sector between the partition table and the
+volume and puts the old content back; the other writes the first sector of
+a file that it has made and deletes the file.
 """
 
 from __future__ import annotations
@@ -166,6 +173,154 @@ def test_flush_reads_what_a_program_has_written(guest_run: GuestRun) -> None:
         assert stale, "Windows had written every file already"
 
     guest_run(scenario)
+
+
+async def second_disk(guest: Guest) -> Volume:
+    """The volume D: of the second hard disk; skips the test without one."""
+    need(guest)
+    if not guest.session.write_classes & proto.W_SECTOR:
+        pytest.skip("the write class sector is off on the daemon")
+    disks = (await guest.call("hw_disk_info"))["hard_disks"]
+    if disks < 2:
+        pytest.skip("the guest has no second hard disk")
+    return await volume_of(guest, disks - 1, "D")
+
+
+def test_a_disk_write_needs_the_lock_of_the_disk(guest_run: GuestRun) -> None:
+    async def scenario(guest: Guest) -> None:
+        volume = await second_disk(guest)
+        disk = volume.disk
+        # A sector between the partition table and the volume.
+        lba = volume.start - 2
+        assert lba > 0
+        original = (await sectors(guest, disk, lba, 1)).hex()
+        pattern = (b"MCP9X disk test ".ljust(256, b"\x5a") + bytes(range(256))).hex()
+
+        no_lock = await guest.error("hw_disk_write", disk=disk, lba=lba, data=pattern)
+        assert "E_DENIED" in no_lock
+        assert "hw_disk_lock" in no_lock
+        assert (await sectors(guest, disk, lba, 1)).hex() == original
+
+        async def unlock() -> None:
+            await guest.mcp_client.call_tool("hw_disk_unlock", {"disk": disk})
+
+        locked = await guest.call("hw_disk_lock", disk=disk)
+        guest.later(unlock)
+        assert locked == {"disk": disk, "locked": True}
+        assert "E_BUSY" in await guest.error("hw_disk_lock", disk=disk)
+        # The daemon holds locks of one kind.
+        assert "E_BUSY" in await guest.error("hw_volume_lock", drive="D")
+        try:
+            written = await guest.call(
+                "hw_disk_write", disk=disk, lba=lba, data=pattern
+            )
+            assert written["sectors_written"] == 1
+            assert (await sectors(guest, disk, lba, 1)).hex() == pattern
+        finally:
+            await guest.mcp_client.call_tool(
+                "hw_disk_write", {"disk": disk, "lba": lba, "data": original}
+            )
+        assert (await sectors(guest, disk, lba, 1)).hex() == original
+        assert await guest.call("hw_disk_unlock", disk=disk) == {
+            "disk": disk,
+            "locked": False,
+        }
+        assert "E_BAD_ARGS" in await guest.error("hw_disk_unlock", disk=disk)
+        late = await guest.error("hw_disk_write", disk=disk, lba=lba, data=pattern)
+        assert "E_DENIED" in late
+        assert (await sectors(guest, disk, lba, 1)).hex() == original
+
+    guest_run(scenario)
+
+
+def test_the_disk_that_windows_runs_from_gets_no_lock(guest_run: GuestRun) -> None:
+    async def scenario(guest: Guest) -> None:
+        await second_disk(guest)
+        table = (await sectors(guest, 0, 0, 1)).hex()
+        text = await guest.error("hw_disk_lock", disk=0)
+        assert "E_WIN32" in text
+        seen_in_this_run(f"hw_disk_lock of disk 0: {text.splitlines()[0][:80]}")
+        write = await guest.error("hw_disk_write", disk=0, lba=0, data=table)
+        assert "E_DENIED" in write
+        # A volume lock is possible afterwards: no record of a disk lock is left.
+        await guest.call("hw_volume_lock", drive="D")
+        await guest.call("hw_volume_unlock", drive="D")
+
+    guest_run(scenario)
+
+
+def test_a_disk_that_the_machine_does_not_have_gets_no_lock(
+    guest_run: GuestRun,
+) -> None:
+    """Windows 98 answered the lock call of a drive without a disk with 0. The
+    daemon asks the driver for the disk first."""
+
+    async def scenario(guest: Guest) -> None:
+        await second_disk(guest)
+        disks = (await guest.call("hw_disk_info"))["hard_disks"]
+        if disks > 7:
+            pytest.skip("every number that can be locked is a disk")
+        text = await guest.error("hw_disk_lock", disk=disks)
+        assert "E_VXD 20" in text
+        # A volume lock is possible afterwards: no record of a disk lock is left.
+        await guest.call("hw_volume_lock", drive="D")
+        await guest.call("hw_volume_unlock", drive="D")
+
+    guest_run(scenario)
+
+
+def test_a_file_reads_what_the_disk_holds_after_the_unlock(guest_run: GuestRun) -> None:
+    """Windows keeps sectors of a file in its cache. After the lock of the
+    disk has ended, a program must read what hw_disk_write wrote."""
+
+    async def scenario(guest: Guest) -> None:
+        volume = await second_disk(guest)
+        path = "D:\\MCP9XWR.BIN"
+        guest.later(lambda: guest.call("fs_delete", path=path))
+        content = os.urandom(3 * SECTOR)
+        await put_file(guest, path, content)
+        # The read puts the file into the cache of Windows.
+        assert await file_start(guest, path) == content[:SECTOR]
+        place = await first_sector(guest, volume, "MCP9XWR BIN")
+        assert (
+            await sectors(guest, volume.disk, place, 1, flush=True) == content[:SECTOR]
+        )
+        new = os.urandom(SECTOR)
+
+        async def unlock() -> None:
+            await guest.mcp_client.call_tool("hw_disk_unlock", {"disk": volume.disk})
+
+        await guest.call("hw_disk_lock", disk=volume.disk)
+        guest.later(unlock)
+        await guest.call("hw_disk_write", disk=volume.disk, lba=place, data=new.hex())
+        await guest.call("hw_disk_unlock", disk=volume.disk)
+        assert await file_start(guest, path) == new
+        assert await sectors(guest, volume.disk, place, 1) == new
+
+    guest_run(scenario)
+
+
+async def file_start(guest: Guest, path: str) -> bytes:
+    payload = fsmsg.pack_fs_read(path, 0, SECTOR, guest.codec)
+    return fsmsg.parse_fs_read(await guest.client.request(proto.FS_READ, payload))[1]
+
+
+async def first_sector(guest: Guest, volume: Volume, name: str) -> int:
+    """The sector of the disk with the first cluster of a file in the root
+    directory of a FAT16 volume, after Windows has written its cached data."""
+    disk, start = volume.disk, volume.start
+    boot = await sectors(guest, disk, start, 1, flush=True)
+    per_cluster = boot[13]
+    reserved, copies, entries = struct.unpack_from("<HBH", boot, 14)
+    (fat_size,) = struct.unpack_from("<H", boot, 22)
+    root = reserved + copies * fat_size
+    table = await sectors(guest, disk, start + root, entries * 32 // SECTOR)
+    for at in range(0, len(table), 32):
+        if table[at : at + 11] == name.encode("ascii"):
+            (cluster,) = struct.unpack_from("<H", table, at + 26)
+            assert cluster >= 2
+            return start + root + entries * 32 // SECTOR + (cluster - 2) * per_cluster
+    raise AssertionError(f"no entry {name!r} in the root directory")
 
 
 async def put_file(guest: Guest, path: str, content: bytes) -> None:

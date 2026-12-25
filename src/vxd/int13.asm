@@ -9,6 +9,8 @@
 ; the interrupt. DS:SI is the address of that buffer. Returns 1, or 0 when
 ; the buffer had no room; the interrupt was not issued then.
 ;
+; With HOW_DOS the interrupt is 21h and DS:DX is the address of the buffer.
+;
 ; The caller has entered a must-complete section, so the interrupt is issued
 ; with the service that the Windows 95 DDK has for such a section. *r and
 ; its data are locked memory.
@@ -73,6 +75,7 @@ I_BYTES                 equ 24
 I_DATA                  equ 28
 HOW_PACKET              equ 1
 HOW_BX                  equ 2
+HOW_DOS                 equ 4
 PACKET                  equ 16
 
 service macro device, number
@@ -141,9 +144,17 @@ set_bx:
         mov eax, [esi + I_ECX]
         mov [ebp + CLIENT_ECX], eax
         mov eax, [esi + I_EDX]
+        test dword ptr [esi + I_HOW], HOW_DOS
+        jz short set_dx
+        movzx eax, word ptr [esp]
+set_dx:
         mov [ebp + CLIENT_EDX], eax
         or dword ptr [ebp + CLIENT_EFLAGS], CARRY
         mov eax, 13h
+        test dword ptr [esi + I_HOW], HOW_DOS
+        jz short issue
+        mov eax, 21h
+issue:
         service VMM, ExecIntMustComplete
         mov eax, [ebp + CLIENT_EAX]
         mov [esi + I_EAX], eax

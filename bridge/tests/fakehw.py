@@ -16,6 +16,7 @@ from mcp9x_bridge import proto
 
 SECTOR = 512
 SECTORS_MAX = 64
+DISK_PART = 7
 ERROR_ACCESS_DENIED = 5
 ERROR_INVALID_DRIVE = 15
 ERROR_BAD_UNIT = 20
@@ -119,6 +120,14 @@ class FakeHardware:
         self.bad_sectors: dict[tuple[int, int], int] = {}
         # (disk, sector, count, flags) of every HW_DISK_READ.
         self.disk_log: list[tuple[int, int, int, int]] = []
+        # The sectors that HW_DISK_WRITE wrote, and (disk, sector, count) of
+        # every request that passed the checks of the daemon.
+        self.disk_written: dict[tuple[int, int], bytes] = {}
+        self.disk_write_log: list[tuple[int, int, int]] = []
+        # Disk to the key of the connection that holds its lock. A volume
+        # of disk 0 has open files: it is the disk that Windows runs from.
+        self.disk_locks: dict[int, int] = {}
+        self.busy_disks = {0}
 
     def snapshot(self) -> dict[str, object]:
         """Ports, sectors and locks, for a comparison."""
@@ -130,12 +139,16 @@ class FakeHardware:
                 for drive, volume in self.volumes.items()
             },
             "locks": dict(self.locks),
+            "disk_locks": dict(self.disk_locks),
+            "disk_written": dict(self.disk_written),
         }
 
     def release(self, conn_key: int) -> None:
         """Releases the locks of a connection that ended."""
         for drive in [d for d, (_level, key) in self.locks.items() if key == conn_key]:
             del self.locks[drive]
+        for disk in [d for d, key in self.disk_locks.items() if key == conn_key]:
+            del self.disk_locks[disk]
 
     def handle(self, conn_key: int, cmd_id: int, payload: bytes) -> bytes | None:
         """Answers one request; None when it is no HW command of this guest.
@@ -151,6 +164,9 @@ class FakeHardware:
         if cmd_id in (proto.HW_DISK_INFO, proto.HW_DISK_READ):
             return self._disk(cmd_id, payload)
         handlers = {
+            proto.HW_DISK_WRITE: self._disk_write,
+            proto.HW_DISK_LOCK: self._disk_lock,
+            proto.HW_DISK_UNLOCK: self._disk_unlock,
             proto.HW_SECTOR_READ: self._sector_read,
             proto.HW_SECTOR_WRITE: self._sector_write,
             proto.HW_VOL_LOCK: self._lock,
@@ -197,8 +213,74 @@ class FakeHardware:
             if (disk, sector) in self.bad_sectors:
                 status = self.bad_sectors[disk, sector]
                 raise _vxd(proto.DISK_BIOS_ERROR + status)
-        data = b"".join(self.disk_sector(disk, first + i) for i in range(count))
+        data = b"".join(
+            self.disk_written.get((disk, first + i), self.disk_sector(disk, first + i))
+            for i in range(count)
+        )
         return struct.pack("<I", len(data)) + data
+
+    def _disk_write(self, conn_key: int, payload: bytes) -> bytes:
+        if not self.owner.caps & proto.CAP_HW_DISK:
+            raise HwRefused(proto.E_UNSUPPORTED)
+        if len(payload) < 9:
+            raise HwRefused(proto.E_BAD_ARGS)
+        disk, first, length = struct.unpack_from("<BII", payload)
+        data = payload[9:]
+        count = length // SECTOR
+        if (
+            len(data) != length
+            or disk > 127
+            or length == 0
+            or length % SECTOR
+            or count > SECTORS_MAX
+        ):
+            raise HwRefused(proto.E_BAD_ARGS)
+        self._allowed(proto.W_SECTOR)
+        if self.disk_locks.get(disk) != conn_key:
+            raise HwRefused(proto.E_DENIED)
+        self.disk_write_log.append((disk, first, count))
+        sectors = self.disks[disk][0]
+        # The driver writes parts of at most 7 sectors; a part that it has
+        # written stays written when a later part fails.
+        for done in range(0, count, DISK_PART):
+            part = range(first + done, first + min(done + DISK_PART, count))
+            failed = 0
+            if part[-1] >= sectors:
+                failed = ERROR_SECTOR_NOT_FOUND
+            for sector in part:
+                if not failed and (disk, sector) in self.bad_sectors:
+                    failed = proto.DISK_BIOS_ERROR + self.bad_sectors[disk, sector]
+            if failed:
+                raise HwRefused(proto.E_VXD, struct.pack("<II", failed, done))
+            for sector in part:
+                at = (sector - first) * SECTOR
+                self.disk_written[disk, sector] = data[at : at + SECTOR]
+        return b""
+
+    def _disk_lock(self, conn_key: int, payload: bytes) -> bytes:
+        if not self.owner.caps & proto.CAP_HW_DISK:
+            raise HwRefused(proto.E_UNSUPPORTED)
+        if len(payload) != 1 or payload[0] >= proto.DISK_LOCKS:
+            raise HwRefused(proto.E_BAD_ARGS)
+        disk = payload[0]
+        self._allowed(proto.W_SECTOR)
+        if disk in self.disk_locks or self.locks:
+            raise HwRefused(proto.E_BUSY)
+        # The daemon asks the driver for the disk before the lock call.
+        if disk >= len(self.disks):
+            raise _vxd(ERROR_BAD_UNIT)
+        if disk in self.busy_disks:
+            raise _win32(ERROR_ACCESS_DENIED)
+        self.disk_locks[disk] = conn_key
+        return b""
+
+    def _disk_unlock(self, conn_key: int, payload: bytes) -> bytes:
+        if len(payload) != 1 or payload[0] >= proto.DISK_LOCKS:
+            raise HwRefused(proto.E_BAD_ARGS)
+        if self.disk_locks.get(payload[0]) != conn_key:
+            raise HwRefused(proto.E_BAD_ARGS)
+        del self.disk_locks[payload[0]]
+        return b""
 
     # -- ports -----------------------------------------------------------
 
@@ -351,7 +433,7 @@ class FakeHardware:
         self._volumes_exist()
         if level > 0 and self.no_lock_levels:
             raise HwRefused(proto.E_UNSUPPORTED)
-        if drive in self.locks:
+        if drive in self.locks or self.disk_locks:
             raise HwRefused(proto.E_BUSY)
         volume = self._volume(drive)
         if level == 0 and volume.open_files:

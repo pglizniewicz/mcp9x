@@ -34,6 +34,7 @@ typedef struct {
                                            page, moved a page three times during a read, or did not have
                                            enough free space in the translation buffer */
 #define ERR_NOT_READY            21UL   /* the driver is being unloaded */
+#define ERR_WRITE_FAULT          29UL   /* the BIOS wrote fewer sectors than asked */
 #define ERR_READ_FAULT           30UL   /* the BIOS read fewer sectors than asked */
 #define ERR_GEN_FAILURE          31UL   /* Windows did not remove a mapping */
 #define ERR_NOT_SUPPORTED        50UL   /* unknown control code, or a disk whose size or
@@ -41,6 +42,8 @@ typedef struct {
 #define ERR_INVALID_PARAMETER    87UL   /* a wrong value in the input structure, or an overlapped
                                            call */
 #define ERR_INSUFFICIENT_BUFFER  122UL  /* the output buffer is too small */
+#define ERR_NOT_LOCKED           158UL  /* a write to a disk whose lock the calling process
+                                           does not own */
 #define ERR_BUSY                 170UL  /* another call uses the memory of mem.c, io.c or disk.c,
                                            another thread is in the reset of reset.c, or as many
                                            threads as main.c has places for are in calls */

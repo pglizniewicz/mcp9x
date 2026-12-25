@@ -78,7 +78,7 @@ FIX      = build/fixtures
 FIXTURES = $(FIX)/HANG16.EXE $(FIX)/HANG32.EXE $(FIX)/NETPROBE.EXE \
            $(FIX)/MODALSRV.EXE $(FIX)/TESTSRV.DLL $(FIX)/MODALCLI.EXE \
            $(FIX)/COMPROBE.EXE $(FIX)/PORTHOLD.EXE $(FIX)/MCPPROBE.VXD \
-           $(FIX)/VXDCALL.EXE $(FIX)/VXDLOAD.EXE $(FIX)/MEMHOLD.EXE \
+           $(FIX)/VXDCALL.EXE $(FIX)/VXDLOAD.EXE $(FIX)/MEMHOLD.EXE $(FIX)/WRPROBE.EXE \
            $(FIX)/DOS16.EXE
 # Drivers that stop Windows while they are loaded or unloaded. They have the
 # file name of the driver itself, so they are not in the guest kit.
@@ -186,7 +186,7 @@ obj/vxdid.h: include/mcp9x_vxd.h | obj
 
 # These objects need obj/vxdid.h before their first compilation. Later the
 # dependency files name it.
-obj/rel/driver.obj obj/dbg/driver.obj obj/rel/drvcall.obj obj/dbg/drvcall.obj obj/fix/vxdcall.obj: obj/vxdid.h
+obj/rel/driver.obj obj/dbg/driver.obj obj/rel/drvcall.obj obj/dbg/drvcall.obj obj/fix/vxdcall.obj obj/fix/wrprobe.obj: obj/vxdid.h
 
 obj/vxd/%.obj: src/vxd/%.c obj/vxdid.h include/mcp9x_proto.h | obj/vxd
 	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
@@ -376,6 +376,9 @@ $(FIX)/VXDCALL.EXE: obj/fix/vxdcall.obj | $(FIX)
 $(FIX)/MEMHOLD.EXE: obj/fix/memhold.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ file $<
 
+$(FIX)/WRPROBE.EXE: obj/fix/wrprobe.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ file $<
+
 $(FIX)/PORTHOLD.EXE: obj/fix/porthold.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ library wsock32 file $<
 
@@ -461,7 +464,7 @@ CPPCHECK_SRCS  = $(MODS:%=src/daemon/%.c) src/fixtures/hang32.c \
                  src/fixtures/testobj.c src/fixtures/testsrv.c \
                  src/fixtures/modalcli.c src/fixtures/comprobe.c \
                  src/fixtures/porthold.c src/fixtures/mcpprobe.c \
-                 src/fixtures/vxdcall.c src/fixtures/vxdload.c src/fixtures/memhold.c \
+                 src/fixtures/vxdcall.c src/fixtures/vxdload.c src/fixtures/memhold.c src/fixtures/wrprobe.c \
                  src/vxd/main.c src/vxd/mem.c src/vxd/io.c src/vxd/ioctl.c \
                  src/vxd/ioseq.c src/vxd/user.c src/vxd/disk.c src/vxd/pages.c src/vxd/geom.c \
                  src/vxd/reset.c

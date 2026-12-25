@@ -1,9 +1,8 @@
 """The tools and the arguments that need the driver of the Full profile,
 through an MCP client in process and the fake daemon.
 
-For the tools without a daemon command (tools_drv.py) the tests cover the
-refusal on a guest without the driver, the order of the checks and the
-checks of the arguments.
+The tests cover the refusal on a guest without the driver, the order of
+the checks, the checks of the arguments and the requests of each tool.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from mcp import Client
 from mcp.server.mcpserver import MCPServer
 from mcp9x_bridge import proto, tools_drv
 from mcp9x_bridge.audit import AuditLog
-from mcp9x_bridge.runtime import FULL_PROFILE_CAPS, NO_COMMAND_YET
+from mcp9x_bridge.runtime import FULL_PROFILE_CAPS
 from mcp9x_bridge.tools_sys import WAIT_HARD_S
 from support import Tools, audit_lines, audit_summaries, tool_commands, tools_for
 
@@ -74,19 +73,6 @@ CALLS: list[tuple[str, dict[str, Any], str, str]] = [
     ("sys_reset", {"mode": "hard"}, "CAP_HARD_RESET", "general"),
 ]
 TOOLS = [tool for tool, _arguments, _cap, _key in CALLS]
-# The tools whose daemon command exists, and the calls of the others.
-SERVED = {
-    "hw_physmem_read",
-    "hw_physmem_write",
-    "hw_kernmem_read",
-    "hw_io_seq",
-    "hw_disk_info",
-    "hw_disk_read",
-    "hw_port_read",
-    "hw_port_write",
-    "sys_reset",
-}
-UNSERVED = [call for call in CALLS if call[0] not in SERVED]
 
 
 async def error_of(tools: Tools, tool: str, arguments: dict[str, Any]) -> str:
@@ -197,47 +183,25 @@ async def test_the_argument_that_needs_the_driver_is_in_the_audit_line(
     assert summary["profile"] == {"hw_port_read": 1, "sys_reset": 1}
 
 
-async def test_with_the_driver_the_other_calls_fail_for_lack_of_a_command(
-    guest: FakeGuest, tmp_path: Path
-) -> None:
-    log = tmp_path / "audit.jsonl"
-    guest.caps |= DRIVER
-    guest.write_classes = ALL
-    async with tools_for(guest, audit=AuditLog(log), write_classes=ALL) as tools:
-        for tool, arguments, _cap, _key in UNSERVED:
-            assert await error_of(tools, tool, arguments) == NO_COMMAND_YET, tool
-    assert tool_commands(guest) == []
-    assert guest.resets == []
-    (summary,) = audit_summaries(log)
-    assert summary["by_status"] == {"failed": len(UNSERVED)}
-    assert summary["profile"] == {}
-
-
 async def test_with_the_driver_the_write_class_is_checked(guest: FakeGuest) -> None:
     guest.caps |= DRIVER
     guest.write_classes = ALL
     # The classes are off in the configuration of the bridge.
     async with tools_for(guest, write_classes=0) as tools:
         for tool, arguments, _cap, key in CALLS:
-            if tool in SERVED and not key:
+            if not key:
                 continue
             text = await error_of(tools, tool, arguments)
-            if key:
-                assert "is off in the configuration of the bridge" in text, tool
-                assert f"(key {key} of the table [write])" in text, tool
-            else:
-                assert text == NO_COMMAND_YET, tool
+            assert "is off in the configuration of the bridge" in text, tool
+            assert f"(key {key} of the table [write])" in text, tool
     # The classes are on in the bridge and off on the daemon.
     guest.write_classes = 0
     async with tools_for(guest, write_classes=ALL) as tools:
         for tool, arguments, _cap, key in CALLS:
-            if tool in SERVED and not key:
+            if not key:
                 continue
             text = await error_of(tools, tool, arguments)
-            if key:
-                assert "is off on the daemon" in text, tool
-            else:
-                assert text == NO_COMMAND_YET, tool
+            assert "is off on the daemon" in text, tool
     assert tool_commands(guest) == []
 
 
@@ -377,8 +341,13 @@ BAD_ARGUMENTS: list[tuple[str, dict[str, Any], str]] = [
         {"disk": 0, "lba": 1 << 28, "data": SECTOR_HEX},
         "lba must be from 0 to 268435455; it is 268435456",
     ),
-    ("hw_disk_lock", {"disk": 128}, "disk must be from 0 to 127; it is 128"),
-    ("hw_disk_unlock", {"disk": 128}, "disk must be from 0 to 127; it is 128"),
+    (
+        "hw_disk_write",
+        {"disk": 8, "lba": 0, "data": SECTOR_HEX},
+        "disk must be from 0 to 7; it is 8",
+    ),
+    ("hw_disk_lock", {"disk": 8}, "disk must be from 0 to 7; it is 8"),
+    ("hw_disk_unlock", {"disk": -1}, "disk must be from 0 to 7; it is -1"),
     ("hw_port_read", {"port": 0x80, "width": 3, "ring0": True}, "width must be 1, 2"),
     (
         "hw_port_write",
@@ -398,7 +367,7 @@ BAD_ARGUMENTS: list[tuple[str, dict[str, Any], str]] = [
 ]
 
 
-async def test_arguments_are_checked_before_the_missing_command_is_named(
+async def test_arguments_are_checked_before_a_request_is_sent(
     guest: FakeGuest,
 ) -> None:
     guest.caps |= DRIVER
@@ -407,13 +376,6 @@ async def test_arguments_are_checked_before_the_missing_command_is_named(
         for tool, arguments, expected in BAD_ARGUMENTS:
             text = await error_of(tools, tool, arguments)
             assert expected in text, (tool, arguments, text)
-            assert text != NO_COMMAND_YET, (tool, arguments)
-        # The last valid values of the ranges.
-        ends: list[tuple[str, dict[str, Any]]] = [
-            ("hw_disk_write", {"disk": 0, "lba": (1 << 28) - 1, "data": SECTOR_HEX}),
-        ]
-        for tool, arguments in ends:
-            assert await error_of(tools, tool, arguments) == NO_COMMAND_YET, tool
         assert tool_commands(guest) == []
         steps = [{"op": "in", "port": 0xFFFC, "width": 4}] * 64
         longest = await tools.call("hw_io_seq", steps=steps)
@@ -705,3 +667,138 @@ async def test_the_status_of_the_bios_is_named(guest: FakeGuest) -> None:
         good = await tools.call("hw_disk_read", disk=0, lba=64, count=6)
     assert "the status 10h, which the BIOS interface (Int 13h) returned" in text
     assert good["bytes"] == 6 * 512
+
+
+def pattern(sectors: int, tag: int) -> bytes:
+    return b"".join(bytes([tag, n & 0xFF]) * 256 for n in range(sectors))
+
+
+async def test_a_disk_is_written_under_its_lock(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    guest.write_classes = ALL
+    data = pattern(130, 0xA5)
+    arguments = {"disk": 1, "lba": 100, "data": base64.b64encode(data).decode()}
+    async with tools_for(guest, write_classes=ALL) as tools:
+        unlocked = await tools.error("hw_disk_write", encoding="base64", **arguments)
+        lock = await tools.call("hw_disk_lock", disk=1)
+        twice = await tools.error("hw_disk_lock", disk=1)
+        written = await tools.call("hw_disk_write", encoding="base64", **arguments)
+        back = await tools.call(
+            "hw_disk_read", disk=1, lba=99, count=132, encoding="base64"
+        )
+        last = await tools.call("hw_disk_write", disk=1, lba=96767, data=SECTOR_HEX)
+        unlock = await tools.call("hw_disk_unlock", disk=1)
+        again = await tools.error("hw_disk_unlock", disk=1)
+        late = await tools.error("hw_disk_write", disk=1, lba=5, data=SECTOR_HEX)
+    assert "E_DENIED" in unlocked
+    assert "Call hw_disk_lock for the disk first" in unlocked
+    assert lock == {"disk": 1, "locked": True}
+    assert "E_BUSY" in twice
+    assert written == {
+        "disk": 1,
+        "lba": 100,
+        "sectors_written": 130,
+        "bytes_written": 130 * 512,
+        "ok": True,
+    }
+    assert base64.b64decode(back["base64"]) == (
+        guest.hw.disk_sector(1, 99) + data + guest.hw.disk_sector(1, 230)
+    )
+    assert last["sectors_written"] == 1
+    assert unlock == {"disk": 1, "locked": False}
+    assert "E_BAD_ARGS" in again
+    assert "The session holds no lock on this disk." in again
+    assert "E_DENIED" in late
+    # A request has at most 64 sectors. Nothing reached the disk without
+    # the lock.
+    assert guest.hw.disk_write_log == [
+        (1, 100, 64),
+        (1, 164, 64),
+        (1, 228, 2),
+        (1, 96767, 1),
+    ]
+    assert sorted(guest.hw.disk_written) == [(1, n) for n in (*range(100, 230), 96767)]
+    assert guest.hw.disk_locks == {}
+
+
+async def test_a_disk_that_the_guest_does_not_have_is_not_locked(
+    guest: FakeGuest,
+) -> None:
+    guest.caps |= DRIVER
+    guest.write_classes = ALL
+    async with tools_for(guest, write_classes=ALL) as tools:
+        text = await tools.error("hw_disk_lock", disk=2)
+        # No record of a lock is left: the lock of a volume is possible.
+        await tools.call("hw_volume_lock", drive="D")
+    assert "E_VXD 20" in text
+    assert "no hard disk with this number" in text
+    assert guest.hw.disk_locks == {}
+
+
+async def test_the_disk_that_windows_runs_from_is_not_locked(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    guest.write_classes = ALL
+    async with tools_for(guest, write_classes=ALL) as tools:
+        text = await tools.error("hw_disk_lock", disk=0)
+        write = await tools.error("hw_disk_write", disk=0, lba=0, data=SECTOR_HEX)
+    assert "E_WIN32 5" in text
+    assert "the disk that Windows runs from" in text
+    assert "E_DENIED" in write
+    assert guest.hw.disk_written == {}
+
+
+async def test_the_daemon_holds_locks_of_one_kind(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    guest.write_classes = ALL
+    async with tools_for(guest, write_classes=ALL) as tools:
+        await tools.call("hw_volume_lock", drive="D")
+        disk = await tools.error("hw_disk_lock", disk=1)
+        await tools.call("hw_volume_unlock", drive="D")
+        await tools.call("hw_disk_lock", disk=1)
+        volume = await tools.error("hw_volume_lock", drive="D")
+        await tools.call("hw_disk_unlock", disk=1)
+        await tools.call("hw_volume_lock", drive="D")
+    assert "E_BUSY" in disk
+    assert "a session holds the lock of a volume" in disk
+    assert "E_BUSY" in volume
+
+
+async def test_a_failed_part_of_a_write_says_what_was_written(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    guest.write_classes = ALL
+    # The second request holds the sectors 164 to 227; the driver writes
+    # them in parts of 7, and sector 174 is in the second part.
+    guest.hw.bad_sectors[1, 174] = 0x04
+    data = pattern(130, 0x5A)
+    async with tools_for(guest, write_classes=ALL) as tools:
+        await tools.call("hw_disk_lock", disk=1)
+        text = await tools.error("hw_disk_write", disk=1, lba=100, data=data.hex())
+        first = await tools.error("hw_disk_write", disk=1, lba=174, data=SECTOR_HEX)
+        behind = await tools.error("hw_disk_write", disk=1, lba=96767, data="00" * 1024)
+    assert "the status 04h, which the BIOS interface (Int 13h) returned" in text
+    assert (
+        "64 sectors from sector 100 on were written (sectors 100 to 163) before "
+        "the request that failed, which held the 64 sectors from sector 164 on."
+    ) in text
+    assert (
+        "of this request the first 7 sectors were written, the call for the "
+        "sectors from 171 on failed"
+    ) in text
+    assert sorted(guest.hw.disk_written) == [(1, n) for n in range(100, 171)]
+    assert "No sector was written before the request that failed" in first
+    assert "the first 0 sectors were written" in first
+    assert "E_VXD 27" in behind
+    assert "past the end of the disk" in behind
+    assert sorted(guest.hw.disk_written) == [(1, n) for n in range(100, 171)]
+
+
+async def test_the_lock_of_a_disk_ends_with_the_session(guest: FakeGuest) -> None:
+    guest.caps |= DRIVER
+    guest.write_classes = ALL
+    async with tools_for(guest, write_classes=ALL) as tools:
+        await tools.call("hw_disk_lock", disk=1)
+        assert list(guest.hw.disk_locks) == [1]
+    async with tools_for(guest, write_classes=ALL) as tools:
+        text = await tools.error("hw_disk_write", disk=1, lba=5, data=SECTOR_HEX)
+        await tools.call("hw_disk_lock", disk=1)
+    assert "E_DENIED" in text

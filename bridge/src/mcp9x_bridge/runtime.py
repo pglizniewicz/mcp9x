@@ -122,15 +122,6 @@ FULL_PROFILE_CAPS = (
     | proto.CAP_HARD_RESET
 )
 
-# The error text of a call of the Full profile on a guest that reports the
-# capability: the bridge has the tool with its name and its arguments, and
-# the daemon command is added together with the driver (PLAN.md, Phase 4).
-NO_COMMAND_YET = (
-    "The hello of the guest has the capability that this call needs, but "
-    "this version of the bridge has no command for the call. Nothing was "
-    "sent to the guest."
-)
-
 _WIN32_TEXT = {
     2: "file or name not found",
     3: "path not found",

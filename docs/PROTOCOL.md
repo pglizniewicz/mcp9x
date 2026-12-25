@@ -1310,8 +1310,7 @@ after every request of the `io` worker and at least once a second.
 These commands need the driver `MCP9X.VXD`. `proto/mcp9x.def` has the
 capabilities that the hello reports for them when the guest has the
 driver. A daemon on a guest without the driver reports none of them and
-answers `E_UNSUPPORTED`. The commands that write a sector of a whole disk
-or lock a disk are not defined (`PLAN.md`, Phase 4).
+answers `E_UNSUPPORTED`.
 
 A call of the driver that fails gives `E_VXD`; the payload begins with the
 `u32` Win32 error code of the call. The flush of `HW_DISK_READ` is the
@@ -1481,6 +1480,86 @@ defect can last many seconds. The daemon may send no response during such a
 call: on the two bench systems, Windows 95 retail and Windows 98 SE, a
 `SYS_PING` sent during a call of Int 13h that failed after about 0.6 s was
 answered after 0.8 to 1 s, and on Windows 98 SE the daemon answered nothing during one of 11.6 s.
+
+### `HW_DISK_LOCK` (0x0433), `HW_DISK_UNLOCK` (0x0434)
+
+Request of both: `u8 disk`, 0 to 7. Write class `W_SECTOR`. Response:
+empty. The `io` worker answers them.
+
+The lock is the lock of a physical drive of Windows 9x (Int 21h function
+440Dh, minor code 4Bh, through VWIN32) at level 0. The daemon takes it
+with two calls: the first with the permissions 0, the second with the
+permission bit 2, which the Win32 SDK has for a level 0 lock that is taken
+a second time in order to format. The session that sent the request holds
+the lock until `HW_DISK_UNLOCK`, which gives both calls back, or until the
+session ends: the `io` worker then gives them back after its current
+request, at the latest a second later, and always before it takes another
+lock.
+
+What the lock does was measured (`docs/TESTING.md`, "Phase 4: sectors of
+physical disks, the writes"):
+
+* It covers every volume of the disk. Windows refuses it with the error 5
+  while a file is open on one of them, and while another process holds it.
+  The disk that Windows runs from therefore gets no lock.
+* While it is held, a file on these volumes cannot be opened: another
+  process gets the error 40, and a file command of the same session gets
+  `E_WIN32` 32.
+* Without the second call Windows keeps what it has cached of the volumes:
+  after the unlock a program read the old content of a sector that
+  `HW_DISK_WRITE` had written, 8 s later too. With it, files read what the
+  disk holds as soon as the lock has ended.
+* Windows releases the lock of a process that ends.
+
+Windows answers the two calls with 0 for a disk on which it has no drive,
+such as a disk without a partition table. Nothing is locked then, and the
+unlock calls return 0 as well.
+
+| Status | When |
+| :--- | :--- |
+| `E_BAD_ARGS` | `disk` above 7, or more bytes in the request; for the unlock: the session holds no lock on the disk |
+| `E_BUSY` | lock: the disk is locked already, or a volume is locked with `HW_VOL_LOCK`. The daemon holds locks of one kind at a time; `HW_VOL_LOCK` returns `E_BUSY` while a disk is locked |
+| `E_VXD` | lock: the daemon asks the driver for the disk before the first call, and the driver has no hard disk with this number (error 20) or cannot use the disk (the errors of `HW_DISK_INFO`); payload `u32 error`. No lock call is made. Windows 98 answered the lock call for a drive that the machine does not have with 0 |
+| `E_WIN32` | Windows refused a call; the payload has its error. After a refused second lock call the daemon gives the first one back. After a refused unlock call the session still holds the lock |
+| `E_CANCELLED` | the session ended before the worker took the request |
+
+### `HW_DISK_WRITE` (0x0432)
+
+Request: `u8 disk`, `u32 sector`, `blob data` with 1 to 64 whole sectors of
+512 bytes. Write class `W_SECTOR`. Response: empty. The session must hold
+the lock of the disk (`HW_DISK_LOCK`); without it the daemon answers
+`E_DENIED` and does not call the driver.
+
+The driver has a check of its own, because Windows does not check an Int
+13h that a driver issues against any lock: on the bench such a write
+succeeded while no lock was held, a program then read the old content of
+the sector from the cache of Windows, and Windows later wrote its own copy
+of a changed sector over the written one (`docs/TESTING.md`). The driver
+writes in two cases only:
+
+* the process that calls owns the lock of the physical drive (the service
+  `Query_PhysLock` of the file system manager, for the units 80h to 87h);
+* or Windows has no drive on the disk: for each of the 26 drive letters
+  Get Drive Map Info (Int 21h function 440Dh, minor code 6Fh), which the
+  driver issues, answers that the letter is no drive or that the drive is
+  on another unit of Int 13h. One answer of another kind refuses the
+  write. A drive whose unit Windows does not know (FFh, as for a CD-ROM
+  drive) counts as a drive on another unit.
+
+In every other case the driver returns 158, and `E_VXD` has that error.
+
+The daemon passes the sectors to the driver in parts of at most 7, as the
+reads. When a part fails, the earlier parts stay written: the payload of
+`E_VXD` is `u32 error`, `u32 written`, the number of sectors that the
+request has written. A request whose deadline passes stops before its next
+part, and the client does not learn how many sectors were written.
+
+| Error of `E_VXD` | Meaning |
+| :--- | :--- |
+| 8, 20, 50, 170 and `DISK_BIOS_ERROR` plus a status | as for `HW_DISK_READ` |
+| 27 | the range goes past the size that `HW_DISK_INFO` reports; nothing is written |
+| 29 | the BIOS wrote fewer sectors than the driver asked for |
+| 158 | the check of the driver: the process of the daemon does not own the lock of the disk, and Windows has a drive on the disk, or did not answer for every letter |
 
 ## Debug commands (builds with `CAP_DEBUG`)
 
