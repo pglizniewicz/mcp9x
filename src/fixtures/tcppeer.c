@@ -13,12 +13,15 @@
  * program reads the message and sends an answer of that length, whose
  * bytes are 0. Neither length may be above LIMIT. The program ends when
  * the peer closes the connection between two messages or sends a message
- * whose first number is 0. Like the daemon it sets no option of the
- * socket. It has no window.
+ * whose first number is 0. It sets no option of the socket. The daemon
+ * sets one, SO_LINGER, when it closes a connection; its sockets are also
+ * non-blocking, and those of this program are not. It has no window.
  *
- * Exit status: 0 at the end of the connection; 2 when Winsock could not be
- * started or the port could not be opened; 3 after an error of the
- * connection, a wrong length, or a connection that ends inside a message.
+ * Exit status: 0 when the connection ends or fails between two messages,
+ * or after a message whose first number is 0; 2 for a wrong PORT, or when
+ * Winsock could not be started or the port could not be opened; 3 when no
+ * connection could be accepted, after a wrong length, or when the
+ * connection ends or fails inside a message or an answer.
  */
 #include <windows.h>
 #include <winsock.h>

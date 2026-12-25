@@ -84,7 +84,7 @@ cable to the bridge host (`PLAN.md` sections 2 and 6):
 | `proto/mcp9x.def` | the constants of the protocol; `tools/genproto.py` writes `include/mcp9x_proto.h` and `bridge/src/mcp9x_bridge/proto.py` from it |
 | `src/daemon/` | `MCP9X.EXE` |
 | `src/vxd/` | `MCP9X.VXD`, the driver of the Full profile; `include/mcp9x_vxd.h` is its interface to the daemon |
-| `src/fixtures/` | test programs for the guest (`HANG16`, `HANG32`, `NETPROBE`, `MODALSRV`, `TESTSRV`, `MODALCLI`, `COMPROBE`), test programs for the driver (`VXDCALL`, `VXDLOAD`, `MEMHOLD`, `PORTHOLD`, `DOS16`), the probe driver `MCPPROBE.VXD` and three drivers that stop Windows while they are loaded or unloaded (`vxdhang.asm`) |
+| `src/fixtures/` | test programs for the guest (`HANG16`, `HANG32`, `NETPROBE`, `MODALSRV`, `TESTSRV`, `MODALCLI`, `COMPROBE`), test programs for the driver (`VXDCALL`, `VXDLOAD`, `MEMHOLD`, `PORTHOLD`, `DOS16`, `PROCMEM`, `TCPPEER`), the probe driver `MCPPROBE.VXD` and three drivers that stop Windows while they are loaded or unloaded (`vxdhang.asm`) |
 | `bridge/` | the MCP server and its unit tests (a fake daemon stands in for the guest) |
 | `tests/host/` | host tests of the plain C modules |
 | `tests/live/` | tests against a running daemon: under Wine, or on a test VM |

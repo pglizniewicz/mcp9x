@@ -44,10 +44,12 @@ A reading is the line of the probe driver MCPPROBE.VXD (its counts of pages
 and the address of a reservation that it makes and gives back,
 src/fixtures/mcpprobe.h), the counters VMM\\cpg... of HKEY_DYN_DATA\\PerfStats,
 and the lines of PROCMEM.EXE (src/fixtures/procmem.c) for the processes of
-the daemon. With --hours a reading also has the address of the window of
-MCP9X.VXD, in a line "WINDOW" (see below). cpgLockedNoncache is a number of
-pages; the other counters are bytes, which the tool divides by 4096. The growth of a counter is its value
-at the last reading minus its value at the base reading. The locked pages
+the daemon and, with --traffic tcp, of TCPPEER.EXE. With --hours a reading
+also has the address of the window of MCP9X.VXD, in a line "WINDOW" (see
+below). On Windows 98 SE cpgLockedNoncache is a number of pages and the
+other counters are bytes, which the tool divides by 4096; the tool has not
+run on another system. The growth of a counter is its value at the last
+reading minus its value at the base reading. The locked pages
 outside the disk cache are cpgLocked minus cpgDiskcache. A line "SAMPLE" has
 the numbers of a reading in pages.
 
@@ -59,13 +61,16 @@ The conditions, each with a line of its own:
                  a failure does not show here.
   private pages  (--hours) the daemon has two processes or more, and each
                  has the same process id at the base and at the last
-                 reading, and no more committed private pages.
+                 reading, and no more committed private pages. "Not
+                 judged" when PROCMEM.EXE lists fewer than two at the
+                 base reading or none at the last.
   cpgCommit, cpgSwap  (--loads, with a reference run) the growth is at most
                  --pages above that of the reference run, which loads a
                  driver that has no memory of its own.
   cpgLocked      (--hours, with a reference run) the growth is at most
-                 --pages above that of the reference run, which is a run
-                 with --traffic ping.
+                 --pages above that of the reference run, which should
+                 be a run with --traffic ping of the same length; the
+                 tool does not check the kind of traffic or the length.
   address        (--hours, with --soak) the window of MCP9X.VXD has the
                  same address in every reading of the run, from the first
                  one, which is before the warm-up, to the last. "not
@@ -80,8 +85,8 @@ The reference run is the output of another run of this tool, given with
 guest. A condition whose readings are missing or do not fit their units is
 "not judged". The number of addresses of the reservation of the probe
 driver is printed and is no condition: addresses that a driver reserves
-without memory and does not free change it, and so does Windows itself after
-many loads and between two readings of a run without any.
+without memory and does not free change it, and so does Windows itself
+during a series of loads and between two readings of a run without any.
 
 The window: MCP9X.VXD reserves 4 pages of addresses once, when it is loaded,
 and does not tell where. The instruction of its mem_init() that stores the
@@ -90,9 +95,12 @@ after the load. The tool finds the instruction in the driver file (--driver,
 build/MCP9X.VXD of the tree when not given) and the device descriptor block
 in its map file (--map), and the probe driver (its call MCPPROBE_FIND) reads
 the block of the loaded device MCP9X, the code and the variable. No address
-is taken ("WINDOW: not read", with the cause) when no such device is loaded,
-when the code before the address is not that of the driver file, or when
-the value is no page of the system arena. With --no-window the tool does
+is taken ("WINDOW: not read", with the cause) when, for example, MCP9X.VXD
+on the guest is not the --driver file, the driver or the map file is not
+as the tool expects, no such device is loaded, the control procedure is
+not at its place in the block, the code before the address is not that of
+the driver file or is not in committed pages, or the value is no page of
+the system arena. With --no-window the tool does
 not ask the probe driver for it.
 
 The line "traffic" has the longest time that one message and its answer
@@ -103,9 +111,11 @@ release or the debug build of the tree, by the content of its file) with
 the start of the SHA-256 of that file, and the start of the SHA-256 of
 MCP9X.VXD in the directory of the daemon. The result line repeats them.
 
-Exit status: 0 when every condition is met; 1 when one is not met; 2 for
-wrong arguments; 3 when none is unmet and one was not judged; 4 when the run
-did not reach its end.
+Exit status: 0 when every condition that was judged is met; 1 when one is
+not met; 2 for wrong arguments; 3 when none is unmet and one was not judged;
+4 when the run did not reach its end. Without --reference the conditions on
+cpgCommit, cpgSwap and cpgLocked are "not compared" and do not change the
+status, so the status 0 of such a run says nothing about them.
 """
 
 from __future__ import annotations

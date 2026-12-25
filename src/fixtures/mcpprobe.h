@@ -31,10 +31,10 @@
  *                         output buffer: a McpProbeFound
  *
  * The two pulse codes run the same code of the driver and differ only in
- * the command byte. The input buffer of the pulse codes, of MCPPROBE_FAULT
- * and of MCPPROBE_FLUSH starts with MCPPROBE_KEY; without it the call does
- * nothing and returns ERROR_INVALID_PARAMETER. The output buffer of the
- * pulse codes gets a McpProbePulse.
+ * the command byte. The input buffer of the pulse codes, of MCPPROBE_FAULT,
+ * of MCPPROBE_FLUSH and of MCPPROBE_FIND starts with MCPPROBE_KEY; without
+ * it the call does nothing and returns ERROR_INVALID_PARAMETER. The output
+ * buffer of the pulse codes gets a McpProbePulse.
  *
  * When a pulse call with the key returns, it has failed. It returns
  * ERROR_INSUFFICIENT_BUFFER when the output buffer is too small, and
