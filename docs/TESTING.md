@@ -10319,8 +10319,10 @@ the disk on the host while the emulator is held, and it reads the sectors
 back through the daemon. A second program, WRPROBE, sends the writes of
 "another process" directly to the driver.
 
-**The second disk with the volume D:.** A run has 56 readings, and on each
-of the seven systems all of them were as expected.
+**The second disk with the volume D:.** In the first record runs a run had
+56 readings, and on each of the seven systems all of them were as expected.
+The later runs have 91 readings ("The whole request against the size of the
+disk" and the section after it).
 
 | Step | Readings |
 | :--- | :--- |
@@ -10332,8 +10334,9 @@ of the seven systems all of them were as expected.
 | the next session | it has no lock (a write returns `E_DENIED`), gets the lock, writes sector 40 and unlocks; the log of the daemon has the release of the lock that the session before it held, and no failed unlock call |
 | at the end | disk 0 is unchanged at the sector that the tool tried to write |
 
-**The second disk without a partition table.** A run has 41 readings, and
-on each of the seven systems all of them were as expected. The numbers of
+**The second disk without a partition table.** In the first record runs a
+run had 41 readings, and on each of the seven systems all of them were as
+expected; the later runs have 43. The numbers of
 Windows Me are from a second run, made after a fault of the tool was
 corrected (see below).
 
@@ -10392,8 +10395,10 @@ refused every write without a lock that the daemon passed to it, and disk 0
 stayed unchanged. On a disk without a partition table the record of the
 daemon is the only refusal, as "Limits" says.
 
-`tests/live/test_disk.py` has nine tests of the disk commands, four of them
-for the three commands of this chapter. With the right build all nine
+In these runs `tests/live/test_disk.py` had nine tests of the disk
+commands, four of them for the three commands of this chapter; the tenth
+test is described in "The whole request against the size of the disk".
+With the right build all nine
 passed on each of the seven systems. On Windows 98 the tests were also run
 with four of the control builds. Two tests failed with the build that does
 not look at the record of the lock. One test failed with each of the other
@@ -10411,6 +10416,162 @@ cannot have read an earlier file: the readings about the owner and about
 the write need the lines of their own start. The run was made again with
 the corrected tool, and all 41 readings were as expected.
 
+### The whole request against the size of the disk
+
+The driver checks the range of one call, and a call has at most 7 sectors.
+The daemon passes a longer request to the driver in parts. The sections
+above describe the first record runs, of the afternoon of 2026-12-25. Their
+build had no other check of the range, so the parts of a request that were
+on the disk were written before a later part returned the error 27; the
+control build below shows this. In the build of the later runs the daemon
+asks the driver for the size of the disk after its check of the lock and
+before the first part, and it returns `E_VXD` 27 with 0 sectors written
+when the request goes past that size. The bridge makes the same comparison
+for a whole call of `hw_disk_write`, which can be several requests, before
+it sends the first one.
+
+`tools/diskwrite_run.py` has two readings for this in its step 2. A request
+of 9 sectors that begins 8 sectors in front of the end of the disk is two
+parts for the driver, and only its last sector is past the end. The request
+returns `E_VXD` 27 with 0 sectors written, and the image keeps the
+8 sectors. `tests/live/test_disk.py` has a tenth test, which sends such a
+call through the tool and such a request to the daemon. With these two
+readings and the 33 of the next section a run has 91 readings on the disk
+with the volume D: and 43 on the disk without a partition table.
+
+The runs were made again in the evening of 2026-12-25, from 21:58 on. As in
+the first record runs, the daemon of every run is a debug build. In the
+table and below, "the product" is the debug build of the daemon from the
+unchanged tree, which has the comparison, with the driver of the product
+(`0809aad6`). The two control builds of the daemon also ran with the driver
+of the product: `c-norange` is the daemon without the comparison, and
+`c-noformat` is the daemon without the second lock call, one of the
+controls of the first record runs.
+
+| Run | Readings | Result |
+| :--- | :--- | :--- |
+| the product, the volume D: as FAT16 | 91 | all as expected on each of the seven systems |
+| the product, the volume D: as FAT32 | 91 | all as expected on each of the six systems that have FAT32 (all but Windows 95 retail) |
+| the product, the disk without a partition table | 43 | all as expected on each of the seven systems |
+| `c-norange`, the volume D: as FAT16 | 91 | 2 not as expected on each of the seven systems: the request returns `E_VXD` 27 with 7 sectors written, and the 8 sectors in front of the end are no longer as before |
+| `c-noformat`, the volume D: as FAT16 | 91 | 18 not as expected on each of the seven systems: the 5 of the first record runs and 13 of the next section; none of them is a reading of a write |
+
+One run has no reading and is not in the table: the first run of
+`c-norange` on Windows Me got no session, because the daemon did not
+respond to the hello of the tool's first connection within the 3 s of the
+tool. For that start the log of the daemon has the start of the worker,
+the load of the driver and the listening socket, and no line of a session
+after them. The run was made again and is the one in the table. No other
+output of the disk runs of this chapter has the message that this run
+printed; its cause was not looked for.
+
+The live tests were run with the three daemons on four systems: Windows
+Me, Windows 98 SE, the Polish Windows 98 SE and Windows 95 retail. With the
+product all ten tests passed. With `c-norange` the new test failed (the
+response reported 7 sectors written), and with `c-noformat` the test that
+reads the file after the unlock failed; the nine other tests passed in each
+run.
+
+### A directory sector and the FAT under the lock
+
+Of a file, the first record runs wrote only two data sectors under the
+lock. Step 7 of the tool writes sectors of two other kinds, which Windows
+can also have in its cache: a sector of the root directory and a sector of
+each FAT.
+
+The tool writes a second file, `D:\WRMETA.DAT`, of 6 clusters and waits
+until the image has its data, its directory entry and its chain in both
+FATs. Windows then reads the file at its start and at its third cluster.
+Just before the lock call, Windows gets a write of 16 bytes to the fourth
+cluster and makes a new file, so that Windows may hold a changed data
+sector and a new directory entry that it has not written; no reading shows
+whether it does.
+Under the lock the tool writes five sectors and compares each with the
+image and with a read through the daemon:
+
+* the directory sector, with the name `WRMOVED.DAT` in place of
+  `WRMETA.DAT`;
+* the sector of each FAT, with the second and the third cluster of the file
+  in the other order;
+* the first sector of the file and the first sector of its fourth cluster.
+
+After the unlock the old name is not found, and a read under the new name
+returns the two written sectors and the second and third cluster in the
+order of the new chain. The tool makes these reads at once, and again after
+Windows has made one more file on the volume and 8 s have passed. The image
+then has the new name, the two files that Windows made, and the changed
+chain in both FATs: Windows did not write an older copy of the directory
+sector or of a FAT sector over the sectors of the tool. The step does not
+compare the two data sectors with the image after the unlock; step 4 does
+that for the clusters of the first file.
+
+With the product all 33 readings of the step were as expected on FAT16 on
+each of the seven systems, and on FAT32 on each of the six systems that
+have it. With `c-noformat`, the daemon
+without the second lock call, 13 of them were not: the old name was still
+found (2 readings), the reads under the new name returned the error 2 (8),
+and the image after the run had the old name (1) and the old chain in both
+FATs (2). Windows had kept its copies of the directory sector and of the
+FAT, and it wrote them over the sectors of the tool.
+
+### The lock of the product, compared with two flags of the volume flush
+
+Three ways to make Windows discard its cached copies of the sectors were
+compared (user request, 2026-12-25): the lock of the product, and a single
+lock call followed by `IFSMgr_VolFlush` with `VOL_DISCARD_CACHE` or with
+`VOL_REMOUNT` before the unlock. **All four cases of this comparison ran
+with a test build of the driver** (`f76da955`), which is the driver of the
+product with one more call, the flush with a flag that the caller gives,
+and with another number for one of its other calls. The source tree does
+not have that call. In this comparison the test program WRPROBE made the
+lock calls and sent the writes to the driver itself; the daemon took no
+part in them. The driver of the product was measured with writes of the
+same kinds in step 7 above, where the daemon makes the lock calls.
+
+One run writes a file of 64 sectors, lets Windows read it, writes 16 bytes
+to a data sector and makes a new file, which Windows may not have written
+to the disk yet, takes the lock as the case prescribes, and then writes
+through the driver: two data sectors of the file,
+another name in its directory entry, and the entries of three clusters in
+both FATs. After the unlock it reads the file under both names, lets
+Windows make one more file, waits 8 s and reads again. A case passes when
+every call returns 0, the old name is not found, the new name returns the
+written sectors and the clusters in the new order both times, and the image
+after the run has the new name, the two new files, the changed chain in
+both FATs and the two written data sectors.
+
+| Case | Lock and remedy | Result |
+| :--- | :--- | :--- |
+| `m-physfmt` | two lock calls, the second with the permission to format (the product) | passes |
+| `m-disc1` | one lock call; `VOL_DISCARD_CACHE` before the unlock | passes; the flush returns 0 |
+| `m-disc2` | one lock call; `VOL_REMOUNT` before the unlock | fails 13 readings; the flush returns 0 |
+| `m-physical` | one lock call, nothing else (the control) | fails 13 readings |
+
+The result was the same in all seven combinations that were run: Windows
+98, Windows 95 OSR2 and Windows Me with FAT16 and with FAT32, and Windows
+95 retail with FAT16. The two cases that fail, fail the same 13 readings:
+a file can still be opened under the old name and returns the old sector,
+the new name returns the error 2, and the image after the run has the old
+name and the old chain.
+
+The rule for the product was written before the runs: the product changes
+only if its lock fails a reading. The lock with the permission to format
+passed in
+every run, so the product keeps it, and the driver has no flush with a
+flag.
+
+### A partition without a drive letter
+
+The driver decides by the drive letters whether Windows has a drive on a
+disk. On Windows 98 SE the second disk was replaced by an image with a
+partition table and one partition of the type 83h, which Windows gives no
+letter. The steps of the tool for a disk without a partition table were run
+on it: all 43 readings were as expected. No letter was on the unit 81h in
+the driver's answers, the lock call returned `OK`, the writes were made,
+among them sector 0 with the partition table, and the driver made the write
+of another process. Such a disk is written like a disk without a partition
+table. This was tried on one system.
+
 ### Limits
 
 * **The disk that Windows runs from cannot be written.** Windows refuses
@@ -10425,8 +10586,8 @@ the corrected tool, and all 41 readings were as expected.
   WRPROBE does, writes the disk without any lock call before it.
 * **The driver uses only the drive letters** to decide whether a disk has
   no drive. A disk with a partition table whose partitions Windows gives no
-  letter, such as partitions of another system, was not tried; by the rule
-  the driver writes it like a disk without a partition table.
+  letter, such as partitions of another system, is written like a disk
+  without a partition table ("A partition without a drive letter").
 * **The unit FFh** in an answer about a letter counts as another unit. On
   the bench it is the CD-ROM drive.
 * **On a disk without a partition table** the driver addresses fewer
