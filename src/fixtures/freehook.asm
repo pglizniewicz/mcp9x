@@ -9,10 +9,12 @@
 ; system control message in EAX and takes a clear carry flag for success.
 ; Message 1Bh (Windows loads the device) installs the hook, message 1Ch
 ; (Windows unloads it) removes it; both return with the carry flag set
-; when the service of Windows failed, so the device is never unloaded
-; while the service still calls its code. Message 23h is a device control
-; call of a Win32 program: ESI holds the address of its parameters, and the
-; value returned in EAX is 0 or a Win32 error code.
+; when Hook_Device_Service or Unhook_Device_Service failed, so the device
+; is not unloaded while the hook is installed. The unload does not wait
+; for a call that is inside the handler of before the hook at that time.
+; Message 23h is a device control call of a Win32 program: ESI holds the
+; address of its parameters, and the value returned in EAX is 0 or a Win32
+; error code.
 ;
 ; free_hook: Windows calls it in place of the service _PageFree, with the
 ; stack of the caller: the return address, the handle of the pages and the
@@ -21,23 +23,27 @@
 ; to the procedure and an indirect jump through the variable free_prev.
 ; Hook_Device_Service finds the variable through that header and stores the
 ; handler that was there before in it, and only a hook with that header can
-; be removed with Unhook_Device_Service. The code of the device does not
-; write to free_prev, with one exception: when Windows left it 0, the
-; control procedure stores the address that Hook_Device_Service returned
-; and sets the state FREEHOOK_BY_DRIVER.
+; be removed with Unhook_Device_Service (by the Windows 95 DDK the removal
+; also fails when a hook that was installed later has none). The code of
+; the device does not write to free_prev, with one exception: when the
+; variable is still 0 after Hook_Device_Service, the control procedure
+; stores the address that the service returned and sets the state
+; FREEHOOK_BY_DEVICE.
 ;
-; _PageFree has the C calling convention, so the hook copies the two
-; parameters before it calls the handler, and it may change EAX, ECX, EDX
-; and the flags only. It keeps what belongs to one call on the stack and in
-; registers, because the service can be called again before a call returns.
-; The index of a stored call comes from one XADD instruction.
+; _PageFree has the C calling convention (src/vxd/vmm.h declares it so):
+; the caller removes the parameters and expects that EAX, ECX, EDX and the
+; flags can change. So the hook copies the two parameters before it calls
+; the handler, and it uses ECX and EDX while it stores a call. It keeps
+; the data of one call on the stack and in registers, because the service
+; can be called again before a call returns. The index of a stored call
+; comes from one XADD instruction.
 ;
 ; A service call is the instruction INT 20h, followed by the number of the
 ; service and the number of the device (the virtual machine manager is
-; device 1). The numbers are the ones of the Windows 95 DDK.
+; device 1). The numbers come from the Windows 95 DDK.
 ;
-; Everything is in the segment _LTEXT of class LCODE, the data too: the
-; linker then makes one object, which Windows keeps in memory.
+; The code and the data are in the segment _LTEXT of class LCODE, so the
+; linker makes one object, which Windows keeps in memory.
 
         .486p
         .model flat

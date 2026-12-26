@@ -12,31 +12,37 @@
  * them, or "-" for an empty list: the return addresses of the calls of
  * _PageFree in the code of the driver, each as its distance from the
  * device descriptor block of the driver (negative for code before it).
+ * The program reads the first 16 numbers of the list.
  *
  * The program loads FREEHOOK.VXD (freehook.h) from the same directory,
- * which records the calls of _PageFree, and keeps it loaded until the end.
+ * which can record the calls of _PageFree, and keeps it loaded until the
+ * end.
  * A cycle is: open "\\.\name" (2 expected: no such driver is loaded), load
  * the file, open "\\.\name" (0 expected), FREEHOOK_ARM, close the handle
  * of the load, which unloads the driver, FREEHOOK_READ, and open
- * "\\.\name" again (2 expected). These are the four results of
- * VXDLOAD.EXE; the calls between FREEHOOK_ARM and FREEHOOK_READ are "the
- * calls of the unload".
+ * "\\.\name" again (2 expected). The four calls of CreateFileA and their
+ * expected results are those of VXDLOAD.EXE. The calls of _PageFree
+ * between FREEHOOK_ARM and FREEHOOK_READ are "the calls of the unload".
  *
- * A call of the unload is "of the driver" when its return address is the
- * device descriptor block that FREEHOOK_ARM found plus one of the sites.
- * All others are calls of other code that ran between FREEHOOK_ARM and
- * FREEHOOK_READ; they are counted and are in no condition.
+ * A call of the unload is "of the driver" when FREEHOOK.VXD stored it and
+ * its return address is the device descriptor block that FREEHOOK_ARM
+ * found plus one of the sites. All others are counted as calls of other
+ * code; a call of the driver that FREEHOOK.VXD did not store, or of a
+ * cycle whose block was not found, is among them. Their results do not
+ * change the class of the cycle.
  *
  * A cycle is
- *   failed  when a call of the driver returned 0;
+ *   failed  when a stored call of the driver returned 0;
  *   clean   when it is not failed, the four results are 2, 0, 0 and 2,
- *           FREEHOOK_ARM found the block, FREEHOOK.VXD stored every call
- *           of the unload, and `expected` of them are of the driver;
+ *           FREEHOOK_ARM and FREEHOOK_READ succeeded, FREEHOOK_ARM found
+ *           the block, FREEHOOK.VXD stored every call of the unload (it
+ *           stores FREEHOOK_ENTRIES), and `expected` of them are of the
+ *           driver;
  *   other   in every other case.
  *
  * The output has one line with the counts, the calls of the first cycle,
  * of the first failed one and of the first other one, and a line that
- * says whether FREEHOOK.VXD was unloaded at the end.
+ * reports whether FREEHOOK.VXD was unloaded at the end.
  */
 #include <windows.h>
 #include "freehook.h"
@@ -46,7 +52,7 @@
 typedef struct {
     DWORD before, load, name, after;
     DWORD block;            /* 0: FREEHOOK_ARM found no device */
-    DWORD armed, got;       /* errors of the two calls of FREEHOOK.VXD, or 0 */
+    DWORD armed, got;       /* errors of the two DeviceIoControl calls, or 0 */
     DWORD own, own_zero;    /* calls of the driver among the stored ones */
     FreeHookRead calls;
 } Cycle;
@@ -152,10 +158,11 @@ static void once(HANDLE hook, const char *dir, const char *name, Cycle *c)
 
 static void put_cycle(const char *label, DWORD number, const Cycle *c)
 {
-    char text[200];
+    char text[300];
     DWORD i;
 
-    wsprintfA(text, "%s %lu: before %lu, load %lu, name %lu, after %lu; arm %lu, read %lu; ",
+    wsprintfA(text, "%s %lu: errors of CreateFileA: before %lu, load %lu, name %lu, after %lu; "
+              "errors of FREEHOOK.VXD: arm %lu, read %lu; ",
               (LPSTR)label, number, c->before, c->load, c->name, c->after, c->armed, c->got);
     put(text);
     wsprintfA(text, "block %08lX; %lu calls of the unload, %lu returned 0, %lu of the driver:",
@@ -211,11 +218,12 @@ static void run(HANDLE hook, const char *dir, const char *name, DWORD count, DWO
             rest_at = i;
         }
     }
-    wsprintfA(text, "%s: %lu cycles, %lu clean, %lu failed, %lu other; expected %lu, hook state %lu; ",
+    wsprintfA(text, "%s: %lu cycles, %lu clean, %lu failed, %lu other; "
+              "%lu calls of the driver expected in each unload, hook state %lu; ",
               (LPSTR)name, count, clean, fail, rest, expected, state);
     put(text);
-    wsprintfA(text, "%lu calls of _PageFree from the driver, %lu returned 0; "
-              "%lu other calls in the unloads, %lu returned 0; %lu ms\r\n",
+    wsprintfA(text, "%lu calls of _PageFree of the driver, %lu returned 0; "
+              "%lu calls of other code in the unloads, %lu returned 0; %lu ms\r\n",
               own, own_zero, foreign, foreign_zero, GetTickCount() - start);
     put(text);
     if (count != 0) {
@@ -302,13 +310,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (*name == '\0') {
         put("usage: FREERUN.EXE outfile name count expected sites\r\n");
     } else if (try_name("\\\\.\\FREEHOOK") != 2) {
-        put("hook: a device FREEHOOK is loaded already\r\n");
+        put("hook: the device FREEHOOK is already loaded\r\n");
     } else {
         hook = load_vxd(dir, "FREEHOOK", &err);
         if (hook == INVALID_HANDLE_VALUE) {
             char line[80];
 
-            wsprintfA(line, "hook: not loaded, error %lu\r\n", err);
+            wsprintfA(line, "hook: FREEHOOK.VXD was not loaded, error %lu\r\n", err);
             put(line);
         } else {
             put("hook: loaded\r\n");
@@ -317,7 +325,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
             if (try_name("\\\\.\\FREEHOOK") == 2) {
                 put("hook: unloaded\r\n");
             } else {
-                put("hook: STILL LOADED after the close of its handle\r\n");
+                put("hook: FREEHOOK.VXD is STILL LOADED after its handle was closed\r\n");
             }
         }
     }

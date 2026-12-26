@@ -1,49 +1,59 @@
 #!/usr/bin/env python3
-"""Shows whether the unload of the driver makes a _PageFree that fails.
+"""Shows whether a call of _PageFree fails when the driver is unloaded.
 
     ~/sw/86box/tools/vmnet.sh exec uv run --project bridge python \\
         tools/pagefree_run.py --guest ADDRESS --cycles COUNT --frees CALLS
     python3 tools/pagefree_run.py --compare OUTPUT
 
-MCP9X.VXD drops what the service _PageFree of the virtual machine manager
-returns, and after its unload nothing of it is left to ask. This tool
-runs FREERUN.EXE (src/fixtures/freerun.c) on the guest, which loads the
-device FREEHOOK.VXD (src/fixtures/freehook.h) and then loads and unloads
-MCP9X.VXD COUNT times. FREEHOOK.VXD stands in place of the service while it
-is loaded and stores the return address, the handle and the result of each
-call that an unload makes.
+MCP9X.VXD ignores what the service _PageFree of the virtual machine
+manager returns, and after the unload the driver cannot be asked for the
+result. This tool runs FREERUN.EXE (src/fixtures/freerun.c) on the guest,
+which loads the device FREEHOOK.VXD (src/fixtures/freehook.h) and then
+loads and unloads MCP9X.VXD COUNT times. While FREEHOOK.VXD is loaded,
+Windows calls its hook procedure in place of the handler of the service;
+the procedure calls that handler and stores the return address, the handle
+and the result of the first 32 calls that an unload makes.
 
-The daemon must run with Driver=0, and MCP9X.VXD must be in the directory
-of the daemon. The tool reads that file back and stops when it is not the
-file given with --driver (build/MCP9X.VXD of the tree when not given),
-because it takes two things from the file: the place of the device
-descriptor block, and the places of the calls of _PageFree (the bytes
-CD 20 55 00 01 00). A call of an unload is "of the driver" when its return
-address is the block of the loaded driver, which the service Get_DDB
-names, plus the distance of one of these places from the block. Every
-other call between the start and the end of an unload is a call of other
-code: it is counted, printed and in no condition.
+The daemon must run with Driver=0, and MCP9X.VXD must be in C:\\MCP9X: the
+tool reads the file from there and writes the two fixtures there. It
+stops when the file is not the one given with --driver (build/MCP9X.VXD
+of the tree when not given), because it takes two things from the file:
+the place of the device descriptor block, and the places of the calls of
+_PageFree (the bytes CD 20 55 00 01 00; FREERUN.EXE takes 16 places at
+most). A call of an unload is "of the driver" when FREEHOOK.VXD stored it
+and its return address is the device descriptor block of the loaded
+driver, which FREEHOOK.VXD gets from the service Get_DDB, plus the
+distance of one of these places from the block. Every other call between
+the start and the end of an unload is counted as a call of other code,
+and the output shows it for the cycles that it prints; its result does
+not change the class of the cycle.
 
 --frees is the number of calls of _PageFree that one unload of the driver
 makes: 3 for the driver of the product (mem_exit() frees the window and a
-buffer, disk_exit() a buffer), 0 for a driver without memory of its own.
+buffer, and disk_exit() frees a buffer), 0 for a driver without memory of
+its own.
 
-A cycle is "failed" when a call of the driver returned 0. It is "clean"
-when it is not failed, the four results of CreateFileA are those of
-VXDLOAD.EXE (2, 0, 0, 2), the block was found, FREEHOOK.VXD stored every
-call of the unload (it stores 32), and the driver made --frees calls. It
-is "other" in every other case.
+A cycle is "failed" when a stored call of the driver returned 0. It is
+"clean" when it is not failed, the four results of CreateFileA are those
+of VXDLOAD.EXE (2, 0, 0, 2), both calls of FREEHOOK.VXD succeeded, the
+block was found, FREEHOOK.VXD stored every call of the unload (it stores
+32), and the driver made --frees calls. It is "other" in every other case.
 
-The last line of the output is the verdict. It begins with "VERDICT: " and
-one of three states, and names the build of the daemon and the driver file:
+The last line of the output is the verdict. After the time of the line,
+which --compare does not print, it has "VERDICT: " and one of three
+states, and it names the build of the daemon and the driver file:
 
   NOT met     one cycle or more is failed.
   not judged  no cycle is failed, and: FREEHOOK.VXD was not loaded, or was
-              not unloaded at the end, or Windows did not take the header
-              of its hook procedure; or a cycle is "other"; or the fixture
-              made another number of cycles; or --frees is 0, because a
-              driver that frees nothing shows nothing about a free (such a
-              run shows the calls of other code only).
+              not unloaded at the end; or FREERUN.EXE wrote no line with
+              the counts; or the state of the hook is not 1 (Windows did
+              not store the handler that was there before the hook
+              through the header of the hook procedure, or the first
+              cycle got no state); or a cycle is "other"; or FREERUN.EXE
+              made another number of cycles or expected another number of
+              calls than the run asked for; or --frees is 0, because such
+              a run cannot show whether a free fails (it shows only the
+              calls of other code).
   met         COUNT of COUNT cycles are clean and --frees is 1 or more.
 
 A run that did not reach its end has the verdict "not judged" too, with
@@ -56,7 +66,12 @@ guest should run and the name of its build; without them the tool
 compares with build/MCP9X.EXE ("release") and build/debug/MCP9X.EXE
 ("debug") of the tree.
 
---compare judges the output of a run that has ended, without a guest.
+--compare judges the output of one run again, without a guest. It takes
+the request (COUNT and CALLS), the build of the daemon and the driver
+from the line "run" of the output. An output without that line, or with
+more than one, is "not judged" unless a cycle of its last run is failed.
+An output whose verdict line has "the run did not reach its end" gets
+that verdict and that reason again.
 
 Exit status: 0 for "met"; 1 for "NOT met"; 2 for wrong arguments; 3 for
 "not judged"; 4 when the run did not reach its end.
@@ -94,19 +109,25 @@ PAGE = 4096
 FREE = bytes.fromhex("cd2055000100")  # the service _PageFree of the VMM
 HEADER = bytes.fromhex("eb06ff25")  # before a hook procedure: two jumps
 STORED = 32  # FREEHOOK_ENTRIES of src/fixtures/freehook.h
+SITES = 16  # SITES of src/fixtures/freerun.c
 BY_WINDOWS = 1  # FREEHOOK_BY_WINDOWS
+BY_DEVICE = 2  # FREEHOOK_BY_DEVICE
 STARTED = time.monotonic()
 
 SUMMARY = re.compile(
     r"(\S+): (\d+) cycles, (\d+) clean, (\d+) failed, (\d+) other; "
-    r"expected (\d+), hook state (\d+); "
-    r"(\d+) calls of _PageFree from the driver, (\d+) returned 0; "
-    r"(\d+) other calls in the unloads, (\d+) returned 0; (\d+) ms",
+    r"(\d+) calls of the driver expected in each unload, hook state (\d+); "
+    r"(\d+) calls of _PageFree of the driver, (\d+) returned 0; "
+    r"(\d+) calls of other code in the unloads, (\d+) returned 0; (\d+) ms",
     re.ASCII,
 )
 RUN = re.compile(
-    r"run: (\d+) cycles, (\d+) calls of _PageFree for each unload, "
+    r"run: (\d+) cycles, (\d+) calls of the driver expected in each unload, "
     r"daemon (\S+) \(([^)]*)\), driver ([0-9a-f]{16})",
+    re.ASCII,
+)
+UNFINISHED = re.compile(
+    r"VERDICT: not judged: (the run did not reach its end.*); daemon: (.*); driver: (.*)$",
     re.ASCII,
 )
 
@@ -123,8 +144,9 @@ class Stop(Exception):
 
 @dataclass
 class Run:
-    """What the output of a run says."""
+    """The data read from the output of a run."""
 
+    runs: int = 0  # the lines "run" of the output
     asked: int = 0
     frees: int = 0
     daemon: str = ""
@@ -133,9 +155,10 @@ class Run:
     summary: re.Match[str] | None = None
     loaded: bool = False
     unloaded: bool = False
-    hook: str = ""  # the last line of the fixture about the hook driver
+    hook: str = ""  # the last line of FREERUN.EXE about FREEHOOK.VXD
     failed: str = ""  # the line of the first failed cycle
     other: str = ""  # the line of the first other cycle
+    unfinished: str = ""  # the reason of a verdict "the run did not reach its end"
 
 
 def parse(text: str) -> Run:
@@ -143,8 +166,17 @@ def parse(text: str) -> Run:
     for line in text.splitlines():
         found = RUN.search(line)
         if found:
+            run.runs += 1
             run.asked, run.frees = int(found[1]), int(found[2])
             run.daemon, run.build, run.driver = found[3], found[4], found[5]
+            continue
+        found = UNFINISHED.search(line)
+        if found:
+            run.unfinished = found[1]
+            if found[2] != "build not known":
+                run.build = run.build or found[2]
+            if found[3].strip() != "not known":
+                run.driver = run.driver or found[3].strip()
             continue
         if any(mark in line for mark in ("RESULT ", "VERDICT: ")):
             continue  # lines of this tool, which quote lines of the fixture
@@ -172,13 +204,16 @@ def places(driver: Path) -> list[int]:
         raise Stop(str(error)) from error
     le = int.from_bytes(data[0x3C:0x40], "little")
     if data[le : le + 2] != b"LE":
-        raise Stop(f"{driver.name} is no LE file")
+        raise Stop(f"{driver.name} is not an LE file")
     count = int.from_bytes(data[le + 0x44 : le + 0x48], "little")
     table = le + int.from_bytes(data[le + 0x40 : le + 0x44], "little")
     start = int.from_bytes(data[le + 0x80 : le + 0x84], "little")
     found: list[int] = []
     for number in range(count):
-        size, _, _, first, _ = struct.unpack_from("<5I", data, table + 24 * number)
+        try:
+            size, _, _, first, _ = struct.unpack_from("<5I", data, table + 24 * number)
+        except struct.error as error:
+            raise Stop(f"{driver.name} is not a whole LE file: {error}") from error
         code = data[start + (first - 1) * PAGE :][:size]
         blocks = [
             at
@@ -196,18 +231,26 @@ def places(driver: Path) -> list[int]:
             found = [at + len(FREE) - blocks[0] for at in calls]
         elif calls:
             raise Stop(f"{driver.name} calls _PageFree in object {number + 1}")
+    if len(found) > SITES:
+        raise Stop(
+            f"{driver.name} calls _PageFree in {len(found)} places; FREERUN.EXE "
+            f"takes {SITES}"
+        )
     return found
 
 
 def result_line(run: Run) -> str:
     if run.summary is None:
-        text = f"no line with the counts; {run.hook or 'no line of the hook driver'}"
+        text = (
+            f"FREERUN.EXE wrote no line with the counts; "
+            f"{run.hook or 'it wrote no line about FREEHOOK.VXD'}"
+        )
     else:
         s = run.summary
         text = (
             f"{s[2]} cycles, {s[3]} clean, {s[4]} failed, {s[5]} other; {s[8]} calls "
-            f"of _PageFree from the driver, {s[9]} returned 0; other calls in the "
-            f"unloads: {s[10]}, {s[11]} returned 0"
+            f"of _PageFree of the driver, {s[9]} returned 0; {s[10]} calls of other "
+            f"code in the unloads, {s[11]} returned 0"
         )
     return (
         f"RESULT cycles: {text}; daemon: {run.build or 'build not known'}; "
@@ -219,24 +262,38 @@ def judge(run: Run) -> tuple[str, str]:
     s = run.summary
     if s is not None and int(s[4]):
         return UNMET, (
-            f"{s[4]} of {s[2]} cycles have a call of _PageFree from the driver that "
+            f"{s[4]} of {s[2]} cycles have a call of _PageFree of the driver that "
             f"returned 0" + (f"; {run.failed}" if run.failed else "")
         )
+    if run.runs != 1:
+        return UNJUDGED, (
+            f'the output has {run.runs} lines "run", so it is not the output of one '
+            f"run with its request"
+        )
+    if not run.hook:
+        return UNJUDGED, "the output has no line of FREERUN.EXE about FREEHOOK.VXD"
     if not run.loaded:
-        return UNJUDGED, f"FREEHOOK.VXD was not loaded ({run.hook or 'no line of it'})"
+        return UNJUDGED, f"FREEHOOK.VXD was not loaded ({run.hook})"
     if s is None:
-        return UNJUDGED, "the fixture wrote no line with the counts"
+        return UNJUDGED, "FREERUN.EXE wrote no line with the counts"
     if not run.unloaded:
         return UNJUDGED, f"FREEHOOK.VXD was not unloaded at the end ({run.hook})"
+    if int(s[7]) == BY_DEVICE:
+        return UNJUDGED, (
+            f"Windows did not store the handler that was there before the hook "
+            f"through the header of the hook procedure (hook state {s[7]})"
+        )
     if int(s[7]) != BY_WINDOWS:
         return UNJUDGED, (
-            f"Windows did not take the header of the hook procedure (state {s[7]})"
+            f"FREEHOOK_READ of the first cycle returned no state of the hook (hook "
+            f"state {s[7]})"
         )
     cycles, clean, other, expected = int(s[2]), int(s[3]), int(s[5]), int(s[6])
-    if run.asked and (cycles != run.asked or expected != run.frees):
+    if cycles != run.asked or expected != run.frees:
         return UNJUDGED, (
-            f"the fixture made {cycles} cycles with {expected} expected calls, not "
-            f"{run.asked} with {run.frees}"
+            f"FREERUN.EXE reports {cycles} cycles and {expected} expected calls of "
+            f"the driver in each unload; the run asked for {run.asked} cycles and "
+            f"{run.frees} calls"
         )
     if other or clean != cycles or cycles == 0:
         return UNJUDGED, (
@@ -245,13 +302,13 @@ def judge(run: Run) -> tuple[str, str]:
         )
     if expected == 0:
         return UNJUDGED, (
-            f"{clean} of {cycles} cycles without a call of _PageFree from the driver: "
-            f"its unload frees nothing (--frees 0), so the run shows the calls of "
-            f"other code only"
+            f"{clean} of {cycles} cycles had no call of _PageFree of the driver: its "
+            f"unload frees nothing (--frees 0), so the run shows only the calls of "
+            f"other code"
         )
     return MET, (
-        f"{clean} of {cycles} cycles without a failed _PageFree: {expected} calls "
-        f"from the driver in each, none returned 0"
+        f"{clean} of {cycles} cycles had no failed _PageFree of the driver: each had "
+        f"{expected} calls of the driver, and none returned 0"
     )
 
 
@@ -263,6 +320,9 @@ def verdict(state: str, text: str, run: Run) -> str:
 
 
 def report(run: Run, out=print) -> int:
+    if run.unfinished:
+        out(verdict(UNJUDGED, run.unfinished, run))
+        return 4
     out(result_line(run))
     state, text = judge(run)
     out(verdict(state, text, run))
@@ -272,8 +332,8 @@ def report(run: Run, out=print) -> int:
 async def program(client, command: str, file: str, seconds: float) -> list[str]:
     """Starts a fixture that writes lines to a file and "done" at the end,
     and returns the lines."""
-    # The fixture writes "done" before it closes the file, so the file of
-    # the last run can still be open.
+    # FREERUN.EXE writes "done" before it closes the file, so a FREERUN.EXE
+    # that was started before can still have the file open.
     for attempt in range(20):
         try:
             await write_file(client, file, b"")
@@ -326,7 +386,10 @@ async def run_trial(args: argparse.Namespace, run: Run) -> int:
     sites = places(driver)
     hook = (ROOT / "build/fixtures/FREEHOOK.VXD").read_bytes()
     if hook.count(HEADER) != 1:
-        raise Stop("build/fixtures/FREEHOOK.VXD has no header of a hook procedure")
+        raise Stop(
+            "build/fixtures/FREEHOOK.VXD does not have exactly one header of a hook "
+            "procedure"
+        )
     client = GuestClient(
         args.guest, proto.TCP_PORT, args.secret.encode(), connect_timeout=5.0
     )
@@ -339,16 +402,16 @@ async def run_trial(args: argparse.Namespace, run: Run) -> int:
         there = await read_file(client, DIR + f"{DEVICE}.VXD")
         run.driver = hashlib.sha256(there).hexdigest()[:16]
         say(
-            f"run: {args.cycles} cycles, {args.frees} calls of _PageFree for each "
-            f"unload, daemon {path.rsplit(chr(92), 1)[-1]} ({build}), driver "
-            f"{hashlib.sha256(there).hexdigest()[:16]}"
+            f"run: {args.cycles} cycles, {args.frees} calls of the driver expected in "
+            f"each unload, daemon {path.rsplit(chr(92), 1)[-1]} ({build}), driver "
+            f"{run.driver}"
         )
         if there != driver.read_bytes():
             raise Stop(f"the driver file of the guest is not {driver}")
         say(
-            f"the driver file calls _PageFree in {len(sites)} place(s); a call of "
-            f"an unload is of the driver when it returns to the device descriptor "
-            f"block of the loaded driver plus one of: "
+            f"the driver file calls _PageFree in {len(sites)} place(s); a call made "
+            f"during an unload is of the driver when its return address is the device "
+            f"descriptor block of the loaded driver plus one of: "
             + (", ".join(f"{site:+d}" for site in sites) or "(none)")
         )
         for name in ("FREEHOOK.VXD", "FREERUN.EXE"):
@@ -360,13 +423,13 @@ async def run_trial(args: argparse.Namespace, run: Run) -> int:
         lines = await program(client, command, OUT, 120 + args.cycles * 0.2)
         for line in lines:
             say(line)
-        # The guest answers after the cycles.
+        # A check that the daemon still answers after the cycles.
         await client.ping(b"end")
         text = "\n".join(lines)
     finally:
         await client.close()
     done = parse(text)
-    done.asked, done.frees = args.cycles, args.frees
+    done.runs, done.asked, done.frees = 1, args.cycles, args.frees
     done.build, done.driver = run.build, run.driver
     return report(done, say)
 
@@ -391,9 +454,11 @@ def main() -> int:
     if not args.guest or args.cycles is None or args.frees is None:
         parser.error("--guest, --cycles and --frees are needed")
     if GuestClient is None:
-        parser.error("no mcp9x_bridge: start the tool with uv run --project bridge")
+        parser.error(
+            "mcp9x_bridge cannot be imported; start the tool with uv run --project bridge"
+        )
     if args.cycles < 1 or not 0 <= args.frees <= STORED:
-        parser.error(f"--cycles is 1 or more, --frees is 0 to {STORED}")
+        parser.error(f"--cycles must be 1 or more and --frees must be 0 to {STORED}")
     run = Run()
     try:
         return asyncio.run(run_trial(args, run))

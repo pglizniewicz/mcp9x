@@ -18,8 +18,9 @@
 #                    95 RTM to verify the import allow-list
 #   make fixtures    HANG16.EXE, HANG32.EXE, NETPROBE.EXE, MODALSRV.EXE,
 #                    TESTSRV.DLL, MODALCLI.EXE, COMPROBE.EXE,
-#                    PORTHOLD.EXE, VXDCALL.EXE, VXDLOAD.EXE, PROCMEM.EXE,
-#                    TCPPEER.EXE, FREERUN.EXE, FREEHOOK.VXD and
+#                    PORTHOLD.EXE, VXDCALL.EXE, VXDLOAD.EXE, MEMHOLD.EXE,
+#                    WRPROBE.EXE, DOS16.EXE, PROCMEM.EXE, TCPPEER.EXE,
+#                    FREERUN.EXE, FREEHOOK.VXD and
 #                    MCPPROBE.VXD in build/fixtures, and three drivers that
 #                    stop Windows in build/fixtures/hang, /fault and /exit
 #   make guestkit    build/mcp9x-kit.iso: the daemon, the driver, the
