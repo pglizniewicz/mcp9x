@@ -69,9 +69,12 @@ needed beyond those of Windows 95 retail and Windows 98 SE:
   start.
 * **Windows Me:** installs the card driver itself. Its "Enter Network
   Password" box needs Primary Network Logon = Windows Logon. Windows Me
-  powers the VM off itself: the emulator ends and `vmctl.py VM shutdown`
-  reports "no 'safe to turn off' screen"; that is a clean end. ScanDisk
-  of its `C:` after such an end found no error.
+  powers the VM off itself: the emulator ends, and `vmctl.py VM shutdown`
+  fails with "[Errno 32] Broken pipe" or with "86Box closed the
+  automation socket", or returns 0 when one of its screenshots shows the
+  "safe to turn off" screen (see "The screens of a shutdown"). Each of
+  the three is a clean end. ScanDisk of its `C:` after such an end found
+  no error.
 * **Windows 95 OSR2 Polish:** shows the same network password box as the
   retail system. It showed the Welcome window of Windows 95 after a
   start until 2026-12-22, when the check box of that window was cleared
@@ -5197,10 +5200,30 @@ elsewhere.
 
 **The screens of a shutdown.** Step 3 resets the machine when
 `tools/vmctl.py` reports the screen "It's now safe to turn off your
-computer". Measured on Windows 98 SE, five looks a second: the picture
-"Windows is shutting down" is reported as `text`, and `safe` is reported
-only for the last screen, 2.4 s after the Enter of the Shut Down dialog.
-The reset of step 3 therefore comes only when Windows has shut down.
+computer" and the emulator still runs 10 s later. Measured on Windows 98
+SE, five looks a second: the picture "Windows is shutting down" is
+reported as `text`, and `safe` is reported only for the last screen,
+2.4 s after the Enter of the Shut Down dialog. The reset of step 3
+therefore comes only when Windows has shut down.
+
+Windows Me shows that screen as well and then powers the machine off,
+which ends the emulator. In six shutdowns of that guest (2026-12-26),
+with 140 to 152 screenshots in the 2.3 to 2.6 s after the Enter, 9 to 12
+screenshots showed the screen. They showed it for 0.10 to 0.12 s, until
+the automation socket closed. The emulator process ended 0.44 to 0.46 s
+after the first of them. `vmctl.py VM shutdown` takes a screenshot every
+2 s. On this guest it usually fails: with "[Errno 32] Broken pipe" when
+the socket closed between two screenshots, and with "86Box closed the
+automation socket" when it closed during one. It returns 0 when a
+screenshot shows the screen. In the four runs of the tool on this guest
+on 2026-12-22 step 3 found that the emulator had ended, and started it.
+One run on 2026-12-26 used a step 3 that reset the machine without
+waiting. The command returned 0, and step 3 found the emulator process
+running and called `vmctl.py VM reset hard`. The emulator ended and
+nothing started it, so the run stopped with the failed check "no desktop
+after 300 s". With the wait of 10 s step 3 starts an emulator that has
+ended in that time. It also checks 3 s after a reset whether the
+emulator still runs, and starts it when it does not.
 
 **A picture of another size.** In one run on Windows 98 SE the tool
 reported no box in step 2 and printed that the screen differed from the

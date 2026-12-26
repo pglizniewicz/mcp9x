@@ -170,6 +170,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BOX86 = Path(os.environ.get("BOX86_HOME") or "~/sw/86box").expanduser()
 VMNET = BOX86 / "tools" / "vmnet.sh"
 START = BOX86 / "tools" / "start-auto.sh"
+SAFE_STAYS = 10.0   # s to wait at the "safe to turn off" screen before a reset
 
 KIT = "C:\\MCP9X"                   # the test daemon and the files of this tool
 HOME = "C:\\Program Files\\MCP9X"   # the installation under test
@@ -805,10 +806,16 @@ class Host:
             time.sleep(12.0)    # a shutdown 3 s after the wake key was ignored
         started = time.monotonic()
         code, text = self.vmctl("shutdown", timeout=260)
-        for _ in range(30):
-            if code == 0 or not self.emulator_alive():
-                break
-            time.sleep(1.0)
+        took = time.monotonic() - started
+        # A machine that powers itself off ends the emulator, and it can
+        # show the "safe to turn off" screen before that. The tool
+        # therefore waits up to SAFE_STAYS seconds before it resets a
+        # machine at that screen. It starts the emulator when the emulator
+        # has ended, before the reset or in the 3 s after it.
+        limit = time.monotonic() + (SAFE_STAYS if code == 0 else 30.0)
+        while self.emulator_alive() and time.monotonic() < limit:
+            time.sleep(0.5)
+        was_reset = False
         if self.emulator_alive():
             if code != 0:
                 self.shot("shutdown-failed")
@@ -817,10 +824,16 @@ class Host:
                 say("  left as it is, without a daemon. Look at shutdown-failed.png.")
                 self.checks.note(False, "step 3: Windows shut down")
                 raise Stop
-            say(f"  Windows shut down in {time.monotonic() - started:.0f} s; power cycle")
+            say(f"  Windows shut down in {took:.0f} s; power cycle")
             self.vmctl("reset", "hard")
-        else:
-            say("  the machine powered itself off with the shutdown; starting the VM")
+            started = time.monotonic()
+            was_reset = True
+            time.sleep(3.0)
+        if not self.emulator_alive():
+            if was_reset:
+                say("  the emulator ended after the reset; starting the VM")
+            else:
+                say("  the machine powered itself off with the shutdown; starting the VM")
             done = subprocess.run(
                 [str(START), self.vm], capture_output=True, text=True, check=False
             )
@@ -828,7 +841,7 @@ class Host:
                 say(f"  start-auto.sh failed: {done.stdout}{done.stderr}")
                 self.checks.note(False, "step 3: the VM started again")
                 raise Stop
-        started = time.monotonic()
+            started = time.monotonic()
         self.desktop(300)
         say(f"  the desktop is there {time.monotonic() - started:.0f} s after the start")
 
