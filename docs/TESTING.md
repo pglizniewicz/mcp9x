@@ -9343,11 +9343,11 @@ control builds:
 | Me | 0 of 133791744 | 0 of 3850392 | 0 | 0 of 931 |
 
 Each of these twelve runs ended with the exit status 0, and every other check
-was as expected. With the run on the Polish Windows 95 OSR2, the three lines
-are 0 for the driver `0809aad6` on the seven systems: the lines 2 and 3 with
-the file of the product, and line 1 with the test build of its source. The
-four control builds of that source ran on one system, the Polish Windows 95
-OSR2.
+was as expected. Together with the runs on the Polish Windows 95 OSR2, all
+three counts are 0 for the driver `0809aad6` on the seven systems. Lines 2
+and 3 were read with the file of the product, and line 1 was read with the
+test build of its source. The four control builds of that source ran on one
+system, the Polish Windows 95 OSR2.
 
 **Statistics.** With the driver of the product the tool also compares the RAM
 of the running system in the steps 1 and 2: a read of the driver, a read of
@@ -9368,9 +9368,9 @@ criterion and have no limit. The product runs of the series had these counts:
 | 98 SE Polish | 66772992 | 65083 in 88 | 25482 in 62 | 22664 in 55 | 4038808 | 560 in 14 | 107 in 3 | 107 in 3 |
 | Me | 133791744 | 17023 in 83 | 7824 in 59 | 5602 in 47 | 3850392 | 390 in 4 | 0 | 0 |
 
-In the runs of the table the live bytes were 0.013 % to 0.359 % of the bytes
-read in step 1. In step 2 they were 0.001 % to 1.157 % of the bytes read, in
-the 7 runs of the table and the 6 control runs of the right driver. On Windows
+In step 1 the live bytes were 0.013 % to 0.359 % of the bytes read in the runs
+of the table. In step 2 they were 0.001 % to 1.157 % of the bytes read in the
+7 runs of the table and in the 6 control runs of the right driver. On Windows
 95 retail one block of step 1 had more than 16 KB apart and got one round; it
 has 22493 of the 34330 bytes that the table has as apart in all five rounds.
 
@@ -9399,8 +9399,9 @@ lower one as a page that holds bytes of the answer. Step 2 counts the bytes
 that were compared, and its ranges overlap, so a page can have more than 4096
 of them. The figures of step 1 come from one start of each system. With the
 test build `4351d4e6` of the series, 52006 to 115053 bytes in 85 to 125 pages
-of step 1 had another value after the answer than at the moment of the copy;
-with the test build `daad8be4`, 45993 to 100573 bytes in 97 to 127 pages.
+of step 1 had another value after the answer than at the moment of the copy.
+With the test build `daad8be4` the figures were 45993 to 100573 bytes in 97 to
+127 pages.
 
 These counts do not tell a right driver from a wrong one. In step 2 the right
 driver had 0 to 13842 bytes apart in the first round (the 7 runs of the table
@@ -9450,8 +9451,8 @@ the first one, and the median time of the last tenth of the reads was less
 than twice that of the first tenth plus 1 ms, in the seven runs of the series
 with the driver `48638919` and in the seven runs with the driver `0809aad6`.
 With `0809aad6` the two medians were between 0.68 ms and 0.96 ms on five
-systems, 1.62 ms and 1.68 ms on Windows 95 retail, and 1.88 ms and 1.91 ms
-on Windows Me.
+systems. They were 1.62 ms and 1.68 ms on Windows 95 retail, and 1.88 ms and
+1.91 ms on Windows Me.
 
 ### Programs that end during a call
 
