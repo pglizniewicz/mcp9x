@@ -9345,11 +9345,11 @@ criterion and have no limit. The product runs of the series had these counts:
 | 98 SE Polish | 66772992 | 65083 in 88 | 25482 in 62 | 22664 in 55 | 4038808 | 560 in 14 | 107 in 3 | 107 in 3 |
 | Me | 133791744 | 17023 in 83 | 7824 in 59 | 5602 in 47 | 3850392 | 390 in 4 | 0 | 0 |
 
-The live bytes were 0.013 % to 0.359 % of the bytes read in step 1. In step 2
-they were 0.001 % to 1.157 % of the bytes read, in the 7 runs of the table and
-the 6 control runs of the right driver. On Windows 95 retail one block of step
-1 had more than 16 KB apart and got one round; it has 22493 of the 34330 bytes
-that the table has as apart in all five rounds.
+In the runs of the table the live bytes were 0.013 % to 0.359 % of the bytes
+read in step 1. In step 2 they were 0.001 % to 1.157 % of the bytes read, in
+the 7 runs of the table and the 6 control runs of the right driver. On Windows
+95 retail one block of step 1 had more than 16 KB apart and got one round; it
+has 22493 of the 34330 bytes that the table has as apart in all five rounds.
 
 The tool gives each page a class. One class consists of the pages that, after
 the answer was sent, hold bytes of the answer at a place other than their
@@ -9375,9 +9375,9 @@ of a page puts a piece of the answer on two pages, and the tool marks only the
 lower one as a page that holds bytes of the answer. Step 2 counts the bytes
 that were compared, and its ranges overlap, so a page can have more than 4096
 of them. The figures of step 1 come from one start of each system. With the
-test build, 52006
-to 115053 bytes in 85 to 125 pages of step 1 had another value after the
-answer than at the moment of the copy.
+test build `4351d4e6` of the series, 52006 to 115053 bytes in 85 to 125 pages
+of step 1 had another value after the answer than at the moment of the copy;
+with the test build `daad8be4`, 45993 to 100573 bytes in 97 to 127 pages.
 
 These counts do not tell a right driver from a wrong one. In step 2 the right
 driver had 0 to 13842 bytes apart in the first round (the 7 runs of the table
