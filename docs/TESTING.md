@@ -9479,12 +9479,16 @@ not promise that Windows lets a call finish before it ends the thread.
 
 ### Memory that the driver does not free
 
-`tools/memleak_run.py` has two modes. With `--loads` it loads and unloads the
-driver many times, and with `--hours` it calls the memory commands with random
-addresses and lengths. Before, after and during that, the probe driver
-`MCPPROBE.VXD` prints the counts of locked and committed pages and the linear
-address that Windows gives to a reservation. An area that the driver does not
-free changes that address.
+In the runs of this section `tools/memleak_run.py` had two modes. With
+`--loads` it loaded and unloaded the driver many times, and with `--hours` it
+called the memory commands with random addresses and lengths. Before, after and
+during that, the probe driver `MCPPROBE.VXD` printed the counts of locked and
+committed pages and the linear address that Windows gave to a reservation. An
+area that the driver does not free changes that address. The criteria of this
+section and of the section "Memory that a load and unload of the driver adds"
+applied until 2026-12-25. The section "The memory criteria of 2026-12-25"
+states the criteria that apply from that day, describes the tool that was used
+for them and gives their runs.
 
 The controls show what the criterion can detect. A driver that does not free
 its memory at the unload left 3797 locked pages after 1000 loads on Windows 95
@@ -9536,9 +9540,10 @@ the two halves:
 | 98 SE, first run | 61 and 193 | 0 and 15 | changed in the first half |
 | 98 SE, second run | 18 and 105 | 2 and 17 | changed in the first half |
 
-The criterion, one address and at most 64 locked and 64 committed pages more at
-the end, was met on Windows 95 OSR2 and not on Windows 98 SE. A page that the
-driver does not free would add 2000 pages in each half.
+The criterion of these runs was one address and at most 64 locked and 64
+committed pages more at the end. It was met on Windows 95 OSR2 and not on
+Windows 98 SE. A page that the driver does not free would add 2000 pages in
+each half.
 
 **Calls.** In each run the daemon called the memory commands for 1.5 hours,
 about a million times, with a reading every 10 minutes. The criterion was: one
@@ -9678,24 +9683,24 @@ Windows (`cpgLocked`, `cpgCommit`):
   each run with 2000 loads in each half. Nothing below these counters was read,
   so the runs do not show which heap or which allocation of the memory manager
   holds the pages that a load and unload adds.
-* The tool ends with the exit status 1 when the address of the reservation is
-  not the same at all readings after the first, or when the locked or the
-  committed pages by the probe grew by more than 64 from the second reading to
-  the last. Runs with 1, 10 and 100 loads in each half were made as well. Of
-  the 15 runs 9 ended with the exit status 1, 2 of them with the skeleton. In
-  all 9 the address of the reservation changed. In 5 of the 9, one of them with
-  the skeleton, the pages by the probe also grew by more than 64. By the
-  counters of Windows only one run grew by more than 64 pages: the run with the
-  driver with the sector writes and 1 load in each half, which grew by 61
-  locked and 177 committed pages in the first half. 51 of these locked pages
-  were in the disk cache. In the three runs with 2000 loads in each half only
-  the address was not as expected; it changed in the second half, by 4, 4 and
-  11 pages.
-* In 6 of the 15 runs the count of the probe driver, which the tool compares
+* In these runs the tool ended with the exit status 1 when the address of the
+  reservation was not the same at all readings after the first, or when the
+  locked or the committed pages by the probe had grown by more than 64 from the
+  second reading to the last. Runs with 1, 10 and 100 loads in each half were
+  made as well. Of the 15 runs 9 ended with the exit status 1, 2 of them with
+  the skeleton. In all 9 the address of the reservation changed. In 5 of the 9,
+  one of them with the skeleton, the pages by the probe also grew by more than
+  64. By the counters of Windows only one run grew by more than 64 pages: the
+  run with the driver with the sector writes and 1 load in each half, which
+  grew by 61 locked and 177 committed pages in the first half. 51 of these
+  locked pages were in the disk cache. In the three runs with 2000 loads in
+  each half only the address was not as expected; it changed in the second
+  half, by 4, 4 and 11 pages.
+* In 6 of the 15 runs the count of the probe driver, which the tool compared
   with its limit, grew far more in the first half than the counters of Windows
   between the same two readings. In one of them the probe counted a growth of
   42 locked and 94 committed pages, and the counters of Windows showed 4 and
-  11. In that run, at the second reading, from which the tool computes the
+  11. In that run, at the second reading, from which the tool computed the
   growth, the probe counted 4780 locked pages, and `cpgLocked`, read up to
   about a second later, showed 4817; at the next reading the two counts were
   4822 and 4821. In the 6 runs the probe is 6 to 37 pages below `cpgLocked` at
@@ -9730,6 +9735,197 @@ Windows (`cpgLocked`, `cpgCommit`):
   a low second reading, the first half added 42 and 94, 17 and 96, and 19 and
   97 pages by the probe, and 4 and 11, 1 and 8, and 4 and 12 by the counters of
   Windows.
+
+### The memory criteria of 2026-12-25
+
+These are the criteria that the user set on 2026-12-25 for the memory that the
+sections "Memory that the driver does not free" and "Memory that a load and
+unload of the driver adds" examine. The address of the reservation of the probe
+driver is not a criterion of this section. Windows can change it during a
+series of loads, even with the skeleton driver. It can also change between two
+readings of a run that loads only the probe driver, which takes the readings.
+Each run is compared with a reference run on the same guest, and no fixed limit
+of 64 pages applies:
+
+* **Loads** (Windows 98 SE). No `_PageFree` of the driver fails in any of 4000
+  loads and unloads, and `cpgCommit` and `cpgSwap` grow by at most 16 pages
+  more than in 4000 loads of the skeleton driver, which has no memory of its
+  own. A driver that does not free a page must fail the comparison.
+* **Calls** (Windows 95 retail and Windows 98 SE). In 1.5 hours of calls of the
+  memory commands the private pages of the two processes of the daemon do not
+  grow after the warm-up, and the locked pages (`cpgLocked`) grow by at most
+  16 pages more than in a `SYS_PING` run of the same length. The user's
+  criterion names a `SYS_PING` run with the same volume of data; "Calls" below
+  describes how the runs of this section differ from that.
+
+The runs of the product in this section were made on 2026-12-26 with the
+release build of the daemon of commit `a8280d1` (`3f1b248e`) and the driver
+`0809aad6`, each from a new start of Windows from the saved state. The skeleton
+driver and the control builds are named where they are used.
+
+**The tool.** A run of `tools/memleak_run.py` takes a first reading, sends
+`SYS_PING` with data for 30 s as a warm-up, waits 15 s, takes a reading, waits
+again and takes the base reading. With `--warm-calls` the warm-up consists of
+the calls of the run. After the work the tool waits once more and takes the
+last reading, and with `--hours` it also takes one every 10 minutes, or as
+often as `--every` specifies. The growth of a counter is its value at the last
+reading minus its value at the base reading, so pages that the first messages
+of a run add are not counted. A reading consists of the line that the probe
+driver prints, the counters of the memory manager under
+`HKEY_DYN_DATA\PerfStats`, the committed private pages of the processes of the
+daemon as `PROCMEM.EXE` reports them, and with `--hours` the address of the
+window of `MCP9X.VXD`, which the probe driver reads from the loaded driver.
+With `--traffic calls` and `--trace FILE` the tool stores the lengths of the
+request and of the response of every call. With `--traffic ping` it sends one
+`SYS_PING` for each of these calls, and the payload of the ping is as long as
+the longer of the two, and at most as long as the largest payload that the
+daemon takes. With `--traffic tcp` it sends `TCPPEER.EXE`, a program without
+code of MCP9X, a message as long as the request, and the program answers with a
+message as long as the response. A run with `--traffic ping` or `--traffic tcp`
+does not send message *i* of *N* before the fraction *i* / *N* of the time has
+passed, and it sends fewer than *N* messages when it is slower than the calls
+were. `--compare OUTPUT --reference OUTPUT` judges a run against its reference
+run. Without a reference the tool prints "not compared" for the conditions that
+need one, and these lines do not change the exit status, so an exit status of 0
+does not show that they were met.
+
+**Loads.** `VXDLOAD.EXE` loaded and unloaded each driver 4000 times on Windows
+98 SE, with the daemon at `Driver=0`:
+
+| Driver | Loads as expected | `cpgCommit` | `cpgSwap` | Above the skeleton: `cpgCommit`, `cpgSwap` |
+| :--- | ---: | ---: | ---: | :--- |
+| skeleton (`2871f499`) | 4000 of 4000 | +31 | +31 | reference |
+| driver `0809aad6` | 4000 of 4000 | +31 | +31 | +0, +0 |
+| control: no `pages_free()` in `disk_exit()` (`815d080e`) | 4000 of 4000 | +4055 | +34 | +4024, +3 |
+| control: a page that can be swapped and is not freed (`1df46958`) | 4000 of 4000 | +4056 | +4034 | +4025, +4003 |
+
+The driver `0809aad6` added the same 31 pages as the skeleton. The first
+control driver keeps one locked page of the system at each unload. With it
+`cpgCommit` grew by 4024 pages more than with the skeleton, so it failed that
+comparison, and it passed that of `cpgSwap`, because its page is not counted
+there (`cpgOther` grew by 4021). The second control driver commits one page
+that can be swapped at each load and does not free it. It failed both
+comparisons, so each of the two comparisons has a control driver that fails it.
+
+**A `_PageFree` that fails.** When `MCP9X.VXD` is unloaded, it does not keep
+the results of its calls of `_PageFree`, so the count of `VXDLOAD.EXE` does not
+show a free that fails. The fixture `FREEHOOK.VXD` (`src/fixtures/freehook.h`)
+hooks the service `_PageFree` while it is loaded and stores the return address,
+the handle and the result of the first 32 calls of each unload. `FREERUN.EXE`
+loads the fixture and then loads and unloads the driver, and
+`tools/pagefree_run.py` judges the output of `FREERUN.EXE`. A call counts as a
+call of the driver when its return address is the device descriptor block of
+the loaded driver plus the offset that one of the calls of `_PageFree` has from
+that block in the driver file. An unload of the driver `0809aad6` makes 3 such
+calls: `mem_exit()` frees the window and a buffer, and `disk_exit()` frees a
+buffer. A cycle is failed when a call of the driver returned 0. It is clean
+when it is not failed, the load and the unload gave the four results of
+`CreateFileA` that `VXDLOAD.EXE` expects, both requests to the fixture
+succeeded, the fixture found the block and stored every call of the unload, and
+the number of calls of the driver is the number that is given for the run
+(`--frees`, 3 for this driver). The verdict is "NOT met" when some cycle is
+failed. It is "met" when every cycle is clean, the run has the number of cycles
+that was asked for, `--frees` is 1 or more, the hook was in the state described
+below, and the fixture was unloaded at the end. In every other case it is "not
+judged", for example when a cycle has another number of calls. A control driver
+(`51cc8f9a`) frees the window a second time in `mem_exit()`, so its unload
+makes 4 calls, and the added one, the second of the four, returns 0. The hook
+needs no change in the driver, so the driver under test is the driver of the
+product; the fixture is a test driver that is loaded beside it.
+
+On Windows 98 SE, with the daemon at `Driver=0` and the fixture built from
+commit `3d6d7fe`:
+
+| Driver | Cycles | Clean, failed, other | Calls of `_PageFree` of the driver | Calls that returned 0 | Verdict |
+| :--- | ---: | :--- | ---: | ---: | :--- |
+| driver `0809aad6` | 4000 | 4000, 0, 0 | 12000 | 0 | met |
+| control (`51cc8f9a`) | 4000 | 0, 4000, 0 | 16000 | 4000 | NOT met |
+
+In both runs the fixture was loaded before the first cycle and unloaded after
+the last one, and no other code called `_PageFree` during an unload. In the
+first cycle of each run the output showed that the hook was in the state that
+the tool needs for the verdict "met": Windows had stored the earlier handler of
+the service through the header of the hook procedure. Trials on the Polish
+Windows 98 SE, with 200 and with 4000 cycles, gave the same two verdicts.
+
+**Calls.** Each run lasted 1.5 hours and had 12 readings, among them one every
+10 minutes during the work. The run with the calls stored the lengths of its
+calls, and the `SYS_PING` run and the run with `TCPPEER.EXE` then sent messages
+whose lengths were taken from these. The driver was loaded in all three runs,
+but only the run with the calls used its memory commands during the work. The
+table gives the growth from the base reading to the last one:
+
+| System | Run | Messages | Bytes to the guest and from it | Private pages of the two processes of the daemon | `cpgLocked` | Locked pages outside the disk cache | `cpgCommit` |
+| :--- | :--- | ---: | :--- | :--- | ---: | ---: | ---: |
+| 95 retail | calls | 1017156 | 34991046 and 4284329433 | +0 and +0 | +0 | +0 | +0 |
+| 95 retail | `SYS_PING` | 633570 | 2673000783 and 2673000783 | +0 and +0 | +17 | +17 | +17 |
+| 95 retail | `TCPPEER.EXE` | 1017140 | 34990519 and 4284262176 | +0 and +0 | +0 | +0 | +0 |
+| 98 SE | calls | 1174039 | 40390322 and 4774543031 | +0 and +0 | +56 | +55 | +38 |
+| 98 SE | `SYS_PING` | 694787 | 2825198918 and 2825198918 | +0 and +0 | +92 | +91 | +76 |
+| 98 SE | `TCPPEER.EXE` | 1174030 | 40390025 and 4774450065 | +0 and +0 | +48 | +47 | +31 |
+
+* Both conditions were met on both systems. The two processes of the daemon had
+  699 and 1104 private pages on Windows 95 retail and 765 and 1188 on Windows
+  98 SE, at the base reading and at every later one. `cpgLocked` grew by
+  17 pages less with the calls than with `SYS_PING` on Windows 95 retail and by
+  36 pages less on Windows 98 SE; the limit is 16 pages more.
+* The `SYS_PING` runs did not have the volume of data of the calls, which the
+  user's criterion names. The response to a ping has the payload of the
+  request, so each ping carried the larger of the two lengths of its call in
+  both directions. The pings were also slower than the calls, and the two
+  `SYS_PING` runs sent 62 % (Windows 95 retail) and 59 % (Windows 98 SE) of the
+  number of messages that the runs with the calls sent. The `SYS_PING` runs
+  sent 70 to 76 times as many bytes to the guest as the calls and received 59 %
+  to 62 % of the bytes of the calls. In both directions together they moved
+  5.35 GB (Windows 95 retail) and 5.65 GB (Windows 98 SE), against 4.32 GB and
+  4.81 GB of the calls. The runs with `TCPPEER.EXE` sent all but 16 of the
+  messages of the calls on Windows 95 retail and all but 9 on Windows 98 SE,
+  with their lengths in each direction. With that run as the reference,
+  `cpgLocked` grew with the calls by 0 pages more on Windows 95 retail and by
+  8 pages more on Windows 98 SE, which is also within the limit of 16 pages.
+* On Windows 95 retail no counter of locked or committed pages differed between
+  the base reading and the last one in the run with the calls and in the run
+  with `TCPPEER.EXE`. In the `SYS_PING` run 15 of the 17 pages were added
+  between the reading 10 minutes after the base reading and the reading
+  20 minutes after it, and after that `cpgLocked` stayed within 2825 to 2828.
+* On Windows 98 SE the locked pages outside the disk cache grew at every
+  reading of the run with the calls. In the `SYS_PING` run and in the run with
+  `TCPPEER.EXE` they grew over the whole run, but some readings, the last one
+  among them, were lower than the preceding reading. At the base reading and
+  the nine after it the run with the calls had 907, 927, 929, 935, 937, 945,
+  952, 954, 960 and 962 such pages, the `SYS_PING` run had 911, 937, 962, 961,
+  968, 982, 990, 979, 1013 and 1002, and the run with `TCPPEER.EXE` had 917,
+  929, 933, 938, 949, 948, 946, 956, 965 and 964. `cpgOther` grew by 42, by 78
+  and by 34 pages, and `cpgSwap` decreased by 4, by 2 and by 3. During the work
+  of the run with `TCPPEER.EXE` the tool sent the daemon only the requests of
+  the readings, and the growth was 47 pages, against 55 with the calls. The
+  private pages of the daemon did not change in any run, and those of
+  `TCPPEER.EXE` (411) did not change in its run, which suggests that the locked
+  pages that were added are not in the private memory of these processes. Which
+  component of Windows holds them was not measured.
+* The window of `MCP9X.VXD` had the same address in all 12 readings of each
+  run.
+
+**Controls of the conditions on a guest.** The user set three conditions on
+2026-12-25 for the 24-hour run that `PLAN.md` names as a part of the exit of
+Phase 4: the window of the driver has one address in all readings, the private
+pages of the two processes of the daemon do not grow after the warm-up, and the
+locked pages outside the disk cache grow by at most 16 pages more than in the
+`SYS_PING` run of 1.5 hours on the same guest. This section reports no result
+of a 24-hour run. The tool judges the three conditions with `--soak`, and each
+has a control on the Polish Windows 98 SE. Three runs of 10 minutes, with the
+calls as the warm-up and a reading every 2 minutes, had the limit +47 for the
+locked pages, which is 16 pages more than the growth of 31 pages in a
+`SYS_PING` run of 10 minutes of 2026-12-25 with the debug build of the daemon
+(`89c8f11f`). In the first, a control build of the daemon (`e0a0052c`) that
+keeps one page at every 256th memory command failed only the condition on the
+private pages (+472). In the second, a control driver (`60cc4e4f`) that keeps
+one fixed page at every 256th mapping failed only the condition on the locked
+pages (+511). In the third, the run with the files of commit `a8280d1` met the
+three conditions (+8 locked pages). A control driver (`5b2d217f`) that takes a
+second window at its 5000th mapping failed the condition on the address in a
+run of 72 s on 2026-12-25, with a release build of the daemon of an earlier
+commit (`17fe9f10`).
 
 ### The protections and their controls
 
