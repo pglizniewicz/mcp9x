@@ -9454,6 +9454,80 @@ With `0809aad6` the two medians were between 0.68 ms and 0.96 ms on five
 systems. They were 1.62 ms and 1.68 ms on Windows 95 retail, and 1.88 ms and
 1.91 ms on Windows Me.
 
+### The memory of the system against pattern pages (2026-12-27)
+
+Step 4 of `tools/physmem_run.py` compares the command for the memory of the
+system with the emulator at 400 places of 64 bytes, and its count is a
+statistic ("The steps 4 and 5" above). No read of that command in `tests/live`
+crosses a page boundary. On 2026-12-26 the user decided that the path of this
+command does not stay without a test of its accuracy and without a control, and
+asked for a comparison without a tolerance: reads over page boundaries in a
+buffer of several pages whose content is known, a check of the refusal at a
+page without memory, and a control build of the driver with a deliberate error
+in the page or in the offset.
+
+`tools/kernread_run.py` makes that comparison. The test driver `KERNPAT.VXD`
+(`src/fixtures/kernpat.h`) reserves 10 pages in the arena of the system,
+commits, for the pages 1 to 8, memory that Windows never pages out, and fills
+each of these 8 pages with a pattern of its own; the pages 0 and 9 have no
+memory. `KERNHOLD.EXE` loads the test driver and keeps it loaded until the tool
+has made its reads. The driver under test is the driver of the product, which
+the daemon has loaded (`Driver=1`); the test driver is loaded beside it. The
+tool makes 405 reads inside the 8 pattern pages, which ask for 3053195 bytes
+together, and compares every byte with the pattern:
+
+* the 8 pages in one read, as the first read and as the last one;
+* 67 reads that begin 1 to 4097 bytes before one of the 7 page boundaries
+  inside the pattern and end 1 to 4097 bytes after it;
+* 20 reads that do not begin at a page boundary: 8 of them end at the last byte
+  of the pattern, and 12 begin at the offset FFEh of the pattern and are 1 to
+  12289 bytes long;
+* 16 reads of 1 byte: the first and the last byte of the pattern, and the byte
+  before and the byte after each boundary;
+* 300 reads whose start and length come from a random generator with a fixed
+  seed.
+
+Besides these 405 reads, the tool makes 7 reads that touch a page without
+memory; some of the 7 also touch pattern pages. The daemon must answer each of
+the 7 with `E_VXD`, and none may return data. The tool also makes 4 reads that
+begin or end next to a page without memory, and these must return the pattern.
+The verdict is "met" when each of the 405 reads returned data, no byte differs,
+the 7 reads are refused and the 4 reads return the pattern. It is "not judged",
+among other cases, when the output does not show that `KERNHOLD.EXE` kept the
+test driver loaded until the tool had made its last read. The docstring of the
+tool lists the reads and the rules.
+
+The runs were made on 2026-12-27 with the release build of the daemon
+(`3f1b248e`) and the tool and the fixtures of commit `aecf1de`, each from a new
+start of Windows from the saved state:
+
+| Driver | Systems | Differing bytes | Reads with a differing byte | Reads of the 405 that returned `E_VXD` | Reads that touch a page without memory: returned `E_VXD`, returned data | Verdict |
+| :--- | :--- | ---: | ---: | ---: | :--- | :--- |
+| driver `0809aad6` | each of the seven | 0 | 0 | 0 | 7, 0 | met |
+| control K1 (`47148322`) | Windows 95 retail, Windows 98 SE | 704526 | 163 | 148 | 7, 0 | NOT met |
+| control K2 (`239aafc4`) | Windows 95 retail, Windows 98 SE | 2429997 | 313 | 0 | 5, 2 | NOT met |
+
+In every run the 4 reads next to a page without memory returned the pattern,
+and every refused read of a page without memory had the code 998 of the driver,
+which `user_lock()` returns for such a page. The two control drivers were built
+outside the tree from the source of the driver `0809aad6`, each with one
+changed line in the loop of `mem_kern_read()` (`src/vxd/mem.c`), which copies a
+read page by page. After each part of a read, control K1 adds the size of a
+page to the address, where the driver adds the length of the part, and control
+K2 does not change the address. Both check each part at the address that they
+copy it from. Control K2 copies every part of a read from the address of the
+first part, so it does not check the later pages of the read. Each control
+driver had the same counts on the two systems; the pattern and the seed are
+fixed. With control K2, the 2 of the 7 reads that begin in a pattern page
+returned data: the read of 2 bytes from the last pattern byte and the read of
+4097 bytes from the start of the last pattern page. The 5 that begin in a page
+without memory were refused. Before these runs, trials on the Polish Windows 98
+SE gave the same three verdicts and the same counts.
+
+The comparison does not cover a page that Windows has paged out, because
+Windows never pages out the pattern pages, and of the arena of the system it
+covers only the reservation of the test driver.
+
 ### Programs that end during a call
 
 In `test_a_program_that_is_ended_during_a_call` a program reads in a loop while
@@ -9852,6 +9926,57 @@ the tool needs for the verdict "met": Windows had stored the earlier handler of
 the service through the header of the hook procedure. Trials on the Polish
 Windows 98 SE, with 200 and with 4000 cycles, gave the same two verdicts.
 
+**The calls for the window.** The rules above do not tell which memory a call
+of the driver frees. Under these rules, a driver that does not free its window
+meets the criterion when the run is told to expect 2 calls of the driver in
+each cycle (`--frees 2`), which is the number that such a driver makes. On
+2026-12-26 the user therefore set two conditions for the hook as evidence:
+exactly 4000 of 4000 observed calls of `_PageFree` for the window of an
+unchanged `MCP9X.VXD` have a result other than 0, and the count detects a
+control driver that leaves the call out or passes a wrong handle.
+
+The driver keeps the address of its window in a variable, and that address is
+the handle that `mem_exit()` passes to `_PageFree`. With the map file of the
+driver, `tools/pagefree_run.py` finds the place in the code of the driver file
+that holds the address of the variable, as `tools/memleak_run.py` does.
+`FREERUN.EXE` then also loads the probe driver `MCPPROBE.VXD` and reads the
+variable before each unload. A stored call of the driver is a call for the
+window when its handle is the address that was read. A cycle in which the
+address was read counts as failed unless exactly one stored call of the driver
+is for the window, and a cycle in which the address was not read is never
+clean. The verdict "met" then also requires that the address was read in every
+cycle and that each cycle has exactly one call for the window. With
+`--no-window` the tool applies only the rules that precede "The calls for the
+window", as in the runs of 2026-12-26.
+
+The following runs of 4000 cycles each were made on Windows 98 SE on
+2026-12-27, with the daemon at `Driver=0`, the release build of the daemon
+(`3f1b248e`) and the tool and the fixtures of commit `aecf1de`:
+
+| Driver | `--frees` | Clean, failed, other | Calls of `_PageFree` by the driver, and how many of them returned 0 | Cycles with exactly one call for the window | Calls for the window, and how many of them returned 0 | Verdict |
+| :--- | ---: | :--- | :--- | ---: | :--- | :--- |
+| driver `0809aad6` | 3 | 4000, 0, 0 | 12000, 0 | 4000 | 4000, 0 | met |
+| control: the window is freed twice (`51cc8f9a`) | 4 | 0, 4000, 0 | 16000, 4000 | 0 | 8000, 4000 | NOT met |
+| control: the window is not freed (`c095320b`) | 2 | 0, 4000, 0 | 8000, 0 | 0 | 0, 0 | NOT met |
+| the same control, with `--no-window` | 2 | 4000, 0, 0 | 8000, 0 | not counted | not counted | met |
+
+The address of the window was read in all 4000 cycles of each of the first
+three runs. The fourth run shows what the count for the window adds: without
+that count, the run of the driver that does not free its window had the verdict
+"met". In that run other code called `_PageFree` 2 times during the unloads,
+and neither call returned 0; in the other three runs no other code called it
+during an unload. In the four runs the fixture was loaded before the first
+cycle and unloaded after the last one, and the hook was in the state that the
+tool needs for the verdict "met". Before these runs, trials with 200 cycles on
+the Polish Windows 98 SE gave the verdicts of the first three rows.
+
+The user also asked that the hook not disturb the comparison of `cpgCommit` and
+`cpgSwap` under "Loads" by being present on only one side of the comparison. It
+was on neither side: the saved state of the guest has neither `FREEHOOK.VXD`
+nor `FREERUN.EXE`, the tool that made the four runs of the table under "Loads"
+puts neither file on the guest, and no file of those runs names them.
+`MCPPROBE.VXD`, which takes the readings, was loaded in all four of those runs.
+
 **Calls.** Each run lasted 1.5 hours and had 12 readings, among them one every
 10 minutes during the work. The run with the calls stored the lengths of its
 calls, and the `SYS_PING` run and the run with `TCPPEER.EXE` then sent messages
@@ -9920,21 +10045,21 @@ table gives the growth from the base reading to the last one:
 Phase 4: the window of the driver has one address in all readings, the private
 pages of the two processes of the daemon do not grow after the warm-up, and the
 locked pages outside the disk cache grow by at most 16 pages more than in the
-`SYS_PING` run of 1.5 hours on the same guest. This section reports no result
-of a 24-hour run. The tool judges the three conditions with `--soak`, and each
-has a control on the Polish Windows 98 SE. Three runs of 10 minutes, with the
-calls as the warm-up and a reading every 2 minutes, had the limit +47 for the
-locked pages, which is 16 pages more than the growth of 31 pages in a
-`SYS_PING` run of 10 minutes of 2026-12-25 with the debug build of the daemon
-(`89c8f11f`). In the first, a control build of the daemon (`e0a0052c`) that
-keeps one page at every 256th memory command failed only the condition on the
-private pages (+472). In the second, a control driver (`60cc4e4f`) that keeps
-one fixed page at every 256th mapping failed only the condition on the locked
-pages (+511). In the third, the run with the files of commit `a8280d1` met the
-three conditions (+8 locked pages). A control driver (`5b2d217f`) that takes a
-second window at its 5000th mapping failed the condition on the address in a
-run of 72 s on 2026-12-25, with a release build of the daemon of an earlier
-commit (`17fe9f10`).
+`SYS_PING` run of 1.5 hours on the same guest. The results of the two 24-hour
+runs are in "Phase 4: the exit runs on the seven systems". The tool judges the
+three conditions with `--soak`, and each has a control on the Polish
+Windows 98 SE. Three runs of 10 minutes, with the calls as the warm-up and a
+reading every 2 minutes, had the limit +47 for the locked pages, which is
+16 pages more than the growth of 31 pages in a `SYS_PING` run of 10 minutes of
+2026-12-25 with the debug build of the daemon (`89c8f11f`). In the first, a
+control build of the daemon (`e0a0052c`) that keeps one page at every 256th
+memory command failed only the condition on the private pages (+472). In the
+second, a control driver (`60cc4e4f`) that keeps one fixed page at every 256th
+mapping failed only the condition on the locked pages (+511). In the third, the
+run with the files of commit `a8280d1` met the three conditions (+8 locked
+pages). A control driver (`5b2d217f`) that takes a second window at its 5000th
+mapping failed the condition on the address in a run of 72 s on 2026-12-25,
+with a release build of the daemon of an earlier commit (`17fe9f10`).
 
 ### The protections and their controls
 
@@ -11118,3 +11243,238 @@ hangs. In the run of
 2026-12-25 Win+R opened no Run dialog, so the three typed commands would not
 have run there; the card, the counters and the screens do not depend on the
 guest.
+
+## Phase 4: the exit runs on the seven systems (2026-12-26 and 2026-12-27)
+
+On 2026-12-25 the user ordered, as a step of the exit of Phase 4, runs of
+`tools/install_check.py` and of `tests/live` on the seven systems of the bench
+in both profiles, and a run of 24 hours on each of Windows 95 retail and
+Windows 98 SE. The systems are the six of the full test set (`PLAN.md`,
+section 8) and the Polish Windows 95 OSR2. This chapter records these runs.
+
+**The files.** The tree of commit `a8280d1` was built once, and the 13 host
+gates passed on it. Every run used the files built in that tree: the release
+build of the daemon (`3f1b248e`), the debug build (`9d78cd36`) and the driver
+`MCP9X.VXD` (`0809aad6`). One file of the tree was replaced after the gates and
+before the runs: `tools/install_check.py` was the file of commit `0bd3faa`,
+whose step 3 waits at the "safe to turn off" screen ("The screens of a
+shutdown"). No other file of the tree was changed.
+
+**The runs with the debug build.** Each system had two runs, 14 in all. Each
+run started the guest from its saved state and restored that state at its end.
+
+* With the driver: the debug build of the daemon, `tests/guest/MCP9X.INI`
+  (`Driver=1`) and the driver were put on the guest. `tests/live` ran in two
+  calls of pytest, with a press of Shift before each ("The suspend of Windows
+  95 retail during a run"). Before the first call and after the second one the
+  hello of the daemon had `CAP_VXD_DYNAMIC`, the last line of the daemon's log
+  about the driver was "driver: loaded by the daemon, interface 0x8751A325",
+  and the file `MCP9X.VXD` in the directory of the daemon was equal to the file
+  of the build.
+* Without the driver: `tools/install_check.py` ran first, and it used the
+  release build. Then the debug build was put on the guest without the driver,
+  and `tests/live` ran in the same two calls. Before the first call and after
+  the second one the hello had no `CAP_VXD_DYNAMIC`, and the last line of the
+  log about the driver was "driver: none, MCP9X.INI does not have Driver=1". In
+  the runs without the driver as well, the tests of `test_driver.py` put the
+  driver on the guest between these two readings of the hello and of the log,
+  loaded it, and then restored the files of the guest.
+
+After the tests each run sent `SYS_HEALTH`, and each answer had no flag set.
+`tests/live` has 367 tests:
+
+| System | `tests/live` with the driver | `tools/install_check.py` | `tests/live` without the driver |
+| :--- | :--- | :--- | :--- |
+| Windows 95 retail | 351 passed, 16 skipped | 124 checks, 0 failed | 333 passed, 34 skipped |
+| Windows 95 OSR2 | 351 passed, 16 skipped | 124 checks, 0 failed | 333 passed, 34 skipped |
+| Windows 95 OSR2, Polish | 351 passed, 16 skipped | 124 checks, 0 failed | 333 passed, 34 skipped |
+| Windows 98 | 359 passed, 8 skipped | 120 checks, 0 failed | 341 passed, 26 skipped |
+| Windows 98 SE | 364 passed, 3 skipped | 120 checks, 0 failed | 346 passed, 21 skipped |
+| Windows 98 SE, Polish | 364 passed, 3 skipped | 120 checks, 0 failed | 346 passed, 21 skipped |
+| Windows Me | 363 passed, 4 skipped | 120 checks, 0 failed | 345 passed, 22 skipped |
+
+No test failed and none ended with an error, and no run was repeated. The
+expected numbers of passed and skipped tests of each run were written down
+before the runs, and every run matched them.
+
+**The skipped tests.** With the driver 3 tests were skipped on every system:
+the long test of `test_com.py`, which needs `--long-tests`; a test of
+`test_proc.py` that needs a daemon without the write class `procmem`; and the
+test of `test_sys.py` which checks that a daemon without the driver refuses a
+well-formed request for a hard reset. The last of the three is skipped because
+a daemon with the driver would carry the request out. The other skips depend on
+the system. On each of the three Windows 95 systems 13 more tests were skipped,
+because four COM objects are not registered there. On Windows 98, 5 tests that
+end a COM server process with `PROC_KILL` were skipped. On Windows Me 1 test
+was skipped ("the id of File > New > Folder of Windows Me is not known").
+Without the driver the test of the refused hard reset ran, and 19 tests that
+need a daemon with the driver loaded were skipped: 10 of `test_disk.py`, 4 of
+`test_ioseq.py` and 5 of `test_mem.py`. With the driver no test of these three
+files was skipped.
+
+**The restarts of Windows by the install tool.** Step 3 of
+`tools/install_check.py` shuts Windows down and starts it again. On six systems
+the shutdown command of the tool returned after 7 to 10 s with the "safe to
+turn off" screen, and the tool reset the machine and continued 41 to 57 s after
+the reset. Windows Me powered the machine off, and the tool started the
+emulator and continued 47 s after that start. These times include the 20 s that
+the tool waits after it has seen the desktop. Step 9 restarts Windows through
+`SYS_RESET`. On the seven systems the daemon answered 22 to 40 s after the
+request, so the record of the machine for a failed step 9 ("A restart of step 9
+that did not complete, and the record of the machine") was not taken.
+
+**The runs with the release build.** `tests/live` also ran against the release
+build of the daemon, with the driver and without it: two more runs on each
+system, with the same files. On five systems they were made on 2026-12-26,
+after the 14 runs above. On Windows 95 retail and on Windows 98 SE they were
+made on 2026-12-27, after the runs of 24 hours, which used these two guests.
+Each of these runs put the release build on the guest instead of the debug
+build, and it did not run the install tool. With the driver, a run started the
+tests only when the hello had `CAP_HARD_RESET`, because the test of the refused
+hard reset is skipped when the hello has that capability. In no run did the
+hello have `CAP_DEBUG`.
+
+| System | release build with the driver | release build without the driver |
+| :--- | :--- | :--- |
+| Windows 95 retail | 301 passed, 66 skipped | 283 passed, 84 skipped |
+| Windows 95 OSR2 | 301 passed, 66 skipped | 283 passed, 84 skipped |
+| Windows 95 OSR2, Polish | 301 passed, 66 skipped | 283 passed, 84 skipped |
+| Windows 98 | 311 passed, 56 skipped | 293 passed, 74 skipped |
+| Windows 98 SE | 314 passed, 53 skipped | 296 passed, 71 skipped |
+| Windows 98 SE, Polish | 314 passed, 53 skipped | 296 passed, 71 skipped |
+| Windows Me | 313 passed, 54 skipped | 295 passed, 72 skipped |
+
+No test failed and none ended with an error, and `SYS_HEALTH` after the tests
+had no flag set. The first of these runs, on the Polish Windows 98 SE with the
+driver, was a trial, and its numbers of passed and skipped tests were not
+predicted. The numbers of the other 13 runs were written down after the trial
+and before these runs, and each of the 13 runs had them. In the runs with the
+release build 50 tests were skipped with "the daemon is not a debug build (no
+CAP_DEBUG)": 7 of `test_com.py`, 21 of `test_driver.py`, 11 of `test_jobs.py`
+and 11 of `test_sys.py`. On Windows 98 two of the 50 are also among the 5 tests
+that are skipped on that system with either build. The other skips are those of
+the runs with the debug build. With the driver no test of `test_disk.py`,
+`test_ioseq.py` or `test_mem.py` was skipped. Without the driver, the log of
+the daemon has no line "driver: loaded" in any run. The 21 tests are all the
+tests of `test_driver.py`, so the driver was never loaded in these runs, unlike
+in the runs without the driver with the debug build.
+
+**The runs of 24 hours.** `PLAN.md` names as a part of the exit of Phase 4 a
+soak of 24 hours of repeated physical reads with no linear address growth. The
+user set three conditions for that run on 2026-12-25 ("The memory criteria of
+2026-12-25", "Controls of the conditions on a guest"): the window of the driver
+has one address in all readings, the private pages of the two processes of the
+daemon do not grow after the warm-up, and the locked pages outside the disk
+cache grow by at most 16 pages more than in the `SYS_PING` run of 1.5 hours on
+the same guest. In that run the locked pages outside the disk cache had grown
+by 17 pages on Windows 95 retail and by 91 pages on Windows 98 SE, so the
+limits, which were written down before the runs, were 33 and 107 pages.
+
+Each of the two runs started Windows once from the saved state, with the
+release build of the daemon (`3f1b248e`) and the driver `0809aad6`.
+`tools/memleak_run.py` sent the calls of the memory commands for 30 s as the
+warm-up and then for 24 hours, and it took a reading every 15 minutes:
+99 readings, of which 96 are after the base reading. Three of four calls read
+RAM or ROM with random addresses and lengths; the others read memory of the
+system, write the 16 bytes at 4F0h, or ask for device memory without the flag
+that allows it, which the driver refuses. The runs ended on 2026-12-27 with
+these results:
+
+| | Windows 95 retail | Windows 98 SE |
+| :--- | :--- | :--- |
+| Messages in 24 hours | 16213768 | 17003339 |
+| Bytes to the guest and from it | 557703680 and 68645335973 | 584867309 and 69362094667 |
+| Slowest answer | 0.48 s | 0.51 s |
+| Different addresses of the window in the 99 readings | 1 | 1 |
+| Private pages of the two processes of the daemon, base reading to last | +0 and +0 | +0 and +0 |
+| Locked pages outside the disk cache, base reading to last | +0 | +38 |
+| Locked pages outside the disk cache, highest reading minus base reading | +1 | +41 |
+| Limit for the growth of the locked pages outside the disk cache | +33 | +107 |
+
+* The three conditions were met on both systems, and the tool got an answer to
+  every message of both runs. Every reading of a run had the same address of
+  the window. The two processes of the daemon had 699 and 1104 private pages on
+  Windows 95 retail and 765 and 1188 on Windows 98 SE, at the base reading and
+  at every later one; the runs of 1.5 hours had the same numbers.
+* On Windows 95 retail the base reading had 504 locked pages outside the disk
+  cache, and every later one had 504 or 505. On Windows 98 SE the base reading
+  had 897 and the later ones had 910 to 938. The growth there was 31 pages
+  after 6 hours, 27 after 12 hours, 29 after 18 hours and 38 at the end.
+* Nothing shows that Windows 95 retail suspended. The run script pressed Shift
+  every 150 s, the slowest answer took 0.48 s, and each of the 95 intervals of
+  15 minutes between two readings had 162943 to 173157 messages.
+* From the base reading on the readings were 902 s apart, because the tool
+  waits 15 minutes after a reading and a reading takes about 2 s. The last
+  reading, at the end of the 24 hours, came 717 s after the one before it.
+  902 s is 2 s more than the longest interval of the user's condition, which
+  names a reading every 10 to 15 minutes.
+* The picture that the run script took of the screen of Windows 98 SE at the
+  end of the run is black, as were the pictures taken after each of the three
+  runs of 1.5 hours on that guest. The daemon answered until the end of the
+  run. Why the screen was black was not examined.
+
+**A `SYS_PING` run of 24 hours.** On 2026-12-26 the user set a second limit for
+Windows 98 SE, for the case that the 24-hour run with the calls on Windows 98
+SE exceeded the first limit: 16 pages more than the growth in a `SYS_PING` run
+of 24 hours. The second limit has three provisos: the `SYS_PING` run carries at
+least the volume of data of the run with the calls after a like warm-up, the
+first two conditions are met, and the readings show no steady linear rise of
+the locked pages of the run with the calls above those of the `SYS_PING` run.
+The first limit was not exceeded, so the second one was not needed. The
+`SYS_PING` run was made all the same, on the Polish Windows 98 SE, with the
+same release build of the daemon and the same driver. It started about
+3.5 hours after the two runs above and ended about 3.5 hours after them. It
+repeatedly went through the calls of the run of 1.5 hours with the calls on
+Windows 98 SE and sent one `SYS_PING` for each call, with a payload as long as
+the longer of the request and the response of that call. It sent 10832941
+messages, 58 % of the number that the tool had planned for 24 hours, and
+44098751181 bytes in each direction, which is 88.2 GB in both directions
+together, against 69.9 GB of the run with the calls. It sent fewer messages
+than the run with the calls on Windows 98 SE (17003339) and more bytes. The
+window of the driver had one address, the private pages of the daemon did not
+change, and the locked pages outside the disk cache grew by 103 pages (70 after
+6 hours, 80 after 12 hours, 79 after 18 hours). The second limit would have
+been 119 pages. At the first reading after the base reading, the locked pages
+outside the disk cache had grown by 1 page more in the run with the calls than
+in the `SYS_PING` run, and at each of the 95 later readings by 19 to 66 pages
+less.
+
+**The reset with `HANG16.EXE`.** The other part of the exit of Phase 4 in
+`PLAN.md` is that, with `HANG16.EXE` holding `Win16Mutex`, the reset of the
+driver restarts the machine. No test of `tests/live` sends a daemon with the
+driver a request for a hard reset that it can accept, so the runs above do not
+show it. The case `ladder` of `tools/hardreset_run.py` does ("Phase 4, step 7:
+the reset by the driver", "The recovery ladder"). Its runs of 2026-12-25 with
+the unchanged source had the driver `0809aad6` and a debug build of the daemon
+(`ab7c317c`) of an earlier state of the source. The code of the daemon of the
+exit runs differs from that state in one file, `src/daemon/hw_disk.c`, which
+got the range check of the disk writes; seven other files of the daemon differ
+in comments only. On 2026-12-27 the case was run with the files of the exit
+runs: the release build of the daemon (`3f1b248e`), the driver `0809aad6`, and
+the tool and the fixtures of the tree of commit `a8280d1`. Each run started
+Windows from the saved state:
+
+| System | Readings as expected | The reset after the request for the hard reset |
+| :--- | :--- | ---: |
+| Windows 95 retail | 21 of 21 | 688 ms |
+| Windows 98 SE | 21 of 21 | 792 ms |
+
+In both runs Notepad asked whether to save the text, a second soft reset got
+`MCP9X_E_BUSY`, the daemon reported the stall while `HANG16.EXE` held
+`Win16Mutex`, a soft reset during the stall got `MCP9X_E_UI_STALLED`, and the
+daemon accepted the hard reset. The file of 4 MB that the tool had written to
+each of the two disks was whole on the disk at the reset, the log of the daemon
+ended with the line of the reset, and Windows started again. The runs of
+2026-12-25 with the debug build had the reset after 809 ms on Windows 95 retail
+and after 863 ms on Windows 98 SE. No control build was run with the files of
+the exit runs; the controls of the recovery ladder are those of 2026-12-25.
+
+**Not shown by these runs.** The install tool ran with the release build, and
+only without the driver. The tests of `test_driver.py` and the other tests that
+need the debug build ran against the debug build only. No test of `tests/live`
+makes a hard reset. Of the cases of the reset in "Phase 4, step 7: the reset by
+the driver", only the case `ladder` ran with the files of the exit runs. The
+runs of 24 hours were made on two of the seven systems, and the `SYS_PING` run
+of 24 hours on a third one, the Polish Windows 98 SE, which runs the same
+version of Windows as one of the two, in another language. No run of this
+chapter was made on a real machine.
