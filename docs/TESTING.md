@@ -9754,9 +9754,13 @@ of 64 pages applies:
 * **Calls** (Windows 95 retail and Windows 98 SE). In 1.5 hours of calls of the
   memory commands the private pages of the two processes of the daemon do not
   grow after the warm-up, and the locked pages (`cpgLocked`) grow by at most
-  16 pages more than in a `SYS_PING` run of the same length. The user's
-  criterion names a `SYS_PING` run with the same volume of data; "Calls" below
-  describes how the runs of this section differ from that.
+  16 pages more than in a reference run with the volume of data of the calls.
+  The user's criterion names a `SYS_PING` run with the same volume of data,
+  and no run of this section is one. The `SYS_PING` runs of 1.5 hours in this
+  section have the length in time of the calls and another volume of data.
+  The reference runs with the volume of data of the calls are the runs with
+  `TCPPEER.EXE`, a program without code of MCP9X. The user accepted the
+  comparison with these runs on 2026-12-26 ("Calls" below).
 
 The runs of the product in this section were made on 2026-12-26 with the
 release build of the daemon of commit `a8280d1` (`3f1b248e`) and the driver
@@ -9880,9 +9884,14 @@ table gives the growth from the base reading to the last one:
   5.35 GB (Windows 95 retail) and 5.65 GB (Windows 98 SE), against 4.32 GB and
   4.81 GB of the calls. The runs with `TCPPEER.EXE` sent all but 16 of the
   messages of the calls on Windows 95 retail and all but 9 on Windows 98 SE,
-  with their lengths in each direction. With that run as the reference,
+  with their lengths in each direction. With these runs as the reference,
   `cpgLocked` grew with the calls by 0 pages more on Windows 95 retail and by
   8 pages more on Windows 98 SE, which is also within the limit of 16 pages.
+  The runs with `TCPPEER.EXE` are thus the reference runs with the volume of
+  data of the calls, and the `SYS_PING` runs of 1.5 hours are reference runs
+  with another volume of data. The user accepted the result against the runs
+  with `TCPPEER.EXE` on 2026-12-26 as sufficient evidence that neither the
+  memory mapper nor the daemon keeps locked pages that it does not free.
 * On Windows 95 retail no counter of locked or committed pages differed between
   the base reading and the last one in the run with the calls and in the run
   with `TCPPEER.EXE`. In the `SYS_PING` run 15 of the 17 pages were added
