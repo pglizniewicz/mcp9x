@@ -15,15 +15,18 @@ the procedure calls that handler and stores the return address, the handle
 and the result of the first 32 calls that an unload makes.
 
 The daemon must run with Driver=0, and MCP9X.VXD must be in C:\\MCP9X: the
-tool reads the file from there and writes the two fixtures there. It
+tool reads the file from there and writes the fixtures there
+(FREEHOOK.VXD, FREERUN.EXE and, without --no-window, MCPPROBE.VXD). It
 stops when the file is not the one given with --driver (build/MCP9X.VXD
-of the tree when not given), because it takes two things from the file:
-the place of the device descriptor block, and the places of the calls of
+of the tree when not given), because it takes these things from the file:
+the place of the device descriptor block, the places of the calls of
 _PageFree (the bytes CD 20 55 00 01 00; FREERUN.EXE takes 16 places at
-most). A call of an unload is "of the driver" when FREEHOOK.VXD stored it
-and its return address is the device descriptor block of the loaded
-driver, which FREEHOOK.VXD gets from the service Get_DDB, plus the
-distance of one of these places from the block. Every other call between
+most) and, without --no-window, the place in the code that holds the
+address of the window variable. A call of an unload is "of the driver"
+when FREEHOOK.VXD stored it and its return address is the device
+descriptor block of the loaded driver, which FREEHOOK.VXD gets from the
+service Get_DDB, plus the distance of one of the places of the calls from
+the block. Every other call between
 the start and the end of an unload is counted as a call of other code,
 and the output shows it for the cycles that it prints; its result does
 not change the class of the cycle.
@@ -33,11 +36,28 @@ makes: 3 for the driver of the product (mem_exit() frees the window and a
 buffer, and disk_exit() frees a buffer), 0 for a driver without memory of
 its own.
 
-A cycle is "failed" when a stored call of the driver returned 0. It is
-"clean" when it is not failed, the four results of CreateFileA are those
-of VXDLOAD.EXE (2, 0, 0, 2), both calls of FREEHOOK.VXD succeeded, the
-block was found, FREEHOOK.VXD stored every call of the unload (it stores
-32), and the driver made --frees calls. It is "other" in every other case.
+The window: the driver keeps the address of its window reservation in a
+static variable, and that address is the handle that mem_exit() passes to
+_PageFree. Unless --no-window is given, the tool finds the instruction of
+the driver file that holds the address of the variable, as
+tools/memleak_run.py does (--driver and its map file --map, which is the
+file MCP9XVXD.map beside the driver file when not given), and FREERUN.EXE
+loads MCPPROBE.VXD too and reads the variable in each cycle, before the
+unload (MCPPROBE_FIND). A stored call of the driver is "for the window"
+when its handle is that address. The counts for the window cover only the
+cycles in which the address was read. The line "ADDRESS OF THE WINDOW in
+cycle 1" has the address of the window in the first cycle, or "not read"
+and the cause, by the checks of tools/memleak_run.py. A driver without
+mem_init() (--frees 0) needs --no-window.
+
+A cycle is "failed" when a stored call of the driver returned 0, or when
+the address of the window was read and the number of stored calls of the
+driver for the window is not 1. It is "clean" when it is not failed, the
+four results of CreateFileA are those of VXDLOAD.EXE (2, 0, 0, 2), both
+calls of FREEHOOK.VXD succeeded, the block was found, FREEHOOK.VXD stored
+every call of the unload (it stores 32), the driver made --frees calls and,
+without --no-window, the address of the window was read. It is "other" in
+every other case.
 
 The last line of the output is the verdict. After the time of the line,
 which --compare does not print, it has "VERDICT: " and one of three
@@ -53,8 +73,14 @@ states, and it names the build of the daemon and the driver file:
               made another number of cycles or expected another number of
               calls than the run asked for; or --frees is 0, because such
               a run cannot show whether a free fails (it shows only the
-              calls of other code).
+              calls of other code); or, without --no-window, the address
+              of the window in cycle 1 was not read, or FREERUN.EXE wrote
+              no counts for the window, or they do not show exactly one
+              call for the window in each of the COUNT cycles.
   met         COUNT of COUNT cycles are clean and --frees is 1 or more.
+              Without --no-window each of the COUNT cycles then had
+              exactly one call of the driver for the window, and it did
+              not return 0.
 
 A run that did not reach its end has the verdict "not judged" too, with
 "the run did not reach its end" as its reason.
@@ -68,8 +94,11 @@ compares with build/MCP9X.EXE ("release") and build/debug/MCP9X.EXE
 
 --compare judges the output of one run again, without a guest. It takes
 the request (COUNT and CALLS), the build of the daemon and the driver
-from the line "run" of the output. An output without that line, or with
-more than one, is "not judged" unless a cycle of its last run is failed.
+from the line "run" of the output. An output without a line "run", or
+with more than one, is "not judged" unless a cycle of its last run is
+failed. Whether the run reads the address of the window is taken from
+the line "the run reads the address of the window in each cycle": an
+output without that line is judged as a run with --no-window.
 An output whose verdict line has "the run did not reach its end" gets
 that verdict and that reason again.
 
@@ -90,6 +119,7 @@ import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 try:
     from deploy import read_file, write_file
@@ -126,6 +156,20 @@ RUN = re.compile(
     r"daemon (\S+) \(([^)]*)\), driver ([0-9a-f]{16})",
     re.ASCII,
 )
+ASKED = "the run reads the address of the window in each cycle"
+WINDOW_COUNTS = re.compile(
+    r"window: cycles with the address of the window read: (\d+), of these with "
+    r"exactly one call of the driver for the window: (\d+); calls of the driver "
+    r"for the window in these cycles: (\d+), returned 0: (\d+)$",
+    re.ASCII,
+)
+FIRST_LABEL = "ADDRESS OF THE WINDOW in cycle 1"
+WINDOW_FIRST = re.compile(
+    FIRST_LABEL + r": (?:([0-9A-F]{8})|not read: (.*))$", re.ASCII
+)
+# A line of the fixture as this tool prints it, after the time.
+PRINTED = re.compile(r"\s*\d+\.\d s  (.*)$", re.ASCII)
+FIND_ERROR = re.compile(r"window of cycle 1: error (\d+) of MCPPROBE_FIND; ", re.ASCII)
 UNFINISHED = re.compile(
     r"VERDICT: not judged: (the run did not reach its end.*); daemon: (.*); driver: (.*)$",
     re.ASCII,
@@ -159,6 +203,11 @@ class Run:
     failed: str = ""  # the line of the first failed cycle
     other: str = ""  # the line of the first other cycle
     unfinished: str = ""  # the reason of a verdict "the run did not reach its end"
+    window: bool = False  # the run read the address of the window in each cycle
+    counts: re.Match[str] | None = None  # the line of FREERUN.EXE for the window
+    first: str = ""  # the window of cycle 1: its address, or "not read: ..."
+    cycle: str = ""  # the line "window of cycle 1" of FREERUN.EXE
+    sites: str = ""  # the line "places" of FREERUN.EXE: the counts of each site
 
 
 def parse(text: str) -> Run:
@@ -180,6 +229,30 @@ def parse(text: str) -> Run:
             continue
         if any(mark in line for mark in ("RESULT ", "VERDICT: ")):
             continue  # lines of this tool, which quote lines of the fixture
+        if ASKED in line:
+            run.window = True
+            continue
+        printed = PRINTED.match(line)
+        body = (printed[1] if printed else line).strip()
+        found = WINDOW_FIRST.match(body)
+        if found:
+            run.first = found[1] or f"not read: {found[2]}"
+            continue
+        found = WINDOW_COUNTS.match(body)
+        if found:
+            run.counts = found
+            continue
+        if body.startswith("window of "):
+            # The line after the line of a cycle: what MCPPROBE_FIND returned.
+            if body.startswith("window of cycle 1:"):
+                run.cycle = body
+            for label in ("failed", "other"):
+                if body.startswith(f"window of first {label} cycle "):
+                    setattr(run, label, f"{getattr(run, label)}; {body}")
+            continue
+        if body.startswith("places:"):
+            run.sites = body
+            continue
         found = SUMMARY.search(line)
         if found:
             run.summary = found
@@ -239,6 +312,34 @@ def places(driver: Path) -> list[int]:
     return found
 
 
+def window_place(driver: Path, listing: Path | None) -> tuple[Any, Any]:
+    """The module tools/memleak_run.py and the place in the driver file that
+    holds the address of the variable with the window. Without a listing the
+    map file is MCP9XVXD.map beside the driver file."""
+    # tools/ is the directory of this file, so the import finds the other tool.
+    import memleak_run
+
+    listing = listing or driver.with_name("MCP9XVXD.map")
+    try:
+        return memleak_run, memleak_run.window_place(driver, listing)
+    except memleak_run.Stop as error:
+        raise Stop(
+            f"the place in the driver file that holds the address of the window "
+            f"variable was not found with the map file {listing}: {error}"
+        ) from error
+
+
+def first_window(memleak: Any, line: str, place: Any) -> str:
+    """The address of the window from the line "window of cycle 1" of
+    FREERUN.EXE, or "not read" and the cause."""
+    failed = FIND_ERROR.match(line)
+    if failed and int(failed[1]):
+        return f"not read: MCPPROBE_FIND returned the error {failed[1]}"
+    if memleak.FOUND.search(line) is None:
+        return f"not read: FREERUN.EXE wrote {line.strip()!r}"
+    return str(memleak.window_text(line, place))
+
+
 def result_line(run: Run) -> str:
     if run.summary is None:
         text = (
@@ -252,6 +353,14 @@ def result_line(run: Run) -> str:
             f"of _PageFree of the driver, {s[9]} returned 0; {s[10]} calls of other "
             f"code in the unloads, {s[11]} returned 0"
         )
+        if run.window and run.counts is not None:
+            w = run.counts
+            text += (
+                f"; window: cycles with the address of the window read: {w[1]}, of "
+                f"these with exactly one call of the driver for the window: {w[2]}; "
+                f"calls of the driver for the window in these cycles: {w[3]}, "
+                f"returned 0: {w[4]}"
+            )
     return (
         f"RESULT cycles: {text}; daemon: {run.build or 'build not known'}; "
         f"driver: {run.driver or 'not known'}"
@@ -260,6 +369,13 @@ def result_line(run: Run) -> str:
 
 def judge(run: Run) -> tuple[str, str]:
     s = run.summary
+    if s is not None and int(s[4]) and run.window:
+        return UNMET, (
+            f"failed cycles: {s[4]} of {s[2]}; in a failed cycle a call of _PageFree "
+            f"of the driver returned 0, or the number of stored calls of the driver "
+            f"with the address of the window as the handle was not 1"
+            + (f"; {run.failed}" if run.failed else "")
+        )
     if s is not None and int(s[4]):
         return UNMET, (
             f"{s[4]} of {s[2]} cycles have a call of _PageFree of the driver that "
@@ -305,6 +421,31 @@ def judge(run: Run) -> tuple[str, str]:
             f"{clean} of {cycles} cycles had no call of _PageFree of the driver: its "
             f"unload frees nothing (--frees 0), so the run shows only the calls of "
             f"other code"
+        )
+    if run.window:
+        w = run.counts
+        if not run.first or run.first.startswith("not read"):
+            return UNJUDGED, (
+                "the address of the window in cycle 1 was "
+                + (run.first or "not read: the output has no line for it")
+            )
+        if w is None:
+            return UNJUDGED, "FREERUN.EXE wrote no line with the counts for the window"
+        if int(w[1]) != cycles:
+            return UNJUDGED, (
+                f"cycles with the address of the window read: {w[1]} of {cycles}"
+            )
+        if int(w[2]) != cycles or int(w[3]) != cycles or int(w[4]):
+            return UNJUDGED, (
+                f"the counts for the window do not agree with the number of clean "
+                f"cycles, {cycles}: cycles with exactly one call of the driver for "
+                f"the window: {w[2]}; calls of the driver for the window: {w[3]}, "
+                f"returned 0: {w[4]}"
+            )
+        return MET, (
+            f"{clean} of {cycles} cycles had no failed _PageFree of the driver: each "
+            f"had {expected} calls of the driver, and none returned 0; in each cycle "
+            f"exactly one of these calls had the address of the window as its handle"
         )
     return MET, (
         f"{clean} of {cycles} cycles had no failed _PageFree of the driver: each had "
@@ -384,6 +525,9 @@ async def run_trial(args: argparse.Namespace, run: Run) -> int:
     the driver file in run as soon as it has read them."""
     driver = Path(args.driver)
     sites = places(driver)
+    memleak = place = None
+    if not args.no_window:
+        memleak, place = window_place(driver, Path(args.map) if args.map else None)
     hook = (ROOT / "build/fixtures/FREEHOOK.VXD").read_bytes()
     if hook.count(HEADER) != 1:
         raise Stop(
@@ -414,15 +558,30 @@ async def run_trial(args: argparse.Namespace, run: Run) -> int:
             f"descriptor block of the loaded driver plus one of: "
             + (", ".join(f"{site:+d}" for site in sites) or "(none)")
         )
-        for name in ("FREEHOOK.VXD", "FREERUN.EXE"):
+        names = ["FREEHOOK.VXD", "FREERUN.EXE"]
+        if place is not None:
+            names.append("MCPPROBE.VXD")
+            say(
+                f"{ASKED}: the code of the driver file holds, at the offset "
+                f"{place.offset:+d} from the device descriptor block, the address of a "
+                f"variable; the variable holds the address of the window, and "
+                f"MCPPROBE.VXD reads it before each unload"
+            )
+        for name in names:
             data = (ROOT / "build/fixtures" / name).read_bytes()
             await write_file(client, DIR + name, data)
         command = f"FREERUN.EXE {OUT} {DEVICE} {args.cycles} {args.frees} " + (
             ",".join(str(site) for site in sites) or "-"
         )
+        if place is not None:
+            command += f" {place.offset}:{place.code.hex()}:{place.mask.hex()}"
         lines = await program(client, command, OUT, 120 + args.cycles * 0.2)
+        first = ""
         for line in lines:
             say(line)
+            if place is not None and line.startswith("window of cycle 1:"):
+                first = first_window(memleak, line, place)
+                say(f"{FIRST_LABEL}: {first}")
         # A check that the daemon still answers after the cycles.
         await client.ping(b"end")
         text = "\n".join(lines)
@@ -431,6 +590,7 @@ async def run_trial(args: argparse.Namespace, run: Run) -> int:
     done = parse(text)
     done.runs, done.asked, done.frees = 1, args.cycles, args.frees
     done.build, done.driver = run.build, run.driver
+    done.window, done.first = place is not None, first
     return report(done, say)
 
 
@@ -441,6 +601,8 @@ def main() -> int:
     parser.add_argument("--cycles", type=int, metavar="COUNT")
     parser.add_argument("--frees", type=int, metavar="CALLS")
     parser.add_argument("--driver", default=ROOT / "build/MCP9X.VXD", metavar="FILE")
+    parser.add_argument("--map", metavar="FILE")
+    parser.add_argument("--no-window", action="store_true")
     parser.add_argument("--daemon-file", metavar="FILE")
     parser.add_argument("--daemon-build", metavar="NAME")
     parser.add_argument("--compare", metavar="OUTPUT")
