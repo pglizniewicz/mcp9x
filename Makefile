@@ -20,9 +20,10 @@
 #                    TESTSRV.DLL, MODALCLI.EXE, COMPROBE.EXE,
 #                    PORTHOLD.EXE, VXDCALL.EXE, VXDLOAD.EXE, MEMHOLD.EXE,
 #                    WRPROBE.EXE, DOS16.EXE, PROCMEM.EXE, TCPPEER.EXE,
-#                    FREERUN.EXE, FREEHOOK.VXD and
-#                    MCPPROBE.VXD in build/fixtures, and three drivers that
-#                    stop Windows in build/fixtures/hang, /fault and /exit
+#                    FREERUN.EXE, FREEHOOK.VXD, KERNHOLD.EXE, KERNPAT.VXD
+#                    and MCPPROBE.VXD in build/fixtures, and three drivers
+#                    that stop Windows in build/fixtures/hang, /fault and
+#                    /exit
 #   make guestkit    build/mcp9x-kit.iso: the daemon, the driver, the
 #                    fixtures and the files of tests/guest, to mount as a
 #                    CD in a Windows 9x guest
@@ -82,7 +83,8 @@ FIXTURES = $(FIX)/HANG16.EXE $(FIX)/HANG32.EXE $(FIX)/NETPROBE.EXE \
            $(FIX)/COMPROBE.EXE $(FIX)/PORTHOLD.EXE $(FIX)/MCPPROBE.VXD \
            $(FIX)/VXDCALL.EXE $(FIX)/VXDLOAD.EXE $(FIX)/MEMHOLD.EXE $(FIX)/WRPROBE.EXE \
            $(FIX)/DOS16.EXE $(FIX)/PROCMEM.EXE $(FIX)/TCPPEER.EXE \
-           $(FIX)/FREERUN.EXE $(FIX)/FREEHOOK.VXD
+           $(FIX)/FREERUN.EXE $(FIX)/FREEHOOK.VXD \
+           $(FIX)/KERNHOLD.EXE $(FIX)/KERNPAT.VXD
 # Drivers that stop Windows while they are loaded or unloaded. They have the
 # file name of the driver itself, so they are not in the guest kit.
 BADVXDS  = $(FIX)/hang/MCP9X.VXD $(FIX)/fault/MCP9X.VXD $(FIX)/exit/MCP9X.VXD
@@ -397,6 +399,21 @@ $(FIX)/FREEHOOK.VXD: src/fixtures/freehook.c src/fixtures/freehook.asm src/fixtu
 	    file obj/fix/freehook.obj file obj/fix/freehook_a.obj
 	$(PYTHON) -I tools/vxdfix.py $@
 
+$(FIX)/KERNHOLD.EXE: obj/fix/kernhold.obj | $(FIX)
+	$(LD) option quiet system nt_win name $@ file $<
+
+# The device with the pattern pages in the arena of the system, built like
+# MCPPROBE.VXD below.
+$(FIX)/KERNPAT.VXD: src/fixtures/kernpat.c src/fixtures/kernpat.asm src/fixtures/kernpat.h \
+                    tools/vxdfix.py | obj/fix $(FIX)
+	@test -x $(WATCOM)/binl64/wcc386 || { echo "Open Watcom missing: run 'make toolchain'"; exit 1; }
+	$(CC) $(VXDCFLAGS) -fo=obj/fix/kernpat.obj src/fixtures/kernpat.c
+	$(AS) -q -fo=obj/fix/kernpat_a.obj src/fixtures/kernpat.asm
+	$(LD) option quiet format windows vxd dynamic name $@ option nodefaultlibs \
+	    option map=obj/fix/kernpat.map export KERNPAT_DDB.1 \
+	    file obj/fix/kernpat.obj file obj/fix/kernpat_a.obj
+	$(PYTHON) -I tools/vxdfix.py $@
+
 $(FIX)/TCPPEER.EXE: obj/fix/tcppeer.obj | $(FIX)
 	$(LD) option quiet system nt_win name $@ library wsock32 file $<
 
@@ -491,6 +508,7 @@ CPPCHECK_SRCS  = $(MODS:%=src/daemon/%.c) src/fixtures/hang32.c \
                  src/fixtures/vxdcall.c src/fixtures/vxdload.c src/fixtures/memhold.c src/fixtures/wrprobe.c \
                  src/fixtures/procmem.c src/fixtures/tcppeer.c \
                  src/fixtures/freerun.c src/fixtures/freehook.c \
+                 src/fixtures/kernhold.c src/fixtures/kernpat.c \
                  src/vxd/main.c src/vxd/mem.c src/vxd/io.c src/vxd/ioctl.c \
                  src/vxd/ioseq.c src/vxd/user.c src/vxd/disk.c src/vxd/pages.c src/vxd/geom.c \
                  src/vxd/reset.c
