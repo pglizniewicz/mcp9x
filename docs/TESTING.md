@@ -8081,7 +8081,8 @@ The following was not measured:
 * the forced end of a process during a device control call;
 * the state of the file systems after a reset. Nothing flushed them
   before it;
-* a physical machine.
+* a physical machine. `MCP9X.VXD` and the probe driver were loaded on one in
+  the run of "Phase 4: the run on a real machine with the driver".
 
 ## Phase 4, step 2: the kernel debugger (2026-12-24)
 
@@ -9518,7 +9519,7 @@ K2 does not change the address. In both controls the check of a page is made at
 the address from which the part is then copied. Control K2 copies every part of
 a read from the address of the first part, so it does not check the later pages
 of the read. Each control driver had the same counts on the two systems; the
-pattern and the seed are fixed. With control K2, the two reads among the 7 that
+pattern and the seed are fixed. With control K2, of the 7 reads, the two that
 begin in a pattern page returned data: the read of 2 bytes from the last
 pattern byte and the read of 4097 bytes from the start of the last pattern
 page. The 5 that begin in a page without memory were refused. Before these
@@ -9526,8 +9527,8 @@ runs, trials on the Polish Windows 98 SE gave the same three verdicts and the
 same counts.
 
 The comparison does not cover a page that Windows has paged out, because
-Windows never pages out the pattern pages. Of the arena of the system it covers
-only the reservation of the test driver.
+Windows never pages out the pattern pages. Of the arena of the system, the
+comparison covers only the reservation of the test driver.
 
 ### Programs that end during a call
 
@@ -11276,10 +11277,10 @@ run started the guest from its saved state and restored that state at its end.
   release build. Then the debug build was put on the guest without the driver,
   and `tests/live` ran in the same two calls. Before the first call and after
   the second one the hello had no `CAP_VXD_DYNAMIC`, and the last line of the
-  log about the driver was "driver: none, MCP9X.INI does not have Driver=1". In
-  these runs without the driver, the tests of `test_driver.py` put the driver
-  on the guest between the check before the first call and the check after the
-  second one, loaded it, and then restored the files of the guest.
+  log about the driver was "driver: none, MCP9X.INI does not have Driver=1".
+  Between these two readings of the hello and of the log, the tests of
+  `test_driver.py` put the driver on the guest, loaded it and then restored the
+  files of the guest.
 
 After the tests each run sent `SYS_HEALTH`, and each answer had no flag set.
 `tests/live` has 367 tests:
@@ -11407,11 +11408,11 @@ these results:
   that this system suspended: the slowest answer took 0.48 s, and each of the
   95 intervals of 15 minutes between two readings had 162943 to 173157
   messages.
-* From the base reading on, the readings were 902 s apart, except the last one:
-  the tool waits 15 minutes after a reading, and a reading takes about 2 s. The
-  last reading, at the end of the 24 hours, came 717 s after the one before it.
-  902 s is 2 s more than the longest interval of the user's condition, which
-  names a reading every 10 to 15 minutes.
+* After the base reading, each reading except the last one came 902 s after the
+  one before it, because the tool waits 15 minutes after a reading and a
+  reading takes about 2 s. The last reading, at the end of the 24 hours, came
+  717 s after the one before it. 902 s is 2 s more than the longest interval of
+  the user's condition, which names a reading every 10 to 15 minutes.
 * The picture that the run script took of the screen of Windows 98 SE at the
   end of the run is black, as were the pictures taken after each of the three
   runs of 1.5 hours on that guest. The daemon answered until the end of the
@@ -11419,29 +11420,29 @@ these results:
 
 **A `SYS_PING` run of 24 hours.** On 2026-12-26 the user set a second limit for
 Windows 98 SE, 16 pages more than the growth in a `SYS_PING` run of 24 hours.
-It was to apply if the 24-hour run with the calls on Windows 98 SE exceeded the
-first limit. The second limit has three provisos: the `SYS_PING` run carries at
-least the volume of data of the run with the calls after a like warm-up, the
-first two of the three conditions of 2026-12-25 are met, and the readings show
-no steady linear rise of the locked pages of the run with the calls above those
-of the `SYS_PING` run. The first limit was not exceeded, so the second one was
-not needed. The `SYS_PING` run was made all the same, on the Polish
-Windows 98 SE, with the same release build of the daemon and the same driver.
-It started about 3.5 hours after the two runs above had started, and it ended
-about 3.5 hours after they had ended. It repeatedly went through the calls of
-the run of 1.5 hours with the calls on Windows 98 SE and sent one `SYS_PING`
-for each call, with a payload as long as the longer of the request and the
-response of that call. It sent 10832941 messages, 58 % of the number that the
-tool had planned for 24 hours, and 44098751181 bytes in each direction, which
-is 88.2 GB in both directions together, against 69.9 GB of the 24-hour run with
-the calls on Windows 98 SE. It sent fewer messages than that run (17003339) and
-more bytes. The window of the driver had one address, the private pages of the
-daemon did not change, and the locked pages outside the disk cache grew by 103
-pages (70 after 6 hours, 80 after 12 hours, 79 after 18 hours). The second
-limit would have been 119 pages. At the first reading after the base reading,
-the locked pages outside the disk cache had grown by 1 page more in the run
-with the calls than in the `SYS_PING` run, and at each of the 95 later readings
-by 19 to 66 pages less.
+The second limit was to apply if the 24-hour run with the calls on
+Windows 98 SE exceeded the first limit. It has three provisos: the `SYS_PING`
+run carries at least the volume of data of the run with the calls after a like
+warm-up, the first two of the three conditions of 2026-12-25 are met, and the
+readings show no steady linear rise of the locked pages of the run with the
+calls above those of the `SYS_PING` run. The first limit was not exceeded, so
+the second one was not needed. The `SYS_PING` run was made all the same, on the
+Polish Windows 98 SE, with the same release build of the daemon and the same
+driver. It started about 3.5 hours after the two runs above had started, and it
+ended about 3.5 hours after they had ended. It repeatedly went through the
+calls of the run of 1.5 hours with the calls on Windows 98 SE and sent one
+`SYS_PING` for each call, with a payload as long as the longer of the request
+and the response of that call. It sent 10832941 messages, 58 % of the number
+that the tool had planned for 24 hours, and 44098751181 bytes in each
+direction, which is 88.2 GB in both directions together, against 69.9 GB of the
+24-hour run with the calls on Windows 98 SE. It sent fewer messages than that
+run (17003339) and more bytes. The window of the driver had one address, the
+private pages of the daemon did not change, and the locked pages outside the
+disk cache grew by 103 pages (70 after 6 hours, 80 after 12 hours, 79 after
+18 hours). The second limit would have been 119 pages. At the first reading
+after the base reading, the locked pages outside the disk cache had grown by
+1 page more in the run with the calls than in the `SYS_PING` run, and at each
+of the 95 later readings by 19 to 66 pages less.
 
 **The reset with `HANG16.EXE`.** The other part of the exit of Phase 4 in
 `PLAN.md` is that, with `HANG16.EXE` holding `Win16Mutex`, the reset by the
@@ -11481,4 +11482,377 @@ the driver", only the case `ladder` ran with the files of the exit runs. The
 runs of 24 hours were made on two of the seven systems, and the `SYS_PING` run
 of 24 hours on a third one, the Polish Windows 98 SE, which runs the same
 version of Windows as one of the two, in another language. No run of this
-chapter was made on a real machine.
+chapter was made on a real machine. "Phase 4: the run on a real machine with
+the driver" records the run of the release build of the daemon and the driver
+on a real machine.
+
+## Phase 4: the run on a real machine with the driver (2026-12-27 and 2026-12-28)
+
+`PLAN.md` (section 8) asks for one real machine at each milestone, and the
+second box of Milestone B names physical hardware. On 2026-12-27 and 2026-12-28
+the daemon ran with the driver `MCP9X.VXD` on the machine of
+"The run on a real machine". The procedure of the run takes the installation,
+`tests/live`, the restart by `tools/restart_check.py` and `/uninstall` from
+"A real machine" and adds the steps that need the driver. It leaves out three
+parts of "A real machine": the restart from the Start menu, `/stop` followed by
+a start without a switch, and the restart of Windows after `/uninstall`. It was
+rehearsed on the Windows 98 SE guest of the bench before the run
+("The rehearsal on the guest" below). Neither the procedure nor the data of the
+run are in the repository. One person was at the machine during the steps 1 to
+5 and during step 8. The person left a few minutes after step 6 had started.
+Nobody was at the machine for the rest of step 6 and during step 7, which ended
+with a shutdown.
+
+**The decisions of the user for this run** (2026-12-27):
+
+* `MCP9X.INI` of the machine has `Driver=1`, `Port=1` and `PhysMem=1`, and it
+  does not turn on the write classes for sectors and for the memory of
+  processes. No step sends the daemon a request that writes a sector or locks a
+  volume or a disk.
+* The procedure has no soak of 24 hours. It has one run of 1.5 hours with the
+  calls of the memory commands. Two of the three conditions of 2026-12-25 judge
+  it ("The memory criteria of 2026-12-25"): the window of the driver has one
+  address in all readings, and the private pages of the two processes of the
+  daemon do not grow after the base reading. The locked pages outside the disk
+  cache are recorded and not judged, because the machine has no reference run.
+* The reset with `HANG16.EXE` is made with the tools of the bridge.
+  `tools/hardreset_run.py` needs a machine of the emulator.
+
+**The files.** `MCP9X.EXE` (the release build, `3f1b248e`) and `MCP9X.VXD`
+(`0809aad6`) were the files of the exit runs ("Phase 4: the exit runs on the
+seven systems"). `tests/live` and `tools/memleak_run.py` ran from the tree of
+commit `a8280d1`, as in those runs, and so did `tools/restart_check.py`. The
+tool calls went through the bridge of commit `e713a94`, and at that commit the
+sources of the bridge, the daemon and the driver are the same as at `a8280d1`.
+
+| | |
+| :--- | :--- |
+| System | Windows 98 SE, 4.10.2222 A; the machine of "The run on a real machine" (Abit BE6-II, 256 MB) |
+| Hard disk | one disk of 267369795 sectors, for which `hw_disk_info` reports LBA; the volumes `C:` to `F:` are on it, all FAT32, of 8, 16, 71.5 and 32 GB |
+| Video card | a settings window of its driver on the screen had the title "NVIDIA GeForce4 MX 440 with AGP8X"; the video BIOS at C0000h begins `55aa74`, which gives it 59392 bytes |
+| Keyboard and mouse | PS/2 |
+| `C:\MSDOS.SYS` | `AutoScan=1`, no `BootWarn` line |
+| Build | `MCP9X.EXE` with the checksum `3f1b248ebc5c2dd12a86003662376900270967d299d27e7b450f95f4c6feeab7` and `MCP9X.VXD` with `0809aad6426262b578fb31036e96725ff7dd021e86b40270874dc017523115cc`; the two installed files, read through the daemon, had these checksums |
+
+| Step | Result |
+| :--- | :--- |
+| 1, the files of the package copied to `C:\MCP9X` and `/install` typed at the machine | the daemon answered, and the installed files had the checksums of the build |
+| 2, the hello and the log after the first load of the driver on hardware | the hello had `CAP_VXD_DYNAMIC`, `CAP_HW_PHYSMEM`, `CAP_HW_DISK`, `CAP_HW_IO_SEQ` and `CAP_HARD_RESET`, and no `CAP_DEBUG`; the log had "driver: loaded by the daemon, interface 0x8751A325"; the directory of the daemon had no file `MCP9XVXD.TRY` |
+| 3, the first readings through the driver: 3 bytes of device memory at C0000h, the list of the hard disks, sector 0 and sector 63 of the disk | no reading was refused. The first entry of the partition table starts at sector 63, and that sector was equal to sector 0 of `C:` |
+| 4, `tests/live` | 304 passed, 2 failed, 61 skipped, in 252 s. The numbers written down before the run were 305, 1 and 61. The paragraphs below give the cause of each failure, a property of the machine |
+| 5, the recovery ladder with `HANG16.EXE` and the hard reset | every reading was as written down before the step; the machine restarted, and the daemon of the next run of Windows answered 48.5 s after the request |
+| 6, `tools/memleak_run.py` for 1.5 hours | one address of the window of the driver in the 12 readings; the private pages of the daemon +0 and +0; the locked pages outside the disk cache +22 |
+| 7, the test files of the steps 5 and 6 deleted, then a shutdown through the daemon | the 7 files were deleted. `SYS_RESET` with the mode shutdown was accepted, and the person later found the machine switched off |
+| 8, a cold start, `tools/restart_check.py`, `/uninstall` typed at the machine, ScanDisk | the tool ended with 0, "the daemon of a new run of Windows answers after 45.4 s". After `/uninstall` the port refused connections. ScanDisk for Windows found no error on the four volumes |
+
+**The skipped tests.** 50 need the debug build, 1 needs `--long-tests`, and 1
+is the test of the refused hard reset, which is skipped when the daemon has the
+driver. 7 need the write class for sectors: 5 of `test_disk.py` and 2 of
+`test_hw.py`. 2 of `test_disk.py` need a second hard disk. On the Windows 98 SE
+guest the release build with the driver had 53 skipped tests: the first 52 of
+these, and a test of `test_proc.py` that needs a daemon without the write class
+for the memory of processes. That test ran on this machine.
+
+**The two failed tests.** Each assumes a property of the guests of the bench
+that this machine does not have, and neither was changed.
+
+* `test_device_memory_is_read_only_with_device` of `test_mem.py` asserts that
+  the device memory at C0000h begins `55aa40`, a video BIOS of 32768 bytes. The
+  reading of step 3 had shown `55aa74`, and this failure was written down
+  before the run.
+* `test_explorer_shows_the_entries_that_fs_list_reports` of `test_scenarios.py`
+  compares the entries of `FS_LIST` for `C:\MCP9X`, the directory of the daemon
+  on this machine, with the entries of an Explorer window. It leaves out the
+  files of the types `.sys`, `.dll`, `.vxd`, `.386` and `.drv`, which the
+  Explorer does not show in its default view. The test failed with
+  "assert ([], ['mcp9x.vxd']) == ([], [])": the Explorer showed the driver
+  file. This failure was not predicted. On this machine the value `Hidden` of
+  the key `Explorer\Advanced` under
+  `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion` is 1, the
+  setting "Show all files" of the folder options. On 2026-12-23 the directory
+  had no file of these types, so the test did not fail for this reason in the
+  run of that day.
+
+A control on 2026-12-28 ran this one test three times, and the three results
+were written down before the first run. With the view as it was found, the test
+failed with the same text. With "Do not show hidden or system files" (`Hidden`
+then read 0) it passed. With "Show all files" set again (`Hidden` then read 1)
+it failed with the same text. The view was changed with the tools of the
+bridge: the keys Alt+V and O opened the dialog "Folder Options" of a folder
+window, `ui_tab_select` showed the tab "View", `ui_treeview_select` and the
+Space key chose the setting, and `ui_click` pressed OK.
+
+**The tests that ran on hardware for the first time.** Among the 304 passed
+tests are the port sequences of `test_ioseq.py`, the tests of `test_mem.py`
+other than the one above, with the write of 16 bytes at 4F0h, and the tests of
+`test_disk.py` that only read the disk: the comparison of the disk with the
+volume `C:` ("63 of 63 places had data"), the last sector of the disk, and the
+refusal of sector 2^28 - 1. After the run `SYS_HEALTH` had no flag set. The
+supervisor had restarted the worker 3 times, as in the rehearsal on the guest;
+some tests of `test_com.py` make the worker fail on purpose. The log had
+4 lines "worker: start" since `/install`, each followed by the line of the
+loaded driver.
+
+**The reset with `HANG16.EXE`.** The readings are those of the case `ladder`
+("Phase 4, step 7: the reset by the driver", "The recovery ladder"), made on
+2026-12-27 with the tools `proc_exec`, `ui_type_text`, `ui_get_text`,
+`sys_reset`, `sys_health` and `fs_write`:
+
+* Notepad held 37 typed characters, and they were read back before the first
+  request.
+* A soft reset without `force` was accepted. 10 s later the daemon answered,
+  and a box with the title "Notepad" was on the screen. A second soft reset got
+  `MCP9X_E_BUSY`.
+* 9 s after the start of `HANG16.EXE`, `SYS_HEALTH` reported the stall
+  (`ui_stall_ms` 8610), and a soft reset got `MCP9X_E_UI_STALLED`.
+* A file of 44 bytes was written to the directory of the daemon. The hard reset
+  was accepted, and the tool returned `restarted: true` after 48.5 s.
+* The daemon that answered then had counted no restart of its worker, and the
+  file had its 44 bytes. The log had "reset: the driver resets the machine" as
+  the last line of the run before the reset, and after it "worker: start" at
+  the tick count 19150 and "driver: loaded by the daemon, interface 0x8751A325"
+  at 19295.
+
+So in this run the pulse of the keyboard controller reset the board while
+`HANG16.EXE` held `Win16Mutex`. How long the driver took from the request to
+the pulse was not measured: the host does not see the reset, and the person did
+not time the screen. The first answer of the next run came at a tick count of
+20597 or more, so the flush of the volumes, the reset and the start of the
+machine up to the beginning of that count took at most 28 s together. On the
+guests the reset came 688 ms and 792 ms after the request.
+
+**No ScanDisk after the reset.** The person watched the screen at the start
+after the reset: ScanDisk did not run, although `MSDOS.SYS` has `AutoScan=1`,
+and `C:\SCANDISK.LOG` kept its date of 2026-12-23. This was not expected. In
+the measurements of "The next start with `AutoScan=1`", ScanDisk ran at each of
+the twelve starts of Windows 98 SE with `AutoScan=1` after a reset by the probe
+driver (six in the runs for the record and six in the trials before them), and
+in the two starts of the table there it repaired both test files;
+`pkg/README.TXT` says of `AutoScan=1`: "ScanDisk then checks the drives before
+Windows starts." In those measurements a test program had written two files
+directly before the pulse or held them open. Here the daemon had closed its log
+before it asked the driver to flush the volumes and to reset the machine, the
+file of 44 bytes was written and closed, and the text of Notepad was never
+saved; which files Windows itself had open was not read.
+
+1 hour and 37 minutes after the reset, in the same run of Windows, entry 1 of
+the first FAT of each volume was read with `hw_sector_read`. Bit 27 of that
+entry is the mark of a volume that was closed cleanly.
+
+| Volume | Entry 1 | Mark |
+| :--- | :--- | :--- |
+| `C:` | `07FFFFFF` | not closed cleanly |
+| `D:` | `0FFFFFFF` | closed cleanly |
+| `E:` | `0FFFFFFF` | closed cleanly |
+| `F:` | `0FFFFFFF` | closed cleanly |
+
+The sector of the disk that holds the entry of `C:`, read with `hw_disk_read`,
+had the same bytes. So three of the four volumes of a running Windows 98 SE
+carried the mark of a clean volume. The marks of the four volumes at the time
+of the reset were not read.
+
+The runs on the bench have readings of the mark at a reset. The run tools save
+a copy of the disk at the reset, and `tools/fatstate.py` prints the mark of
+each volume in it:
+
+* On the Windows 98 SE guest the FAT32 volume `C:` and the FAT16 volume `D:`
+  both carried the mark after the flush of the driver: in the cases `plain` and
+  `stalled` ("The reset, and the disk at the reset") and in the case `ladder`,
+  which was run with the `MCP9X.EXE` and the `MCP9X.VXD` of this chapter. After
+  the reset of the control build without the flush of the volumes
+  ("The protections and their controls") neither volume carried it.
+* On the Polish Windows 95 OSR2 the FAT16 volume `C:` carried the mark after
+  the flush of the driver ("The log on a FAT16 volume after a reset by the
+  time-out").
+* Of the twelve starts of the Windows 98 SE guest with `AutoScan=1` after a
+  reset by the probe driver, neither volume carried the mark at the reset in
+  ten, and in each of these ten the log of ScanDisk names `C:` and `D:`. In the
+  other two, one of the runs for the record and one trial, `D:` carried the
+  mark and `C:` did not, and the log names only `C:`. One start of
+  Windows 95 OSR2 with the mark on `D:` and not on `C:` had the same result.
+
+No start of Windows 98 SE with `AutoScan=1` was made on the bench after a reset
+at which every volume carried the mark. One explanation fits these readings:
+the flush of the driver left the mark on all four volumes of the real machine,
+and ScanDisk does not check a volume that carries the mark. This is an
+inference, and neither of its two parts was read on the real machine.
+
+ScanDisk for Windows, which the person ran on 2026-12-28 after `/uninstall`,
+found no error on `C:`, `D:`, `E:` and `F:`. It was the first check of the
+volumes after the reset. The quoted sentence of `pkg/README.TXT` is unchanged.
+
+**The run of 1.5 hours with the calls.** `tools/memleak_run.py` ran with
+`--hours 1.5 --every 10 --soak 0` in the run of Windows that began with the
+hard reset. It took three readings before the 1.5 hours, of which the third is
+the base reading, eight during them and one at their end. It read RAM up to
+10000000h.
+
+| | The real machine |
+| :--- | :--- |
+| Messages in 1.5 hours | 3846667 |
+| Bytes to the machine and from it | 132321245 and 15844251568 |
+| Slowest answer | 6.58 s |
+| Different addresses of the window of the driver in the 12 readings | 1 |
+| Private pages of the two processes of the daemon, base reading to last | +0 and +0 |
+| Locked pages outside the disk cache, base reading to last | +22 |
+| Locked pages outside the disk cache, highest reading minus base reading | +48 |
+
+* The two conditions of the run were met. The window of the driver was at
+  D6DD6000 in every reading, and the two processes of the daemon had 765 and
+  1188 private pages in every reading, the same numbers as on the Windows 98 SE
+  guest.
+* The tool ended with the status 1 and "VERDICT: NOT AS EXPECTED: locked
+  outside the disk cache". Without a reference run the tool allows a growth of
+  16 pages of the locked pages outside the disk cache, and the growth was
+  22 pages. This count was not a condition of this run. The readings were
+  4035 pages at the base reading, then 4039, 4034, 4066, 4083, 4083, 4074, 4062
+  and 4081, and 4057 at the end. In the runs of 1.5 hours on the Windows 98 SE
+  guest the same count grew by 55 pages with the calls, by 91 pages with
+  `SYS_PING` and by 47 pages with `TCPPEER.EXE`.
+* The probe driver of the tool, `MCPPROBE.VXD`, was loaded and unloaded beside
+  `MCP9X.VXD` at each of the 12 readings.
+* The reservation of the probe driver was at D7233000 in the first reading and
+  at D7633000 in the other 11. Its address is not a condition
+  ("The memory criteria of 2026-12-25").
+* The tool makes its calls from a fixed seed and saves the lengths of every
+  request and answer. After the run the calls were generated again and compared
+  with the saved lengths. All 3846667 records matched.
+
+Five things in the counts of the calls and of the pages have no explanation:
+
+* **131 reads of RAM were refused with 487.** The tool does not expect these
+  refusals; it counts them and goes on. Each of the 131 reads includes one of
+  four physical pages, 575h, 4657h, 8657h and C657h. No read that included one
+  of these pages returned data, and every other page from 110h to FFFFh was
+  read at least once. The driver refuses a page from 110000h on that the memory
+  manager of Windows does not use as RAM (`docs/PROTOCOL.md`). If the refusals
+  came from that rule, the memory manager did not report these four pages as
+  RAM. This was not read on the machine: the daemon had been uninstalled when
+  the refused reads were matched to their pages. In the rehearsal on the guest
+  13 of 50269 calls were refused in the same way.
+* **One answer took 6.58 s.** The request was sent 1681 s after the start of
+  the calls. The slowest answers of the two intervals of 10 minutes before it
+  took 0.38 s and 0.41 s. The tool prints the slowest answer since the start of
+  the calls, so for the later intervals it is known only that none of their
+  answers took longer than 6.58 s. The client waits 6.0 s for an answer (the
+  5 s of the daemon's deadline and a margin of 1 s) and then asks the daemon
+  for its tick count. By that rule the client sent the question before this
+  answer came; the output of the tool does not record it. One thread of the
+  daemon answers the memory commands and that question (`dispatch` in
+  `src/daemon/net.c`), so an answer that the daemon delays also delays the
+  answer to the question. The client gives the request up when neither answer
+  has arrived 1 s after the question, and the tool then ends with the status 4.
+  If the delay was in the daemon, this answer came about 0.4 s before that
+  limit. Whether the 6.58 s passed in the daemon, on the network or on the host
+  was not recorded. The log of the daemon has no line between the opening of
+  the session of the tool and the opening of the next session, which was after
+  the run, and the worker was not restarted. In the runs of 24 hours on the
+  guests the slowest answers took 0.48 s and 0.51 s.
+* **The intervals of 10 minutes had three levels of traffic:** 325104 to
+  347462 messages in five intervals, 415497 and 430750 in two, and 662475 and
+  650928 in two. The tool chooses the calls in the same way in every interval.
+  What else used the host or the network during the run was not recorded.
+* **The free pages fell in one step.** `cpgFree` was 54107 to 54171 pages in
+  the readings 3 to 5 and 53645 to 53665 in the readings 6 to 12. The fall of
+  509 pages happened between the readings 5 and 6, in the interval that had the
+  answer of 6.58 s. In that interval `cpgCommit`, `cpgLocked` and `cpgOther`
+  rose by 26, 32 and 37 pages, and `cpgDiskcache` did not change.
+* **`cpgCommit` fell by 159 pages** between the base reading and the next one
+  and was 15788 to 15831 pages from then on. For the change from the base
+  reading to the last one, the tool prints -141 pages.
+
+**The closings of Windows with the driver loaded.** The shutdown through the
+daemon in step 7 was the first closing of Windows on this machine with the
+driver loaded. It closed the run of Windows that had begun with the hard reset
+of step 5 and in which the probe driver had been loaded and unloaded 12 times.
+The request was accepted. 63 s later the machine did not respond, and the
+person found it switched off on 2026-12-28. The cold start that followed showed
+no ScanDisk and no startup menu, and Windows started the daemon, which loaded
+the driver. `tools/restart_check.py` then restarted Windows without `force`,
+with the person at the screen: "the daemon of a new run of Windows answers
+after 45.4 s". The driver was loaded again after it. Both closings completed.
+Two closings are too few to exclude a rare hang.
+
+**`/uninstall` started through the daemon.** For the control of the Explorer
+view the person installed the daemon again. After the control, `proc_exec`
+started `C:\MCP9X\MCP9X.EXE /uninstall`. The connection ended before the answer
+of the call came, and 8 s and 27 s later the port refused connections. The
+error text of the bridge for a connection that ends in a call says "The daemon
+restarts its worker in about a second", which is not true of this case.
+`tools/install_check.py`, the tool of the bench for `/uninstall`, types the
+command at Start > Run, so its runs do not cover a start of `/uninstall`
+through the daemon.
+
+**Input that repeated.** At about 21:33 on 2026-12-27, 8 minutes after
+`/install` and 4 minutes after the readings of step 3, the person could not use
+the desktop: a closed "My Computer" opened again, and a context menu closed as
+soon as it opened. `SYS_HEALTH` had no flag set. The fault ended when the
+person pressed and released Enter, Esc, both Ctrl keys, Alt, Shift and the
+Windows key, which suggests that a key was repeating or was held as pressed.
+Where that state came from is not known. The bridge had sent no request that
+makes input, activates a window or starts a program. The driver writes to the
+keyboard controller only for the pulse of the hard reset. A key release that
+Windows lost while the driver ran interrupt 13h in step 3 is not excluded. A
+trial followed: the person typed text and rows of digits into Notepad while a
+client sent one request after the other for 20 s. No digit was missing or
+doubled in the 63 characters that the person typed during 10640 requests
+`HW_DISK_READ`, or in the 28 typed during 14023 requests `HW_DISK_INFO`. The
+person typed less than the trial had planned, so a rare loss of a key event is
+not excluded.
+
+**Also seen on this machine.**
+
+* `fs_drives` gave 2096832 KB as the size and as the free space of each of the
+  four volumes. `src/daemon/fs.c` calls `GetDiskFreeSpaceA`, which reports at
+  most 2 GB on Windows 95 OSR2 and Windows 98. The description of the tool does
+  not say so.
+* The log of the daemon has one stall of the desktop of 1.4 s on 2026-12-27
+  while the bridge sent no request. By the clocks of the host and of the
+  machine, the DHCP lease of the machine was due for renewal within a few
+  seconds of the stall. That a renewal was sent then was not checked.
+
+**The rehearsal on the guest.** On 2026-12-27, before the run, the steps 2 to
+6, the deletion of the test files in step 7 and the restart of step 8 were made
+on the Windows 98 SE guest with the same two files and the same settings of
+`MCP9X.INI`. `tools/deploy.py` put the files on the guest in place of a typed
+`/install`, and `/uninstall` and ScanDisk were not rehearsed. Step 4 had 308
+passed and 59 skipped tests; the guest has a second hard disk. The hard reset
+of step 5 returned after 25.4 s, and step 6, shortened to about 4 minutes,
+ended with "VERDICT: as expected". In step 8 `tools/restart_check.py` ended
+with "no daemon answered at the end of the 180 s", and the screen was the one
+that Windows shows while it shuts down. The state of the processor was not
+read, so this hang is not identified as the one of "A restart of Windows 98 SE
+after which the machine did not start". Three more restarts through the daemon
+with the driver loaded completed, after 29.4 s, 27.8 s and 27.9 s: one on a
+guest that had just started, and two after the steps 5 and 6 and the deletion
+of the test files in step 7. So one restart of four hung on the guest, and its
+cause is not known.
+
+**What the run shows and what it does not.** It is one run on one machine with
+Windows 98 SE, the machine of 2026-12-23. On this machine the driver loaded at
+each start of the worker; the commands for physical memory, port sequences and
+reads of disk sectors passed their tests; the reset by the driver restarted the
+machine while `HANG16.EXE` held `Win16Mutex`; and in 1.5 hours of calls the
+window of the driver kept its address and the private pages of the daemon did
+not grow. The run does not show these things:
+
+* A soak of 24 hours on hardware. The run with the calls lasted 1.5 hours, and
+  its locked pages have no reference run.
+* A write of a sector or a lock of a volume or a disk on hardware: the write
+  class for sectors was off.
+* The 50 tests that need the debug build, among them every test of
+  `test_driver.py`, did not run on this machine, and neither did
+  `tools/install_check.py`.
+* The reset on another board. One board with one keyboard controller was reset,
+  once.
+* The three parts of "A real machine" that the procedure leaves out.
+* A hard reset during writes on hardware.
+* Whether ScanDisk runs at a start of Windows 98 SE with `AutoScan=1` after a
+  reset at which every volume carries the mark of a cleanly closed volume, and
+  which marks the volumes of the real machine carried at its reset.
+* Why the driver refused the reads of the four pages, and what a read of them
+  with the device flag returns.
+* The cause of the input that repeated, of the answer of 6.58 s and of the
+  levels of traffic.
+* Whether the two failed tests pass on this machine without their assumptions:
+  neither test was changed.

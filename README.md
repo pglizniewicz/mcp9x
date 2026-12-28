@@ -25,8 +25,12 @@ set"). On physical hardware the daemon ran on one machine, with Windows
 98 SE (`docs/TESTING.md`, "The run on a real machine"). The
 commands of the Ring 0 driver `MCP9X.VXD` (phase 4) for memory, port
 sequences, reads and writes of disk sectors, and the hard reset are
-built. They ran on the emulated machines only. The serial emergency
-channel (phase 5) is not built.
+built. They ran on the emulated machines. On physical hardware the
+driver ran on one machine, with Windows 98 SE: the commands for memory,
+for port sequences and for reads of disk sectors ran there, as did the
+hard reset, and no write of a disk sector was sent (`docs/TESTING.md`,
+"Phase 4: the run on a real machine with the driver"). The serial
+emergency channel (phase 5) is not built.
 
 The daemon and the bridge are at version 0.1 (`DAEMON_VERSION` in
 `proto/mcp9x.def`, `version` in `bridge/pyproject.toml`); version 1.0 is
