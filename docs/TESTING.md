@@ -11478,13 +11478,14 @@ the exit runs; the controls of the recovery ladder are those of 2026-12-25.
 only without the driver. The tests of `test_driver.py` and the other tests that
 need the debug build ran against the debug build only. No test of `tests/live`
 makes a hard reset. Of the cases of the reset in "Phase 4, step 7: the reset by
-the driver", only the case `ladder` ran with the files of the exit runs. The
-runs of 24 hours were made on two of the seven systems, and the `SYS_PING` run
-of 24 hours on a third one, the Polish Windows 98 SE, which runs the same
-version of Windows as one of the two, in another language. No run of this
-chapter was made on a real machine. "Phase 4: the run on a real machine with
-the driver" records the run of the release build of the daemon and the driver
-on a real machine.
+the driver", these runs made only the case `ladder` with the files of the exit
+runs. The case `plain` ran with them on Windows 98 SE on 2026-12-28 ("No
+ScanDisk after the reset"). The runs of 24 hours were made on two of the seven
+systems, and the `SYS_PING` run of 24 hours on a third one, the Polish Windows
+98 SE, which runs the same version of Windows as one of the two, in another
+language. No run of this chapter was made on a real machine. "Phase 4: the run
+on a real machine with the driver" records the run of the release build of the
+daemon and the driver on a real machine.
 
 ## Phase 4: the run on a real machine with the driver (2026-12-27 and 2026-12-28)
 
@@ -11671,11 +11672,52 @@ each volume in it:
   mark and `C:` did not, and the log names only `C:`. One start of
   Windows 95 OSR2 with the mark on `D:` and not on `C:` had the same result.
 
-No start of Windows 98 SE with `AutoScan=1` was made on the bench after a reset
-at which every volume carried the mark. One explanation fits these readings:
-the flush of the driver left the mark on all four volumes of the real machine,
-and ScanDisk does not check a volume that carries the mark. This is an
-inference, and neither of its two parts was read on the real machine.
+The list has no start of Windows 98 SE with `AutoScan=1` after a reset by
+`MCP9X.VXD`. In a control on the Windows 98 SE guest on 2026-12-28, three such
+starts were made, two with the driver of this chapter and one with a control
+build of the driver. In each of its three runs the guest was started from its
+saved state with `AutoScan=1` written into `C:\MSDOS.SYS`, and was reset once
+by the driver with `tools/hardreset_run.py`. `C:\SCANDISK.LOG` was read from
+the image of the disk before the start, from the copy of the disk at the reset
+and from the image after the start that followed the reset. In the saved state
+the log has 433 bytes and the date 2026-12-15.
+
+| Daemon and driver | Case | `C:` and `D:` at the reset | `C:\SCANDISK.LOG` after the next start | Time from the reset until the daemon listened |
+| :--- | :--- | :--- | :--- | :--- |
+| the `MCP9X.EXE` and the `MCP9X.VXD` of this chapter | `ladder` | both carried the mark | the same 433 bytes | 31.5 s |
+| the same two files | `plain` | both carried the mark | the same 433 bytes | 25.2 s |
+| the control build without the flush of the volumes, with the debug build of the daemon | `plain` | neither carried the mark | 1394 bytes, dated 2026-12-28 | 79.0 s |
+
+In the first two runs ScanDisk did not run. The log had the same bytes before
+the start, at the reset and after the next start, `MSDOS.SYS` in the copy of
+the disk at the reset had `AutoScan=1`, and the daemon of the next run of
+Windows read both test files as they had been written. In the run of the
+control build ScanDisk ran: the log got a part that names drive C and drive D,
+and on `D:` ScanDisk reported one chain of 4,032 lost clusters and freed them.
+In that run the tool reported the two failures that the table of
+"The protections and their controls" in
+"Phase 4, step 7: the reset by the driver" has for this control build: the test
+file of `D:` was not whole on the disk at the reset, and the daemon of the next
+run of Windows did not find it. The tool waits 5 s between two attempts to
+reach the daemon, so each time in the table can be about 6 s more than the
+daemon needed until it listened. The run of the same control build in the case
+`plain` with `AutoScan=0` on 2026-12-25 had 26.2 s. Which part of the
+difference ScanDisk took was not examined.
+
+In these three starts and in the twelve of the list, the part that ScanDisk
+added to its log at the start names every volume that did not carry the mark at
+the reset and no volume that carried it. In the two starts in which every
+volume carried the mark, nothing was added. So on the Windows 98 SE guest
+ScanDisk did not run at the start after a reset by the driver at which every
+volume carried the mark, and the quoted sentence of `pkg/README.TXT` does not
+hold for such a reset. For the real machine it is an inference that the flush
+of the driver left the mark on all four volumes and that ScanDisk therefore did
+not run. The `C:\SCANDISK.LOG` of the real machine kept its date, as in the
+first two runs of the control. The marks of its four volumes at the reset were
+not read. In the control the test files had been written through the daemon,
+which closes the file at the end of each write request, and the daemon had
+closed its log before the reset. No start with `AutoScan=1` was made after a
+reset by `MCP9X.VXD` during which a test program held a file open.
 
 ScanDisk for Windows, which the person ran on 2026-12-28 after `/uninstall`,
 found no error on `C:`, `D:`, `E:` and `F:`. It was the first check of the
@@ -11770,8 +11812,10 @@ person found it switched off on 2026-12-28. The cold start that followed showed
 no ScanDisk and no startup menu, and Windows started the daemon, which loaded
 the driver. `tools/restart_check.py` then restarted Windows without `force`,
 with the person at the screen: "the daemon of a new run of Windows answers
-after 45.4 s". The driver was loaded again after it. Both closings completed.
-Two closings are too few to exclude a rare hang.
+after 45.4 s". The driver was loaded again after it. Asked on 2026-12-28 what
+the screen had shown during this restart, the person answered that it had shown
+the usual closing and start of Windows. Both closings completed. Two closings
+are too few to exclude a rare hang.
 
 **`/uninstall` started through the daemon.** For the control of the Explorer
 view the person installed the daemon again. After the control, `proc_exec`
@@ -11847,9 +11891,9 @@ not grow. The run does not show these things:
   once.
 * The three parts of "A real machine" that the procedure leaves out.
 * A hard reset during writes on hardware.
-* Whether ScanDisk runs at a start of Windows 98 SE with `AutoScan=1` after a
-  reset at which every volume carries the mark of a cleanly closed volume, and
-  which marks the volumes of the real machine carried at its reset.
+* Which marks the volumes of the real machine carried at its reset. On the
+  guest, ScanDisk did not run after a reset at which both volumes carried the
+  mark ("No ScanDisk after the reset").
 * Why the driver refused the reads of the four pages, and what a read of them
   with the device flag returns.
 * The cause of the input that repeated, of the answer of 6.58 s and of the
