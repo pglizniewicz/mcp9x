@@ -11478,8 +11478,8 @@ the exit runs; the controls of the recovery ladder are those of 2026-12-25.
 only without the driver. The tests of `test_driver.py` and the other tests that
 need the debug build ran against the debug build only. No test of `tests/live`
 makes a hard reset. Of the cases of the reset in "Phase 4, step 7: the reset by
-the driver", these runs made only the case `ladder` with the files of the exit
-runs. The case `plain` ran with them on Windows 98 SE on 2026-12-28 ("No
+the driver", these runs covered only the case `ladder` with the files of the
+exit runs. The case `plain` ran with them on Windows 98 SE on 2026-12-28 ("No
 ScanDisk after the reset"). The runs of 24 hours were made on two of the seven
 systems, and the `SYS_PING` run of 24 hours on a third one, the Polish Windows
 98 SE, which runs the same version of Windows as one of the two, in another
@@ -11628,13 +11628,13 @@ and `C:\SCANDISK.LOG` kept its date of 2026-12-23. This was not expected. In
 the measurements of "The next start with `AutoScan=1`", ScanDisk ran at each of
 the twelve starts of Windows 98 SE with `AutoScan=1` after a reset by the probe
 driver (six in the runs for the record and six in the trials before them), and
-in the two starts of the table there it repaired both test files;
-`pkg/README.TXT` says of `AutoScan=1`: "ScanDisk then checks the drives before
-Windows starts." In those measurements a test program had written two files
-directly before the pulse or held them open. Here the daemon had closed its log
-before it asked the driver to flush the volumes and to reset the machine, the
-file of 44 bytes was written and closed, and the text of Notepad was never
-saved; which files Windows itself had open was not read.
+in the two starts of the table there it repaired both test files; at the time
+of the run `pkg/README.TXT` said of `AutoScan=1`: "ScanDisk then checks the
+drives before Windows starts." In those measurements a test program had written
+two files directly before the pulse or held them open. Here the daemon had
+closed its log before it asked the driver to flush the volumes and to reset the
+machine, the file of 44 bytes was written and closed, and the text of Notepad
+was never saved; which files Windows itself had open was not read.
 
 1 hour and 37 minutes after the reset, in the same run of Windows, entry 1 of
 the first FAT of each volume was read with `hw_sector_read`. Bit 27 of that
@@ -11709,7 +11709,7 @@ added to its log at the start names every volume that did not carry the mark at
 the reset and no volume that carried it. In the two starts in which every
 volume carried the mark, nothing was added. So on the Windows 98 SE guest
 ScanDisk did not run at the start after a reset by the driver at which every
-volume carried the mark, and the quoted sentence of `pkg/README.TXT` does not
+volume carried the mark, and the quoted sentence of `pkg/README.TXT` did not
 hold for such a reset. For the real machine it is an inference that the flush
 of the driver left the mark on all four volumes and that ScanDisk therefore did
 not run. The `C:\SCANDISK.LOG` of the real machine kept its date, as in the
@@ -11719,9 +11719,53 @@ which closes the file at the end of each write request, and the daemon had
 closed its log before the reset. No start with `AutoScan=1` was made after a
 reset by `MCP9X.VXD` during which a test program held a file open.
 
+On 2026-12-28 the code that chooses the drives for ScanDisk was read in a
+disassembly of two files of the Windows 98 SE guest, `IO.SYS` (222390 bytes,
+SHA-256 `2db8f238…`) and `WIN.COM` (24791 bytes, SHA-256 `c4aeaf44…`). `IO.SYS`
+stores the value of `AutoScan` in one byte of the DOS data, at offset 60h of
+the list of lists that INT 21h AH=52h returns. `IO.SYS` sets bit 80h of that
+byte for the value 0, bit 02h for the value 2 and neither bit for the value 1.
+At offset 1474h of the file, `WIN.COM` has a routine that reads this byte. It
+calls the routine from one place, in the code at its start; that code skips the
+call when the character after the first `/` of the command line (after the
+first `-` when the command line has no `/`) is `?`, or `m`, `w` or `z` in
+either case, when INT 2Fh AX=1611h returns AX=0 and bit 80h of BL set, or when
+INT 2Fh AX=160Ah returns AX=0. With bit 80h set the routine returns at once.
+Otherwise it goes through the drives `C:` to `Z:`. It leaves out, among others,
+a remote drive, a FAT12 volume, a redirected drive and a drive whose FAT sector
+it cannot read; a removable drive is left out with one exception whose code was
+not traced. From each of the other drives it reads one sector with INT 21h
+AX=7305h, the first sector of the first FAT, and takes the highest byte of
+entry 1. For a FAT32 volume with mirroring off whose active FAT is not the
+first one, the code adds the offset of the active FAT to the sector number, but
+the multiplication that computes this offset overwrites the register that holds
+the drive number with 0; what the routine then does with such a drive was not
+traced. The routine adds the drive to the command line of ScanDisk, which
+begins with ` /CUSTOM /SIMPLEUI`, when the mark of a cleanly closed volume is
+clear, or when the bit below the mark (bit 26 on FAT32, bit 14 on FAT16) is
+clear. `tools/fatstate.py` prints the state of that bit as "no disk error" or
+"DISK ERROR"; when a drive has it clear, the routine adds ` /SURFACE` after the
+drives. When it has added no drive, the routine returns and starts no program.
+When a drive lacks the mark, the routine starts `SCANDISK.ALT`, or
+`SCANDISK.EXE` if `SCANDISK.ALT` is not found, and it prints no message and
+waits for no key before that. When every drive that it added has the mark and
+`AutoScan` is 1, the routine prints a message and sounds a beep before it
+starts ScanDisk, and it waits for a key for about 30 s at most; with
+`AutoScan=2` it does none of these. So the `WIN.COM` of the guest has the rule
+that was observed at the starts, and it also covers a drive with the bit below
+the mark clear. The three runs of the control did not have that case: in each
+of them `tools/fatstate.py` printed "no disk error" for both volumes. Among the
+things that were not read are what `SCANDISK.EXE` does with the drives on its
+command line, which code of Windows sets and clears the two bits, and the
+`IO.SYS` and the `WIN.COM` of the real machine, which were not compared with
+the files of the guest. That the mark is set after the flush of the driver is
+therefore known only from the readings of the mark.
+
 ScanDisk for Windows, which the person ran on 2026-12-28 after `/uninstall`,
 found no error on `C:`, `D:`, `E:` and `F:`. It was the first check of the
-volumes after the reset. The quoted sentence of `pkg/README.TXT` is unchanged.
+volumes after the reset. From revision 2.34 of `PLAN.md`, `pkg/README.TXT` says
+that ScanDisk checks each drive that Windows had not marked as closed, and that
+after a reset by the driver ScanDisk may not run at all.
 
 **The run of 1.5 hours with the calls.** `tools/memleak_run.py` ran with
 `--hours 1.5 --every 10 --soak 0` in the run of Windows that began with the
