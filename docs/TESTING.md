@@ -11716,8 +11716,8 @@ not run. The `C:\SCANDISK.LOG` of the real machine kept its date, as in the
 first two runs of the control. The marks of its four volumes at the reset were
 not read. In the control the test files had been written through the daemon,
 which closes the file at the end of each write request, and the daemon had
-closed its log before the reset. No start with `AutoScan=1` was made after a
-reset by `MCP9X.VXD` during which a test program held a file open.
+closed its log before the reset. No start of this control had a file that a
+test program held open; the second control, below, has such starts.
 
 On 2026-12-28 the code that chooses the drives for ScanDisk was read in a
 disassembly of two files of the Windows 98 SE guest, `IO.SYS` (222390 bytes,
@@ -11760,6 +11760,173 @@ command line, which code of Windows sets and clears the two bits, and the
 `IO.SYS` and the `WIN.COM` of the real machine, which were not compared with
 the files of the guest. That the mark is set after the flush of the driver is
 therefore known only from the readings of the mark.
+
+A second control on the Windows 98 SE guest, on 2026-12-28, made starts with
+`AutoScan=1` after a reset by `MCP9X.VXD`, with test files that a program had
+written and had either closed or kept open. It used the `MCP9X.EXE` and the
+`MCP9X.VXD` of this chapter and the steps of the first control. Two cases of
+`tools/hardreset_run.py` were written for it, `openfile` and `closedfile`. In
+both, the tool writes a file `MCPFLUSH.DAT` of 79 sectors (40448 bytes) to `C:`
+and to `D:` through the daemon and starts the fixture `NETPROBE.EXE`. When
+Windows has run for 60 s, `NETPROBE.EXE` opens both files and appends
+79 sectors to each with `WriteFile`. In the case `closedfile` it then closes
+both files; in the case `openfile` it keeps them open. The tool asks for the
+reset at once: in the 13 starts of this control the request was sent 10 to
+17 ms after the start of the append, by the clock of the emulator.
+`NETPROBE.EXE` keeps two more files of `C:` open, which it opens at its start:
+`WIN.INI` for reading, and `NETPROBE.LOG` in the temporary directory for
+writing, with `CREATE_ALWAYS`. The saved state of the guest has `NETPROBE.LOG`,
+with 0 bytes. With `--probe-log committed` the two cases make `NETPROBE.EXE`
+write 1024 bytes to `NETPROBE.LOG` and call `FlushFileBuffers` for the handle
+of that file, before the tool waits until Windows has run for 60 s. In 11 of
+the 13 starts a script of the bench also read the copies of the disks at the
+reset for clusters that the FAT has in use and that no directory entry reaches,
+and for files whose cluster chain is not as long as their size needs. Each line
+of the table is two starts. The second start of each line was made with the
+code of the two cases as it is in `tools/hardreset_run.py`, and the first start
+with a version of the tool that differs in texts that it prints.
+
+| `NETPROBE.LOG` | The two test files | `C:` at the reset | `D:` at the reset | Size of each test file in its directory entry at the reset | ScanDisk at the next start | Time from the reset until the daemon listened |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| written and flushed | closed | carried the mark | carried the mark | 80896 bytes | did not run: `C:\SCANDISK.LOG` kept its 433 bytes | 29.1 s and 29.3 s |
+| written and flushed | written and open | no mark | no mark | 40448 bytes | checked drive C and drive D | 31.0 s and 35.3 s |
+| not written | closed | no mark | carried the mark | 80896 bytes | checked drive C | 41.6 s and 30.2 s |
+| not written | written and open | no mark | no mark | 40448 bytes | checked drive C and drive D | 31.0 s and 35.1 s |
+
+The starts of the first two lines differ only in what `NETPROBE.EXE` did with
+the two test files after the append. With the files closed, both volumes
+carried the mark at the reset, each directory entry had the size of both
+writes, and ScanDisk did not run. In these starts `NETPROBE.LOG` was open,
+written and flushed with `FlushFileBuffers`; its directory entry at the reset
+had the 1024 bytes of the write and one cluster. So `C:` carried the mark
+although a program had written, flushed and not closed a file on it. With the
+test files open, neither volume carried the mark. All 79 appended sectors of
+each file were on the disk, in the cluster chain of the file, and the directory
+entry had the size of the first write: on `C:` the chain had 20 clusters where
+the size needs 10, and on `D:` it had 79 where the size needs 40. At the next
+start ScanDisk added a part for drive C and a part for drive D to its log. Each
+part has the lines "Directory entry C:\MCPFLUSH.DAT had an incorrect
+size." and "ScanDisk successfully corrected the directory entry.", with `D:` in
+the part for drive D. Windows then started without a key press. The daemon of
+that run of Windows read 80896 bytes from `D:\MCPFLUSH.DAT`, the size of the
+two writes, and 81920 bytes from `C:\MCPFLUSH.DAT`, the length of its 20
+clusters of 4096 bytes, which is 1024 bytes more than the two writes. In each
+of the two files all 158 sectors of the two writes were at their place, and the
+daemon appended 8 bytes and 32768 bytes to each file. The starts of the fourth
+line had the same readings for the test files as the starts of the second line.
+
+In the starts of the third line `C:` did not carry the mark although the test
+files were closed, and ScanDisk checked drive C and not drive D. In the copy of
+`C:` at the reset every file had a chain as long as its size needs and no
+cluster was lost. The directory entry of `NETPROBE.LOG` had 0 bytes, no cluster
+and a time stamp of 2026-12-28; in the saved state its date is 2026-12-11. The
+starts of the third line differ from those of the first line only in that
+`NETPROBE.EXE` did not run the probe that writes to `NETPROBE.LOG` and calls
+`FlushFileBuffers` for the handle of that file. So `C:` was most likely without
+the mark because a program had opened a file on it with `CREATE_ALWAYS`, had
+not written to that file and held it open. This is an inference from the two
+starts of each of these two lines; a start in which `NETPROBE.EXE` closes that
+handle without a write was not made. In the six starts of the table in which
+`C:` was without the mark, the part of the log of ScanDisk for drive C has the
+lines "The free space was being reported incorrectly." and "ScanDisk
+successfully fixed the free space count."; in the starts of the third line it
+names no other problem. In all twelve starts of the Windows 98 SE guest after a
+reset by the probe driver, which the list above names, `C:` was without the
+mark at the reset. Those starts ran `NETPROBE.EXE` too, and their tool has no
+step that flushes the handle of `NETPROBE.LOG`. That this handle was the reason
+for the missing mark in the two starts in which `D:` carried the mark is an
+inference; in the other ten the test file on `C:` may have been the reason as
+well.
+
+The tool looks for the port of the daemon in a loop that tries to connect with
+a time-out of 1 s, waits 5 s and reads the screen of the emulator. The times of
+the table are in three groups about 6 s apart: 29.1 to 31.0 s, 35.1 and 35.3 s,
+and 41.6 s. Why one start of the third line took about 11 s longer than the
+other was not examined.
+
+In five more starts the two cases did not wait: two starts, one of `closedfile`
+and one of `openfile`, with a version of the tool that is not in the repository
+and whose cases have no wait, and three starts of `closedfile` with a control
+copy of the tool without the wait, one of the three with
+`--probe-log committed`. In these five starts the request was sent 27 to 29 s
+after the start of Windows and less than 1 s after the start of `NETPROBE.EXE`.
+`C:` was without the mark in all five starts without the wait, also in the
+start with the test files closed and `NETPROBE.LOG` written and flushed. `D:`
+carried the mark in the four starts of `closedfile` and not in the start of
+`openfile`, and the sizes of the test files were those that the table gives for
+the same case. In all five ScanDisk reported for drive C
+"There was one lost cluster." and "ScanDisk reclaimed the lost cluster as free
+space."; in the start of `openfile` it also corrected the size of both test
+files. In the three starts with the control copy the copy of `C:` at the reset
+was read: cluster 5983 was in use in the FAT, with an end mark, and no
+directory entry reached it. In one of the three the cluster begins with the
+lines `{`, `o c15282c0 9600 "C:\MCP9X\NETPROBE.EXE"` and `R c15282c0 7200 a00`;
+in the other two the lines are the same, except that their numbers are c1530bc0
+and c15278e0. 9600h is the size of `NETPROBE.EXE`. Each of the 24 files with
+the extension `LGC` in `C:\WINDOWS\APPLOG` of the saved state of the guest
+begins with `{` and a line of the form `o`, a number, a size and the path of a
+program, and the saved state has no such file for `NETPROBE.EXE`. In four
+starts with the wait, the second start of each line of the table, the directory
+entry of `C:\WINDOWS\APPLOG\NETPROBE.LGC` at the reset was read: the file had
+1419 bytes and one cluster, cluster 5983. In the last of the starts without the
+wait the copy of `C:` at the reset was read for that name as well: the
+directory had no file `NETPROBE.LGC`. The copy had 3150 files, as many as each
+copy from the starts with the wait, and each of the four of those copies that
+were read for that name has `NETPROBE.LGC`; so the directory most likely had
+the file under another name and without a cluster in its entry. That entry was
+not read. The saved state has a file `RUNDLL32.~~C` in that directory, which
+begins with text of the same form as the text in cluster 5983. So in that start
+the cluster most likely held the first data of `NETPROBE.LGC`, and no directory
+entry reached it. In the other two starts with the control copy the directory
+was not read for that name. Which program of Windows writes the `LGC` files was
+not read. That the file with this cluster is the reason why `C:` was without
+the mark is an inference from one start, the start with the test files closed
+and `NETPROBE.LOG` written and flushed. In the other four starts without the
+wait `NETPROBE.LOG` was open and not written, and in the start of `openfile`
+the test file on `C:` was open as well. In the eight starts of the table no
+cluster was lost.
+
+In three of the five starts without the wait one reading of the tool was not as
+expected: the tick count that the daemon of the next run of Windows reported
+was not lower than the tick count before the reset. In two of the three the
+tool printed the numbers, 28852 against 27191 and 29410 against 27287. In the
+starts without the wait the reset came 27 to 29 s after the start of Windows,
+and the tool read the tick count from the daemon of the next run about 10 s
+after it had found the port of the daemon open. In the eight starts with the
+wait the tick count after the restart was 25354 to 30449, and the tick count
+before the reset was 60096 to 60220.
+
+In the 13 starts of the second control, as in the fifteen starts before it,
+ScanDisk added a part to its log for every volume that did not carry the mark
+at the reset and for no volume that carried it. This agrees with the rule read
+in `WIN.COM`. No volume that carried the mark had a test file with a wrong
+size. In the 11 starts in which the copies of the disks were read for lost
+clusters and cluster chains, no volume that carried the mark had a lost cluster
+or a file whose chain was not as long as its size needs. So on the
+Windows 98 SE guest, after the flush of the driver, a volume was without the
+mark when a program had a file on it that the program had written and had
+neither flushed with `FlushFileBuffers` nor closed. Most likely the same is
+true of a file that a program has opened with `CREATE_ALWAYS` and not written,
+and of a file that Windows itself has written and not closed. At the next start
+ScanDisk checked each volume without the mark and corrected the size of each
+test file that had a wrong size; in the five starts without the wait it also
+freed one lost cluster on `C:`. In all 13 starts Windows then started without a
+key press. `pkg/README.TXT` says that in tests on Windows 98 SE the flush of
+the driver left every drive marked as closed. That sentence describes the two
+starts of the first control in which the driver flushed the volumes; in the
+second control it was not true for a volume with a file of one of these three
+kinds. Each combination of case, state of `NETPROBE.LOG` and wait has one to
+three starts on one guest, with one size of file. The following were not
+measured: a file written in another way than with `WriteFile` (a mapped file, a
+file of a 16-bit program); a reset by `MCP9X.VXD` while a program holds open,
+without a flush, a file that it wrote more than 11 ms before the request (in
+the five starts of `openfile` the append was started 10 or 11 ms before the
+request; the probe driver made resets 5 s after such a write, without a flush
+of the volumes: "Phase 4, step 3: the flush before a hard reset"); a reset by
+`MCP9X.VXD` on a system other than Windows 98 SE while a program has a file
+that it has written and has neither flushed nor closed (the probe driver made
+such resets on four other systems: "Phase 4, step 3: the flush before a hard
+reset", "The next start with `AutoScan=1`"); and the real machine.
 
 ScanDisk for Windows, which the person ran on 2026-12-28 after `/uninstall`,
 found no error on `C:`, `D:`, `E:` and `F:`. It was the first check of the

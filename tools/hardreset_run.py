@@ -49,6 +49,34 @@ Cases with the driver of the product:
     unload     The daemon has no driver (Driver=0). VXDCALL loads the
                driver, sets the time-out and closes its handle, so that
                Windows unloads the driver: no reset, and Windows runs on.
+    openfile   Writes MCPFLUSH.DAT of 79 sectors to C: and D: through the
+               daemon, which closes each file. Then copies and starts
+               NETPROBE.EXE. When Windows has run for 60 s, NETPROBE.EXE
+               opens both files, appends 79 sectors to each and keeps
+               them open, and the reset is asked for at once. The wait
+               makes the tick count of the next run, which the case reads
+               about 10 s after the daemon listens, lower than the one
+               before the reset. In starts with a version and a control
+               copy of this tool whose cases did not wait, C: was without
+               the mark and had one lost cluster, most likely of a file
+               that Windows writes in its directory APPLOG while
+               NETPROBE.EXE starts (docs/TESTING.md, "No ScanDisk after
+               the reset").
+               The machine is reset, and every sector of the append is on
+               the disk, in the chain of its file.
+               The size in the directory entry and the mark of a cleanly
+               closed volume at the reset are printed as results, without
+               an expectation, and so is what the daemon of the next run
+               reads from the files and whether it can append to them.
+    closedfile As openfile, but NETPROBE.EXE closes both files before the
+               reset is asked for: the directory entries have the size of
+               both writes, and the daemon of the next run reads both
+               writes and can append to the files.
+
+NETPROBE.EXE creates its own log file in the temporary directory of the
+guest when it starts and keeps it open. With --probe-log committed the
+two cases make it write to that file once and call FlushFileBuffers for
+the handle, before the wait.
 
 Cases with a debug build of the daemon:
 
@@ -104,7 +132,9 @@ prints a line "BENCH" and ends with the exit status 4, or with 1 when
 another reading was not as expected. The mark of the test files is in
 mark.txt, which the tool writes before the request. After a cold start of
 the emulator, the case resume with --resume MARK makes the checks of the
-next run of Windows.
+next run of Windows. The case resume reads MCPRESET.DAT, which the cases
+openfile and closedfile do not write, so after a line "BENCH" one of these
+two cases must be run again.
 
 --expect none|early|unit|arm|late names what the case must see: no reset
 in --quiet seconds (none), a reset at once (early), a reset after the
@@ -131,13 +161,18 @@ from pathlib import Path
 import fatstate
 import vxdprobe_run as base
 from deploy import read_file, write_file
-from mcp9x_bridge import proto, uimsg
+from mcp9x_bridge import fsmsg, proto, uimsg
 from mcp9x_bridge.client import GuestClient
 from mcp9x_bridge.errors import BridgeError, GuestError
 from vxdprobe_run import ROOT, Run, say
 
+# The probes of NETPROBE.EXE that the cases openfile and closedfile start (src/fixtures/netprobe.c).
+base.PROBES.update({"O": "topen", "S": "twrite", "m": "tclose", "A": "append"})
+
 RESET = struct.Struct("<IB")
 SECTOR = 512
+FLUSH_SECTORS = 79  # the sectors of one write of the S probe of NETPROBE.EXE
+FILE_CASE_TICK = 60000  # the cases openfile and closedfile open the test files when Windows has run this long, in ms
 # The times of include/mcp9x_vxd.h and of src/daemon/hardreset.c, in ms.
 ARM_MS = 30000
 UNIT_MS = 60000
@@ -317,7 +352,8 @@ class ResetRun(Run):
             self.machine(lambda a: a.screenshot(str(self.out / "noconnection.png")))
             if "desktop" in screen and card.startswith("lost"):
                 self.card_lost = True
-                say("  BENCH: Windows runs and the emulated card raises no interrupt; the checks of the next run need --resume")
+                todo = "the checks of the next run need --resume" if read_back else "the case must be run again"
+                say(f"  BENCH: Windows runs and the emulated card raises no interrupt; {todo}")
                 return
             self.expect("Windows starts again and its daemon listens", False)
             return
@@ -326,7 +362,11 @@ class ResetRun(Run):
         if not self.expect("the daemon opens a session", await self.session(120)):
             return
         if self.tick_before:
-            self.expect("its tick count is lower than before the reset", await self.tick() < self.tick_before)
+            tick = await self.tick()
+            self.expect(
+                f"its tick count is lower than before the reset ({tick} against {self.tick_before})",
+                tick < self.tick_before,
+            )
         for letter in read_back:
             try:
                 data = await read_file(self.client, f"{letter}:\\MCPRESET.DAT")
@@ -501,6 +541,158 @@ async def case_aftersoft(run: ResetRun) -> None:
 
 async def case_ladder(run: ResetRun) -> None:
     await reset_case(run, soft_that_waits_then_stall)
+
+
+async def netprobe(run: ResetRun) -> bool:
+    """Copies NETPROBE.EXE to the guest and starts it. The probe driver is not loaded."""
+    await run.kill("NETPROBE.EXE")
+    await run.wait_gone("NETPROBE.EXE", 10)
+    await run.fixture("NETPROBE.EXE")
+    await run.exec(f'"{run.path("NETPROBE.EXE")}" {run.args.probe_port}')
+    limit = time.monotonic() + 30
+    version = None
+    while version is None and time.monotonic() < limit:
+        version = run.np.ask("v", 2.0)
+        if version is None:
+            await asyncio.sleep(1)
+    return run.expect(f"NETPROBE.EXE responds ({version})", version is not None)
+
+
+def examine_flush(run: ResetRun, stamp: str, closed: bool) -> None:
+    """Examines the test files in the copies of the disks at the reset.
+
+    stamp has the 8 digits of the tick count that NETPROBE.EXE wrote into the sectors of the append.
+    """
+    both = 2 * FLUSH_SECTORS * SECTOR
+    for letter in run.images:
+        state, lines = fatstate.examine(run.work / f"reset-{letter}.img")
+        (run.out / f"reset-{letter}.txt").write_text("\n".join(lines) + "\n")
+        writes = state["writes"]
+        assert isinstance(writes, dict)
+        write = writes.get(letter + stamp, {})
+        run.expect(
+            f"every sector of the append is on {letter}:, at its place in the chain of the file, the chain has its "
+            f"end mark, and the copies of the FAT are equal ({write.get('placed', 0)} of {FLUSH_SECTORS} sectors)",
+            write.get("placed", 0) == FLUSH_SECTORS and bool(state.get("chain_ends")) and state["fat_differences"] == 0,
+        )
+        if closed:
+            run.expect(
+                f"the directory entry of the closed file on {letter}: has the size of both writes, {both} bytes, "
+                f"and the chain is as long as that size needs (size {state.get('size')})",
+                state.get("size") == both and state.get("chain") == state.get("need"),
+            )
+        say(
+            f"  RESULT {letter}: at the reset: the directory entry has the size {state.get('size')}, which needs "
+            f"{state.get('need')} clusters, the chain has {state.get('chain')} clusters, {write.get('inside', 0)} of "
+            f"the {FLUSH_SECTORS} appended sectors are inside the size; mark of a cleanly closed volume: "
+            f"{'set' if state['clean'] else 'NOT set'}"
+        )
+
+
+async def read_flush(run: ResetRun, closed: bool) -> None:
+    """Prints what the daemon of the next run of Windows reads from the test files and whether it can append to them."""
+    for letter in run.images:
+        path = f"{letter}:\\MCPFLUSH.DAT"
+        try:
+            data = await read_file(run.client, path)
+        except (BridgeError, GuestError) as exc:
+            say(f"  RESULT after the restart: {path} is not read: {exc}")
+            if closed:
+                run.expect(f"the daemon of the next run reads both writes from {path}", False)
+            continue
+        good = 0
+        for number, at in enumerate(range(0, len(data), SECTOR)):
+            one = data[at : at + SECTOR]
+            if len(one) == SECTOR and one[:9] == b"MCPFLUSH" + letter.encode() and one[17:21] == f"{number:04X}".encode():
+                good += fatstate.right(one)
+        say(f"  RESULT after the restart: {path} has {len(data)} bytes, {good} sectors of the two writes at their place")
+        if closed:
+            run.expect(
+                f"the daemon of the next run reads both writes from {path}",
+                len(data) == 2 * FLUSH_SECTORS * SECTOR and good == 2 * FLUSH_SECTORS,
+            )
+        size = len(data)
+        accepted = 0
+        for part in (b"appended", bytes(32768)):
+            try:
+                payload = fsmsg.pack_fs_write(path, size, 0, part, base.CODEC)
+                size += fsmsg.parse_fs_write(await run.client.request(proto.FS_WRITE, payload))
+                accepted += 1
+                answer = f"accepted, the file has {size} bytes"
+            except GuestError as exc:
+                answer = f"refused: {exc}"
+            say(f"  RESULT a write of {len(part)} bytes at the end of {path}: {answer}")
+        if closed:
+            run.expect(f"the daemon appends to {path} twice", accepted == 2)
+
+
+async def file_case(run: ResetRun, closed: bool) -> None:
+    for letter in run.images:
+        data = b"".join(sector(letter, run.tag, n) for n in range(FLUSH_SECTORS))
+        await write_file(run.client, f"{letter}:\\MCPFLUSH.DAT", data)
+    (run.out / "mark.txt").write_text(run.tag + "\n")
+    say(f"  wrote {FLUSH_SECTORS * SECTOR} bytes to MCPFLUSH.DAT on C: and D: through the daemon, mark {run.tag}")
+    if not await netprobe(run):
+        return
+    if run.args.probe_log == "committed":
+        wrote = await run.probe("A")
+        if not run.expect(
+            f"A writes 1024 bytes to the log file of NETPROBE.EXE and flushes the handle ({wrote.detail} bytes)",
+            wrote.ok and wrote.detail == 1024,
+        ):
+            return
+    tick = await run.tick()
+    while tick < FILE_CASE_TICK:
+        await asyncio.sleep(min(5.0, (FILE_CASE_TICK - tick) / 1000 + 0.2))
+        tick = await run.tick()
+    say(f"  the tick count of the guest is {tick}")
+    opened = await run.probe("O")
+    if not run.expect(
+        f"O opens both test files, and both existed before (detail {opened.detail:X}h)",
+        opened.ok and opened.detail == 0x33,
+    ):
+        return
+    before_ms = int(str(run.info()["ms"]))
+    appended = await run.probe("S")
+    if not run.expect(
+        f"S appends {FLUSH_SECTORS} sectors to each file ({appended.detail} bytes)",
+        appended.ok and appended.detail == 2 * FLUSH_SECTORS * SECTOR,
+    ):
+        return
+    answer = run.np.ask("b") or ""
+    words = answer.split()
+    if not run.expect(
+        f"the b line of NETPROBE.EXE has the tick count of its write ({answer!r})",
+        len(words) == 5 and words[0] == "b",
+    ):
+        return
+    stamp = f"{int(words[4], 16):08X}"
+    if closed and not run.expect("m closes both test files", (await run.probe("m")).ok):
+        return
+    status = await run.hard()
+    say(
+        f"  the request is sent {run.sent_ms - before_ms} ms after the S probe was started, by the clock of the "
+        f"emulator; the sectors of the append have the tick count {stamp}"
+    )
+    if not run.expect(f"the daemon accepts the request (status {status})", status == proto.OK):
+        return
+    await run.client.close()
+    if await run.see("early") is None:
+        return
+    examine_flush(run, stamp, closed)
+    run.examine_log("reset: the driver resets the machine")
+    await run.after_restart(read_back="")
+    if run.card_lost or not await run.session(5):
+        return
+    await read_flush(run, closed)
+
+
+async def case_openfile(run: ResetRun) -> None:
+    await file_case(run, closed=False)
+
+
+async def case_closedfile(run: ResetRun) -> None:
+    await file_case(run, closed=True)
 
 
 async def case_refused(run: ResetRun) -> None:
@@ -761,6 +953,8 @@ CASES = {
     "stalled": case_stalled,
     "aftersoft": case_aftersoft,
     "ladder": case_ladder,
+    "openfile": case_openfile,
+    "closedfile": case_closedfile,
     "refused": case_refused,
     "first": case_first,
     "foreign": case_foreign,
@@ -820,6 +1014,10 @@ def main() -> int:
     parser.add_argument("--dir", default="C:\\MCP9X", help="directory of the daemon on the guest")
     parser.add_argument("--rounds", type=int, default=1, help=argparse.SUPPRESS)
     parser.add_argument("--megabytes", type=int, default=4, help="size of each test file")
+    parser.add_argument(
+        "--probe-log", choices=["created", "committed"], default="created",
+        help="the log file of NETPROBE.EXE in the cases openfile and closedfile: created and held open, or also written and flushed",
+    )  # fmt: skip
     parser.add_argument("--resume", metavar="MARK", help="the mark of the test files of the run that the case resume goes on with")
     parser.add_argument("--expect", choices=["none", "early", "unit", "arm", "late"], help="what the case must see")
     parser.add_argument("--quiet", type=int, default=75, metavar="SECONDS", help="how long --expect none watches")
