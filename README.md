@@ -29,7 +29,11 @@ built. They ran on the emulated machines. On physical hardware the
 driver ran on one machine, with Windows 98 SE: the commands for memory,
 for port sequences and for reads of disk sectors ran there, as did the
 hard reset, and no write of a disk sector was sent (`docs/TESTING.md`,
-"Phase 4: the run on a real machine with the driver"). The serial
+"Phase 4: the run on a real machine with the driver"). The exit checks
+of phase 4 are met: a soak of 24 hours and the hard reset during a
+blocked `Win16Mutex` ran on two of the emulated machines (Windows 95
+retail and Windows 98 SE), and a run of 1.5 hours and the same reset ran
+on the physical machine (`PLAN.md`, Phase 4, "Exit"). The serial
 emergency channel (phase 5) is not built.
 
 The daemon and the bridge are at version 0.1 (`DAEMON_VERSION` in
