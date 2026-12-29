@@ -11976,9 +11976,19 @@ starts the directory entry of `NETPROBE.LOG` at the reset had 0 bytes and no
 cluster. So on both guests `C:` was without the mark when `NETPROBE.EXE` had
 opened an existing file of 0 bytes with `CREATE_ALWAYS`, had not written to it
 and held it open, and `C:` carried the mark when that call had created the
-file. In the eight starts of this paragraph and of the paragraph before it,
-Windows started without a key press, no cluster was lost, and the request was
-sent 10 to 13 ms after the start of the append.
+file.
+
+In four more control starts of `closedfile`, two on each guest, the script of
+the bench put a `NETPROBE.LOG` of 1024 bytes, which takes one cluster, into the
+image before the start. In all four `C:` was without the mark, `D:` carried the
+mark, and ScanDisk checked drive C. At the reset the directory entry of
+`NETPROBE.LOG` had 0 bytes and no cluster. So `C:` was without the mark as well
+when the existing file held data before that call. The part of the log of
+ScanDisk for drive C has the two lines about the free space in the two starts
+on the Windows 98 SE guest and names no problem in the two starts on the
+Windows 98 guest. In the twelve starts of this paragraph and of the two
+paragraphs before it, Windows started without a key press, no cluster was lost,
+and the request was sent 10 to 13 ms after the start of the append.
 
 In the 30 starts of the second control, as in the fifteen starts before it,
 ScanDisk added a part to its log for every volume that did not carry the mark
@@ -11988,33 +11998,32 @@ size. In the 28 starts in which the copies of the disks were read for lost
 clusters and cluster chains, no volume that carried the mark had a lost cluster
 or a file whose chain was not as long as its size needs. What these sentences
 say about the parts of the log, the sizes of the test files, the lost clusters
-and the chains is also true of the eight starts of the two paragraphs above,
-six of them on the Windows 98 guest, whose `WIN.COM` was not read. So on the
+and the chains is also true of the twelve starts of the three paragraphs above,
+eight of them on the Windows 98 guest, whose `WIN.COM` was not read. So on the
 Windows 98 SE guest and on the Windows 98 guest, after the flush of the driver,
 a volume was without the mark when a program had a file on it that the program
 had written and had neither flushed with `FlushFileBuffers` nor closed. On both
 guests `C:` was also without the mark when a program had opened an existing
-file of 0 bytes on it with `CREATE_ALWAYS`, had not written to it and held it
-open; when that call had created the file, `C:` carried the mark. Most likely a
-volume is also without the mark when Windows itself has written a file on it
-and not closed it. At the next start ScanDisk checked each volume without the
-mark and corrected the size of each test file that had a wrong size; in the
-seven starts without the wait it also freed one lost cluster on `C:`. In all 30
-starts Windows then started without a key press. `pkg/README.TXT` says that in
-tests on Windows 98 SE the flush of the driver left every drive marked as
-closed. That sentence describes the two starts of the first control in which
-the driver flushed the volumes; in 24 of the 30 starts of the second control at
-least one volume was without the mark after the flush. Each combination of
-case, state of `NETPROBE.LOG` and wait that was run has one to five starts on
-the Windows 98 SE guest and one or two starts on the Windows 98 guest, with
-test files of one size. The following were not measured: a file written in
-another way than with `WriteFile` (a mapped file, a file of a 16-bit program);
-an existing file that holds data and that a program opens with `CREATE_ALWAYS`;
-a reset by `MCP9X.VXD` on a system other than Windows 98 SE and Windows 98
-while a program has a file that it has written and has neither flushed nor
-closed; and the real machine. The probe driver made such resets on four systems
-other than Windows 98 SE ("Phase 4, step 3: the flush before a hard
-reset", "The next start with `AutoScan=1`").
+file on it with `CREATE_ALWAYS`, had not written to it and held it open,
+whether the file had 0 bytes or 1024 bytes before that call; when that call had
+created the file, `C:` carried the mark. Most likely a volume is also without
+the mark when Windows itself has written a file on it and not closed it. At the
+next start ScanDisk checked each volume without the mark and corrected the size
+of each test file that had a wrong size; in the seven starts without the wait
+it also freed one lost cluster on `C:`. In all 30 starts Windows then started
+without a key press. `pkg/README.TXT` says that in tests on Windows 98 SE the
+flush of the driver left every drive marked as closed. That sentence describes
+the two starts of the first control in which the driver flushed the volumes; in
+24 of the 30 starts of the second control at least one volume was without the
+mark after the flush. Each combination of case, state of `NETPROBE.LOG` and
+wait that was run has one to five starts on the Windows 98 SE guest and one or
+two starts on the Windows 98 guest, with test files of one size. The following
+were not measured: a file written in another way than with `WriteFile` (a
+mapped file, a file of a 16-bit program); a reset by `MCP9X.VXD` on a system
+other than Windows 98 SE and Windows 98 while a program has a file that it has
+written and has neither flushed nor closed; and the real machine. The probe
+driver made such resets on four systems other than Windows 98 SE ("Phase 4,
+step 3: the flush before a hard reset", "The next start with `AutoScan=1`").
 
 ScanDisk for Windows, which the person ran on 2026-12-28 after `/uninstall`,
 found no error on `C:`, `D:`, `E:` and `F:`. It was the first check of the
