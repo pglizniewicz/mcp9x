@@ -6325,10 +6325,19 @@ the bench a Windows 95 guest suspended about 10 minutes after the last
 key press although a client read `SYS_HEALTH` from its daemon every 5 s
 ("Windows 95 after a suspend"). A machine in that state does not respond
 to any request. The screen saver is off too; a screen saver that starts
-during step 3 was not tried. The procedure leaves the write classes for
-port I/O, sector I/O and process memory off. With `Sector=1` in
-`MCP9X.INI`, two tests of `tests/live` write sector 60000 of drive `D:`:
-that setting is not for a machine with data on a drive `D:`.
+during step 3 was not tried. The folder windows of the Explorer have
+their default view; on Windows 98 this is the setting "Do not show
+hidden or system files" of the folder options. One test of step 3
+compares a folder window of `C:\MCP9X` with the answer of `FS_LIST`. On
+Windows 95 and Windows 98 it leaves out five types of files that the
+default view hides, `.vxd` among them; on Windows Me it leaves out none.
+On Windows 98 SE with "Show all files" the test failed when the
+directory had a file of such a type; the third setting, "Do not show
+hidden files", was not tried ("Phase 4: the run on a real machine with
+the driver", "The two failed tests"). The procedure leaves the write
+classes for port I/O, sector I/O and process memory off. With `Sector=1`
+in `MCP9X.INI`, two tests of `tests/live` write sector 60000 of drive
+`D:`: that setting is not for a machine with data on a drive `D:`.
 
 1. On the host: `make` and `make dist`, then
    `sha256sum build/dist/MCP9X.EXE`. The record of the run names that
@@ -11567,7 +11576,8 @@ the run.
   test passed on the seven systems of the bench, on each with the release build
   of the daemon and the driver of this run. The video BIOS of each of those
   guests begins `55aa40`, so these runs do not show that the test passes for
-  another length. The changed test has not run on this machine.
+  another length. On 2026-12-29 the changed test ran on this machine and passed
+  ("The session of 2026-12-29").
 * `test_explorer_shows_the_entries_that_fs_list_reports` of `test_scenarios.py`
   compares the entries of `FS_LIST` for `C:\MCP9X`, the directory of the daemon
   on this machine, with the entries of an Explorer window. It leaves out the
@@ -12023,15 +12033,15 @@ corrected the size of each test file that had a wrong size; in the seven starts
 without the wait it also freed one lost cluster on `C:`. In all 30 starts
 Windows then started without a key press. `pkg/README.TXT` says that in tests
 on Windows 98 and Windows 98 SE the flush of the driver left a drive marked as
-closed unless a program had a file on it open for writing at the reset, that
-such a drive was not marked in some of the tests, and that ScanDisk then
-checked it at the next start. In that text, "tests" means the starts in which
-the driver flushed the volumes: those of the two controls and those that the
-three paragraphs above report. In each of them, every volume without the mark
-had a file on it that a test program held open for writing: a test file, or on
-`C:` the log file of `NETPROBE.EXE`, which that program opens for writing when
-it starts and does not close. In each of those starts in which the test files
-were closed, `D:` carried the mark. In 24 of the 30 starts of the second
+closed unless a program had a file on it open for writing at the reset, that in
+some of the tests a drive with such a file was not marked, and that ScanDisk
+then checked it at the next start. In that text, "tests" means the starts in
+which the driver flushed the volumes: those of the two controls and those that
+the three paragraphs above report. In each of them, every volume without the
+mark had a file on it that a test program held open for writing: a test file,
+or on `C:` the log file of `NETPROBE.EXE`, which that program opens for writing
+when it starts and does not close. In each of those starts in which the test
+files were closed, `D:` carried the mark. In 24 of the 30 starts of the second
 control at least one volume was without the mark after the flush. Each
 combination of case, state of `NETPROBE.LOG` and wait that was run has one to
 five starts on the Windows 98 SE guest and one or two starts on the Windows 98
@@ -12095,9 +12105,10 @@ Five things in the counts of the calls and of the pages have no explanation:
   read at least once. The driver refuses a page from 110000h on that the memory
   manager of Windows does not use as RAM (`docs/PROTOCOL.md`). If the refusals
   came from that rule, the memory manager did not report these four pages as
-  RAM. This was not read on the machine: the daemon had been uninstalled when
-  the refused reads were matched to their pages. In the rehearsal on the guest
-  13 of 50269 calls were refused in the same way.
+  RAM. This was not read during the run: the daemon had been uninstalled when
+  the refused reads were matched to their pages. On 2026-12-29 the four pages
+  were read in another run of Windows ("The session of 2026-12-29"). In the
+  rehearsal on the guest 13 of 50269 calls were refused in the same way.
 * **One answer took 6.58 s.** The request was sent 1681 s after the start of
   the calls. The slowest answers of the two intervals of 10 minutes before it
   took 0.38 s and 0.41 s. The tool prints the slowest answer since the start of
@@ -12151,7 +12162,9 @@ error text of the bridge for a connection that ends in a call says "The daemon
 restarts its worker in about a second", which is not true of this case.
 `tools/install_check.py`, the tool of the bench for `/uninstall`, types the
 command at Start > Run, so its runs do not cover a start of `/uninstall`
-through the daemon.
+through the daemon. On 2026-12-29 `/uninstall` was started through the daemon
+again, and the person read the message on the screen
+("The session of 2026-12-29").
 
 **Input that repeated.** At about 21:33 on 2026-12-27, 8 minutes after
 `/install` and 4 minutes after the readings of step 3, the person could not use
@@ -12181,6 +12194,64 @@ not excluded.
   machine, the DHCP lease of the machine was due for renewal within a few
   seconds of the stall. That a renewal was sent then was not checked.
 
+**The session of 2026-12-29.** On 2026-12-29, together with the change of the
+video BIOS test, the user decided three steps on this machine, to be made after
+that change: the changed test, reads of the four refused pages without and with
+the device flag, and `/uninstall` through the daemon with the message read from
+the screen. For the pages the user set a rule before the session. If all four
+were refused, no scan was needed. If one of the four was not refused, the
+installed RAM was to be read without the device flag to find the pages that the
+driver refused in the run of Windows of the session, and at most 16 such pages
+with RAM on both sides were to be read with the flag. The person switched the
+machine on and ran `C:\MCP9X\MCP9X.EXE /install`; the directory had the files
+that the run had left there. `fs_download` copied the two installed files to
+the host: they have the checksums of the files of the run (`3f1b248e`,
+`0809aad6`). The log of the daemon has the line "driver: loaded by the daemon,
+interface 0x8751A325" for this start. `sys_info` named the write classes for
+ports, for physical memory and the general one, and no class for sectors.
+`sys_health` reported the state `ok` before the steps and after the reads.
+
+* **The changed test passed.** `test_device_memory_is_read_only_with_device`
+  was run by itself, from the tree of the runs on the seven systems, and
+  passed, with 7 tool calls of which the daemon refused 4, as on each guest.
+  The video BIOS of this machine begins `55aa74`. The test also reads
+  4096 bytes at A0000h with the device flag. In the run of 2026-12-27 it had
+  failed before that read, and no other test of `tests/live` reads with the
+  flag. The other tests of `tests/live` were not run again.
+* **The four pages were refused again, and with the device flag each of them
+  was read.** A script of the bench read 16 bytes at the start of each of the
+  pages 575h, 4657h, 8657h and C657h and of the page before and the page after
+  each, without the device flag. Each of the four pages was refused with 487,
+  and each of the eight other pages returned its bytes. So the same four pages
+  are refused in two runs of Windows on this machine, between which the machine
+  was switched off. By the rule of the driver (`docs/PROTOCOL.md`) the refusal
+  of a page from 110h on means that the memory manager of Windows did not
+  report the page as RAM. With the device flag each of the four pages returned
+  4096 bytes, and a second read 2 s later returned the same bytes. The page
+  575h holds data: 2786 of its bytes are 00h, 71 are FFh, and 203 different
+  byte values occur. The pages 4657h, 8657h and C657h hold 4096 bytes 00h each.
+  The bytes are not in the repository. All four pages were refused, so by the
+  rule of the user no scan was made. What uses the four pages was not read.
+* **The script on the guest.** Before the session an earlier version of the
+  script ran on the Windows 98 SE guest (64 MB) with the two files of the run.
+  Its scan of the pages 110h to 3FFFh without the flag took 67 s and found 13
+  refused pages: 135h, 138h, 143h to 14Bh, 5EFh and 6D5h. The four of them that
+  have a readable page on both sides were read with the flag: each holds data,
+  none is all 00h or all FFh, and each was the same in two reads 2 s apart. In
+  a second run of Windows on the guest, started from the same saved disk image,
+  the version of the session read the pages 135h and 5EFh: they were refused
+  again and held the same bytes. That version made no scan on the guest. By the
+  same rule of the driver, Windows on the guest does not report some pages
+  below the end of the RAM as RAM either, and what uses them was not read.
+* **`/uninstall` through the daemon.** `proc_exec` started
+  `C:\MCP9X\MCP9X.EXE /uninstall`. The connection ended before the answer of
+  the call came. The bridge gave the same error text as at the first
+  `/uninstall` through the daemon, and the port refused connections 8 s and
+  27 s after the request. The person read the message on the screen and typed
+  it for the record: "MCP9X is stopped and will not start with Windows". But
+  for the full stop at its end, it is the text that the daemon shows when
+  `/uninstall` has stopped it.
+
 **The rehearsal on the guest.** On 2026-12-27, before the run, the steps 2 to
 6, the deletion of the test files in step 7 and the restart of step 8 were made
 on the Windows 98 SE guest with the same two files and the same settings of
@@ -12198,6 +12269,44 @@ guest that had just started, and two after the steps 5 and 6 and the deletion
 of the test files in step 7. So one restart of four hung on the guest, and its
 cause is not known.
 
+**A series of 30 restarts on the guest.** On 2026-12-29 the Windows 98 SE guest
+was restarted 30 times with the two files of this run and the driver loaded.
+The guest was started four times from its saved image: at the beginning and
+after each restart that did not complete. After the daemon of a new run of
+Windows had answered, the script waited 15 s and read `sys_info`, and then
+`tools/restart_check.py` requested the next restart with `SYS_RESET` without
+`force`; it waited up to 150 s for the daemon of the next run. Before each
+request the hello of the daemon had `CAP_HARD_RESET`. In 27 restarts the daemon
+of the next run answered, after 26.2 to 35.8 s. In the 7th, the 18th and the
+28th no daemon answered, and the screen stayed at the picture that Windows
+shows while it shuts down. The picture saved after each of the three has the
+same bytes as the picture saved after the hung restart of the rehearsal. The
+emulator counts the resets of the processor. In each of the 30 restarts it
+counted the reset that Windows asks the keyboard controller for. In the
+27 restarts that completed it also counted the second reset, which the BIOS
+makes, and in the other 3 it did not. In these 3 the state of the processor was
+read before the emulator was ended. In the 7th and the 28th it is the state of
+"A restart of Windows 98 SE after which the machine did not start": the handler
+of the invalid-opcode fault returns to F000:3B8F, `EBX` is 1 and `EDX` is 543h.
+In the 18th it is another state: the handler returns to F000:205A, and the
+registers do not have the values of a reset. Where the processor went on after
+the reset in that restart was not found, so that restart is not shown to be of
+the kind described there. In all 3 the processor was in real mode in the
+segment F000h and ran the handler of that fault again and again. 3 hung
+restarts of 30 are compatible with the 6 of 110 of the two series without the
+driver (Fisher's exact test, two-sided: p = 0.40). The two counts were not made
+in the same way: in those series each restart followed a hard reset of the
+emulator and a wait for a tick count of 90 s, half of the 110 restarts were
+asked for at the keyboard and not through the daemon, and half were forced; in
+this series the script waited 15 s after the daemon of the new run of Windows
+had answered, and only the first restart after each of the four starts of the
+guest followed a start of the emulator. The series does not show whether a
+state like that of the 18th restart occurs without the driver: in each of the
+ten states that were read after hung restarts without the driver the processor
+faulted at F000:3B8F, as in the 7th and the 28th restart. The state of the
+processor in the hung restart of the rehearsal was not read, so it is not known
+whether that restart was of the same kind as one of these three.
+
 **What the run shows and what it does not.** It is one run on one machine with
 Windows 98 SE, the machine of 2026-12-23. On this machine the driver loaded at
 each start of the worker; the commands for physical memory, port sequences and
@@ -12207,7 +12316,9 @@ window of the driver kept its address and the private pages of the daemon did
 not grow. The run does not show these things:
 
 * A soak of 24 hours on hardware. The run with the calls lasted 1.5 hours, and
-  its locked pages have no reference run.
+  its locked pages have no reference run. The line "Exit" of Phase 4 in
+  `PLAN.md` asks for the soak on the emulator images and for the run of
+  1.5 hours on physical hardware (user decisions, 2026-12-27 and 2026-12-29).
 * A write of a sector or a lock of a volume or a disk on hardware: the write
   class for sectors was off.
 * The 50 tests that need the debug build, among them every test of
@@ -12220,10 +12331,14 @@ not grow. The run does not show these things:
 * Which marks the volumes of the real machine carried at its reset. On the
   guest, ScanDisk did not run after a reset at which both volumes carried the
   mark ("No ScanDisk after the reset").
-* Why the driver refused the reads of the four pages, and what a read of them
-  with the device flag returns.
+* What uses the four pages that the driver refuses without the device flag. In
+  the session of 2026-12-29 they were read with the flag, and what uses them
+  was not determined.
 * The cause of the input that repeated, of the answer of 6.58 s and of the
   levels of traffic.
-* Whether the changed test of `test_mem.py` passes on this machine: with the
-  assertion of 2026-12-29 it ran on the guests only. The Explorer test was not
-  changed.
+* A run of the whole of `tests/live` with the driver on this machine without a
+  failed test. Each of the two failed tests passed there afterwards in a run of
+  its own: the Explorer test, which was not changed, in the control of
+  2026-12-28 with the view "Do not show hidden or system files", and the
+  changed test of `test_mem.py` on 2026-12-29. With the driver loaded,
+  `tests/live` as a whole ran once there, on 2026-12-27.

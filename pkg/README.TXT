@@ -147,8 +147,9 @@ section [Options] of C:\MSDOS.SYS decide what the next start does:
    ScanDisk may not run at all: the driver first makes Windows write
    its data to the drives. In tests on Windows 98 and Windows 98 SE
    this left a drive marked as closed unless a program had a file on
-   it open for writing at the reset. Such a drive was not marked in
-   some of the tests, and ScanDisk then checked it at the next start.
+   it open for writing at the reset. In some of the tests a drive
+   with such a file was not marked, and ScanDisk then checked it at
+   the next start.
    A file that was open during the reset can have a wrong size in its
    folder, and Windows 98 then refuses to add data to it. When ScanDisk
    checks the drive, it corrects the size. After the correction the file
