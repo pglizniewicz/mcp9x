@@ -553,4 +553,4 @@ clean:
 
 FORCE:
 
--include $(wildcard obj/fix/*.d obj/rel/*.d obj/dbg/*.d)
+-include $(wildcard obj/fix/*.d obj/rel/*.d obj/dbg/*.d obj/vxd/*.d)
