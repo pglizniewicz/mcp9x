@@ -27,9 +27,9 @@
 #   make guestkit    build/mcp9x-kit.iso: the daemon, the driver, the
 #                    fixtures and the files of tests/guest, to mount as a
 #                    CD in a Windows 9x guest
-#   make dist        build/dist: the release build, the sample MCP9X.INI
-#                    and README.TXT of pkg/, and LICENSE.TXT, as they go
-#                    onto a Windows 9x machine
+#   make dist        build/dist: the release build, the driver, the sample
+#                    MCP9X.INI and README.TXT of pkg/, and LICENSE.TXT, as
+#                    they go onto a Windows 9x machine
 #   make smoke       run the debug daemon under Wine and the live tests
 #                    against it
 #   make fixsmoke    register the COM fixtures under Wine and run MODALCLI
@@ -525,13 +525,14 @@ analyze:
 
 # ---- release files -----------------------------------------------------
 #
-# The files of the Minimal profile (PLAN.md 3.1) for a Windows 9x machine:
-# the release build, the sample settings, README.TXT and LICENSE.TXT. The
-# three text files get CR LF line ends and are ASCII: the name in LICENSE
-# loses its diacritic, as in the version resource. check-imports runs
-# first, so a build that fails the import gate does not get here.
+# The files for a Windows 9x machine: the release build, the driver of the
+# Full profile (PLAN.md 3.1), the sample settings, README.TXT and
+# LICENSE.TXT. The driver is copied as it is. The three text files get
+# CR LF line ends and are ASCII: the name in LICENSE loses its diacritic,
+# as in the version resource. check-imports runs first, so a build that
+# fails the import gate does not get here.
 DIST = build/dist
-dist: check-imports pkg/MCP9X.INI pkg/README.TXT LICENSE
+dist: check-imports $(VXD) pkg/MCP9X.INI pkg/README.TXT LICENSE
 	@if LC_ALL=C grep -n '[^ -~]' pkg/MCP9X.INI pkg/README.TXT; then \
 	    echo "dist: a text file of pkg/ has a character outside ASCII"; exit 1; \
 	fi
@@ -542,6 +543,7 @@ dist: check-imports pkg/MCP9X.INI pkg/README.TXT LICENSE
 	rm -rf $(DIST)
 	mkdir -p $(DIST)
 	cp $(EXE) $(DIST)/MCP9X.EXE
+	cp $(VXD) $(DIST)/MCP9X.VXD
 	sed 's/$$/\r/' pkg/MCP9X.INI > $(DIST)/MCP9X.INI
 	sed 's/$$/\r/' pkg/README.TXT > $(DIST)/README.TXT
 	iconv -f UTF-8 -t ASCII//TRANSLIT LICENSE | sed 's/$$/\r/' > $(DIST)/LICENSE.TXT

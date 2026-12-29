@@ -89,7 +89,8 @@ the program, stop the daemon first:
        C:\MCP9X\MCP9X.EXE /stop
 
 Then change MCP9X.INI, or copy the other version of MCP9X.EXE over
-the installed one, and start the daemon again:
+the installed one. If you use the driver, copy the MCP9X.VXD of that
+version over the installed one too. Then start the daemon again:
 
        C:\MCP9X\MCP9X.EXE
 
@@ -98,9 +99,9 @@ After /stop the daemon still starts with Windows.
 The driver MCP9X.VXD
 --------------------
 
-The daemon works without a driver. This package does not contain the
-driver: "make vxd" in the sources builds it, and it must be of the
-same build as MCP9X.EXE. To use the driver, stop the daemon,
+The daemon works without a driver. The driver, MCP9X.VXD, is in this
+package. It must be of the same build as MCP9X.EXE, so use the two
+files of one package together. To use the driver, stop the daemon,
 copy MCP9X.VXD into the directory of MCP9X.EXE, change the line
 ;Driver=0 of MCP9X.INI to Driver=1, and start the daemon again.
 
@@ -236,7 +237,8 @@ Enter:
        C:\MCP9X\MCP9X.EXE /uninstall
 
 A box says "MCP9X is stopped and will not start with Windows." Then
-delete MCP9X.EXE and MCP9X.INI, and MCP9X.LOG if the log was on.
+delete MCP9X.EXE and MCP9X.INI, MCP9X.VXD if you copied it, and
+MCP9X.LOG if the log was on.
 
 Switches of MCP9X.EXE
 ---------------------
@@ -283,9 +285,12 @@ file tests the higher numbers first:
 License
 -------
 
-MCP9X.EXE is under the MIT license; LICENSE.TXT has its text.
+MCP9X.EXE and MCP9X.VXD are under the MIT license; LICENSE.TXT has
+the text of the license.
 
 MCP9X.EXE contains the C runtime library of Open Watcom, linked
 statically. That library is under the Sybase Open Watcom Public
 License 1.0, not under MIT; its source code is available under that
 license from https://github.com/open-watcom/open-watcom-v2
+
+MCP9X.VXD does not contain the C runtime library of Open Watcom.

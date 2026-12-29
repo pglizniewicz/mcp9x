@@ -4946,7 +4946,11 @@ person at that machine, the causes that the box of `/install` names,
 the exit statuses and a batch file that reads them. `make dist`
 copies the release build, the two files and the license text to
 `build/dist`, with CR LF line ends; it fails when one of the two text
-files has a byte outside ASCII or a line of more than 72 columns.
+files has a byte outside ASCII or a line of more than 72 columns. Since
+Phase 4 the sample `MCP9X.INI` also has the keys `Driver` and
+`PhysMem`, which are for the driver. From 2026-12-30 `make dist`
+copies the driver `MCP9X.VXD` as well; in the runs of this chapter,
+`build/dist` did not contain the driver.
 
 `MCP9X.EXE` has two resources (`src/daemon/mcp9x.rc`): the dialog of
 the status window, and a version resource with the file and product
@@ -6308,13 +6312,14 @@ tasks. Addresses above the first megabyte were not read.
 
 This section has the procedure of the run on physical hardware; "The run
 on a real machine" records the run of 2026-12-23. The procedure uses the
-release build and the files of the package, and no file of the bench has
-to be on the machine. "A daemon installed from the package alone"
-records a run of steps 1 to 3, 6 and 7 on a VM, with an earlier build;
-in place of step 4 that run shut the machine down and started it again.
-"A restart through the daemon: `tools/restart_check.py`" records step 5
-on the seven systems with the debug build, and three restarts on Windows
-98 SE with the release build of the package.
+release build and the files of the package other than the driver, and no
+file of the bench has to be on the machine. "A daemon installed from the
+package alone" records a run of steps 1 to 3, 6 and 7 on a VM, with an
+earlier build; in place of step 4 that run shut the machine down and
+started it again. "A restart through the daemon:
+`tools/restart_check.py`" records step 5 on the seven systems with the
+debug build, and three restarts on Windows 98 SE with the release build
+of the package.
 
 **Before the run.** The machine has Windows 95, 98 or Me, a network card
 with TCP/IP, and an address that the bridge host reaches. It is at its
@@ -6356,8 +6361,10 @@ in `MCP9X.INI`, two tests of `tests/live` write sector 60000 of drive
    `Bridge` to the address of the bridge host, and `Log=1` (change the
    line `;Log=0` to `Log=1`). Run `sha256sum` on the `MCP9X.EXE` on
    the floppy disk, the CD or the share from which the machine will
-   get it; it must print the checksum of step 1. Copy the four files
-   of `build/dist` to a directory of their own on the machine, for
+   get it; it must print the checksum of step 1. Copy four files of
+   `build/dist` (`MCP9X.EXE`, `MCP9X.INI`, `README.TXT` and
+   `LICENSE.TXT`; not the driver `MCP9X.VXD`, which this procedure
+   does not use) to a directory of their own on the machine, for
    example `C:\MCP9X`, and run `C:\MCP9X\MCP9X.EXE /install` at
    Start > Run. Expected: the status window (a small window) "Starting
    MCP9X and waiting until it listens on port 9800...", and then, in

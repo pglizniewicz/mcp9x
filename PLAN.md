@@ -1,6 +1,6 @@
 # PLAN.md — Native MCP Bridge Architecture for Windows 9x (Physical Hardware)
 
-*Revision 2.42. The revision history is in section 12.*
+*Revision 2.43. The revision history is in section 12.*
 
 ## 1. Project Goal
 Replace inefficient screen-scraping automation (screenshots + simulated keyboard/mouse input) with a native, low-level **Model Context Protocol (MCP)** interface for Windows 9x systems (95 / 98 / Me) running on **physical retro hardware**.
@@ -528,6 +528,10 @@ Not scheduled. Items are collected here so that nothing is forgotten; one is pro
 ---
 
 ## 12. Revision History
+
+### Revision 2.43
+* `make dist` copies the driver `MCP9X.VXD` to `build/dist` with the release build (user decision, 2026-12-30). In revision 2.42 `build/dist` had four files, and `pkg/README.TXT` said that the package does not contain the driver. In this revision `pkg/README.TXT` says that the driver is in the package and that `MCP9X.EXE` and `MCP9X.VXD` are under the MIT license, and its steps for a replacement of the program and for the removal of MCP9X name the file of the driver; `README.md`, the `Makefile` and `docs/TESTING.md` ("The package and the version resource", "A real machine") name the driver among the files of `build/dist`. The steps of "A real machine" and `tools/audit/prep.py` copy the four other files, as before. The daemon loads the driver only when `MCP9X.INI` has `Driver=1`.
+* `pkg/MCP9X.INI` had a comment line of 121 characters from commit `2bc0b49` (2026-12-25) to commit `0202c67`, and `make dist` refuses a line of more than 72 characters in the two text files of `pkg/`. On 2026-12-29 a build from a fresh clone of `0202c67` stopped at `make dist` for that reason. Commit `1e249f6` moved the line breaks of the comment, and in a build from a fresh clone of that commit, `make dist` completed. The 13 host gates of the bench did not include `make dist`; since 2026-12-30 it is the 14th gate.
 
 ### Revision 2.42
 * Milestone B: both boxes are ticked, and the line "Exit" of Phase 4 says "Met" (user decision, 2026-12-29). The notes of the two boxes state what the runs included and what they did not include. On the real machine, with the driver, `tests/live` as a whole ran once, with two failed tests that each passed later in a run of its own; the run of 1.5 hours met its two conditions, and the count of the locked pages was not one of them. Of the full test set, the soak of 24 hours and the reset with the files of the exit runs ran on two systems (user decision, 2026-12-27). The install tool and the agent sessions of the audit measurement were not repeated with the driver (accepted by the user on 2026-12-29).

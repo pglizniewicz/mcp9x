@@ -97,7 +97,7 @@ cable to the bridge host (`PLAN.md` sections 2 and 6):
 | `tests/host/` | host tests of the plain C modules |
 | `tests/live/` | tests against a running daemon: under Wine, or on a test VM |
 | `tests/guest/` | files for the test VMs: daemon settings, bridge settings, batch files |
-| `pkg/` | what goes onto a Windows 9x machine beside `MCP9X.EXE`: the sample `MCP9X.INI` and `README.TXT` with the installation steps; `make dist` puts them into `build/dist` with the release build and `LICENSE.TXT` |
+| `pkg/` | what goes onto a Windows 9x machine beside `MCP9X.EXE`: the sample `MCP9X.INI` and `README.TXT` with the installation steps; `make dist` puts them into `build/dist` with the release build, the driver `MCP9X.VXD` and `LICENSE.TXT` |
 | `tools/` | build gates, the deploy tool, the VM control script, the checks of `/install`, `/stop` and `/uninstall` under Wine (`wine-install.sh`) and on a test VM (`install_check.py`), a restart of Windows through the daemon (`restart_check.py`), a trial with a driver that stops Windows while the daemon loads or closes it (`loadguard_run.py`), a comparison of the memory commands of the driver with the memory of the emulator (`physmem_run.py`) and of its disk commands with the images of the disks (`disk_run.py`), a count of the memory that the driver does not free (`memleak_run.py`), the state of the network of a guest that does not answer after a start (`noanswer.sh`) and of the interrupt line of its card (`picstate.py`), the host end of the kernel debugger's serial line (`dbgserial.py`) and a script that copies a VM for the debugger (`dbgvm.sh`) |
 | `tools/audit/` | the bench of the audit measurement of `docs/AUDIT.md`: the frozen copy of a commit, the agent sessions on two test VMs and the checks of a run (`tools/audit/README.md`) |
 
@@ -121,7 +121,7 @@ make gate-selftest check-proto hosttest analyze cppcheck lint
 make smoke                                  # daemon under Wine + tests/live
 make instsmoke                              # /install, /stop, /uninstall under Wine
 uv run --project bridge pytest bridge/tests
-make dist                                   # build/dist: the release build, pkg/, LICENSE.TXT
+make dist                                   # build/dist: the release build, the driver, pkg/, LICENSE.TXT
 ```
 
 `tools/headless.sh make smoke` runs the smoke test on a display of its

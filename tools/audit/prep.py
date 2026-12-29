@@ -5,7 +5,8 @@
 
 Through the test daemon of the guest (secret test-secret):
   * MODALSRV.EXE /regserver in C:\\MCP9X (task 29 needs the class);
-  * the four files of build/dist to C:\\Program Files\\MCP9X, with Secret,
+  * four files of build/dist (MCP9X.EXE, MCP9X.INI, README.TXT and
+    LICENSE.TXT; not the driver) to C:\\Program Files\\MCP9X, with Secret,
     Bridge, Log=1 and, in [write], Port=1 set in MCP9X.INI;
   * MCP9X.EXE /install /quiet there, which stops the test daemon and
     writes the RunServices value of the package daemon.
