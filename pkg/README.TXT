@@ -145,12 +145,15 @@ section [Options] of C:\MSDOS.SYS decide what the next start does:
    missing. ScanDisk then checks, before Windows starts, each drive
    that Windows had not marked as closed. After a reset by the driver
    ScanDisk may not run at all: the driver first makes Windows write
-   its data to the drives, and in tests on Windows 98 SE this left
-   every drive marked as closed. A file that was open during the reset
-   can have a wrong size in its folder, and Windows 98 then refuses to
-   add data to it. When ScanDisk checks the drive, it corrects the
-   size. After the correction the file can have old data of the disk
-   at its end, and the data of a new file that was not closed is lost.
+   its data to the drives. In tests on Windows 98 and Windows 98 SE
+   this left a drive marked as closed unless a program had a file on
+   it open for writing at the reset. Such a drive was not marked in
+   some of the tests, and ScanDisk then checked it at the next start.
+   A file that was open during the reset can have a wrong size in its
+   folder, and Windows 98 then refuses to add data to it. When ScanDisk
+   checks the drive, it corrects the size. After the correction the file
+   can have old data of the disk at its end, and the data of a new file
+   that was not closed is lost.
 
 The start takes longer with ScanDisk, probably much longer on a large
 drive. If ScanDisk finds damage that it does not repair by itself, it
