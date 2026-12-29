@@ -11554,13 +11554,20 @@ guest the release build with the driver had 53 skipped tests: the first 52 of
 these, and a test of `test_proc.py` that needs a daemon without the write class
 for the memory of processes. That test ran on this machine.
 
-**The two failed tests.** Each assumes a property of the guests of the bench
-that this machine does not have, and neither was changed.
+**The two failed tests.** Each assumed, when it ran, a property of the guests
+of the bench that this machine does not have, and neither was changed during
+the run.
 
-* `test_device_memory_is_read_only_with_device` of `test_mem.py` asserts that
+* `test_device_memory_is_read_only_with_device` of `test_mem.py` asserted that
   the device memory at C0000h begins `55aa40`, a video BIOS of 32768 bytes. The
   reading of step 3 had shown `55aa74`, and this failure was written down
-  before the run.
+  before the run. On 2026-12-29 the assertion was changed (user decision of
+  that day): the test asserts that the memory begins `55aa` and that the next
+  byte, the length of the BIOS in units of 512 bytes, is not 0. The changed
+  test passed on the seven systems of the bench, on each with the release build
+  of the daemon and the driver of this run. The video BIOS of each of those
+  guests begins `55aa40`, so these runs do not show that the test passes for
+  another length. The changed test has not run on this machine.
 * `test_explorer_shows_the_entries_that_fs_list_reports` of `test_scenarios.py`
   compares the entries of `FS_LIST` for `C:\MCP9X`, the directory of the daemon
   on this machine, with the entries of an Explorer window. It leaves out the
@@ -12217,5 +12224,6 @@ not grow. The run does not show these things:
   with the device flag returns.
 * The cause of the input that repeated, of the answer of 6.58 s and of the
   levels of traffic.
-* Whether the two failed tests pass on this machine without their assumptions:
-  neither test was changed.
+* Whether the changed test of `test_mem.py` passes on this machine: with the
+  assertion of 2026-12-29 it ran on the guests only. The Explorer test was not
+  changed.

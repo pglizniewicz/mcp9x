@@ -60,14 +60,17 @@ def test_device_memory_is_read_only_with_device(guest_run: GuestRun) -> None:
             text = await guest.error("hw_physmem_read", address=address, length=length)
             assert "E_VXD 487" in text
         # C0000h to EFFFFh has the ROMs of cards and can have their registers.
-        # Every guest of the bench has the 32 KB of a video BIOS there, with
-        # 55h, AAh and its length at the start.
+        # A video BIOS begins at C0000h with 55h, AAh and its length in units
+        # of 512 bytes. The length depends on the video BIOS. It is 40h on
+        # every guest of the bench. The test reads 32 KB, the whole video
+        # BIOS of such a guest.
         text = await guest.error("hw_physmem_read", address=CARDS, length=1)
         assert "E_VXD 487" in text
         rom = await guest.call(
             "hw_physmem_read", address=CARDS, length=0x8000, device=True
         )
-        assert rom["hex"].startswith("55aa40")
+        assert rom["hex"].startswith("55aa")
+        assert int(rom["hex"][4:6], 16) != 0
         last = await guest.call("hw_physmem_read", address=VIDEO - 1, length=1)
         assert last["bytes"] == 1
         video = await guest.call(
