@@ -22,13 +22,17 @@ other byte; with --check it writes nothing and fails when one of them
 is not zero.
 
 In both cases it refuses a file that is no PE32 program, a file whose
-IMAGE_OPTIONAL_HEADER.CheckSum is not zero (the checksum would not
-match the changed file) and a resource directory that it cannot read.
-It also refuses a file with a time stamp that it does not set: a file
-with an export directory, a debug directory, a load configuration, a
-directory of bound imports or a directory of delay imports, and a file
-with an import descriptor whose TimeDateStamp is not zero. MCP9X.EXE
-has none of these.
+optional header gives a number of data directories other than 16 or
+is too small for 16 of them, a file with two sections whose address
+ranges overlap (the size of a section is the larger of VirtualSize
+and SizeOfRawData), a file whose IMAGE_OPTIONAL_HEADER.CheckSum is
+not zero (the checksum would not match the changed file), and a file
+whose import directory or resource directory it cannot read. It also
+refuses a file with a time stamp that it does not set: a file with an
+export directory, a debug directory, a load configuration, a
+directory of bound imports or a directory of delay imports, and a
+file with an import descriptor whose TimeDateStamp is not zero.
+MCP9X.EXE has none of these.
 
 Exit status: 0 when the fields are zero (after the tool has set them,
 or with --check); 1 when --check found a field that is not zero; 2
@@ -47,6 +51,11 @@ VERSION_SIGNATURE = 0xFEEF04BD
 FIXED_INFO_SIZE = 52
 MAX_TABLES = 1024
 MAX_DEPTH = 8
+# IMAGE_NUMBEROF_DIRECTORY_ENTRIES: MCP9X.EXE, which wlink writes, has
+# this number of data directories. A file with another number is
+# refused, so that a smaller number in the optional header cannot keep
+# the tool from reading a directory.
+DIRECTORIES = 16
 # Data directories that hold a time stamp which the tool does not set.
 UNKNOWN_STAMPS = (
     (0, "an export directory"),
@@ -84,12 +93,22 @@ def stamp_fields(data: bytes) -> list[tuple[int, str]]:
     if checksum:
         raise Refused(f"IMAGE_OPTIONAL_HEADER.CheckSum is {checksum:08X}, not zero")
     (count,) = unpack("<I", data, optional + 92, "the optional header")
+    if count != DIRECTORIES:
+        raise Refused(
+            f"the number of data directories in the optional header is {count}, "
+            f"not {DIRECTORIES}"
+        )
+    if optional_size < 96 + 8 * DIRECTORIES:
+        raise Refused(
+            f"the optional header of {optional_size} bytes does not hold "
+            f"{DIRECTORIES} data directories"
+        )
     directories = [
         unpack("<II", data, optional + 96 + 8 * i, "the data directories")
-        for i in range(min(count, 16))
+        for i in range(DIRECTORIES)
     ]
     for index, name in UNKNOWN_STAMPS:
-        if index < len(directories) and directories[index] != (0, 0):
+        if directories[index] != (0, 0):
             raise Refused(f"the file has {name}")
     table = optional + optional_size
     layout = []
@@ -98,6 +117,16 @@ def stamp_fields(data: bytes) -> list[tuple[int, str]]:
             "<IIII", data, table + 40 * i + 8, "the section table"
         )
         layout.append((vaddr, max(vsize, rsize), raw, rsize))
+    # to_file() takes the first section whose address range holds an
+    # address. If two ranges held one address, to_file() could read a
+    # directory in the wrong section.
+    spans = sorted((vaddr, vaddr + vsize) for vaddr, vsize, _, _ in layout)
+    for index in range(1, len(spans)):
+        if spans[index][0] < spans[index - 1][1]:
+            raise Refused(
+                f"the address ranges of two sections overlap at "
+                f"{spans[index][0]:X}h"
+            )
 
     def to_file(rva: int, size: int, what: str) -> int:
         for vaddr, vsize, raw, rsize in layout:
@@ -107,9 +136,10 @@ def stamp_fields(data: bytes) -> list[tuple[int, str]]:
                 return raw + rva - vaddr
         raise Refused(f"{what} is in no section")
 
-    # The import descriptors end with one of zeros; the size in the data
-    # directory is not used, as the loader of Windows does not use it.
-    if len(directories) > 1 and directories[1][0]:
+    # The import descriptors end with one of zeros. The size in the data
+    # directory is not used, so a size that is too small cannot make the
+    # tool skip a descriptor.
+    if directories[1][0]:
         rva = directories[1][0]
         while True:
             at = to_file(rva, 20, "the import directory")
@@ -123,7 +153,7 @@ def stamp_fields(data: bytes) -> list[tuple[int, str]]:
             rva += 20
 
     found = [(pe + 8, "IMAGE_FILE_HEADER.TimeDateStamp")]
-    if len(directories) <= 2 or directories[2] == (0, 0):
+    if directories[2] == (0, 0):
         return found
     resources_rva, resources_size = directories[2]
     base = to_file(resources_rva, resources_size, "the resource directory")

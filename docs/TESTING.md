@@ -12388,14 +12388,19 @@ sources that was hashed had the checksum
 ### The tool and the rules of the build
 
 `tools/pestamp.py` writes zeros into the eight fields and changes no other
-byte. It refuses a file that is no PE32 program, a file whose
-`IMAGE_OPTIONAL_HEADER.CheckSum` is not zero, and a resource directory that it
-cannot read. It also refuses a file with a time stamp that it does not set: a
-file with an export directory, a debug directory, a load configuration, a
-directory of bound imports or a directory of delay imports, and a file with an
-import descriptor whose `TimeDateStamp` is not zero. `MCP9X.EXE` has none of
-these. With `--check` the tool writes nothing and ends with status 1 when a
-field is not zero; a refused file gives status 2.
+byte. It refuses a file that is no PE32 program, a file whose optional header
+gives a number of data directories other than 16 or is too small for 16 of
+them, a file with two sections whose address ranges overlap, a file whose
+`IMAGE_OPTIONAL_HEADER.CheckSum` is not zero, and a file whose import directory
+or resource directory it cannot read. It also refuses a file with a time stamp
+that it does not set: a file with an export directory, a debug directory, a
+load configuration, a directory of bound imports or a directory of delay
+imports, and a file with an import descriptor whose `TimeDateStamp` is not
+zero. `MCP9X.EXE` has none of these. With `--check` the tool writes nothing and
+ends with status 1 when a field is not zero; a refused file gives status 2. The
+section "More refusals after a review of the tool" describes the copies of the
+program that led to the refusal of a number of data directories other than 16
+and of sections whose address ranges overlap.
 
 Both link rules of the `Makefile` run the tool on the linked program and delete
 the program when the tool fails. `make check` and `make dist` run it with
@@ -12516,6 +12521,80 @@ builds of the commit, and the check of the installation ran with the release
 build of the copy of the working tree. All these runs passed. The chapter
 "Version 0.2: the build of commit `fb5be52` and the runs with it" records
 runs, with the files of that commit, that cover the three items.
+
+### More refusals after a review of the tool
+
+After the runs of the chapter "Version 0.2: the build of commit `fb5be52` and
+the runs with it", 19 copies of the release build of commit `fb5be52`
+(`508db6e0...`) were made for a review of `tools/pestamp.py`. One copy was
+unchanged, and 18 were changed in the import directory, in the section table or
+in the number of data directories that the optional header gives. The tool of
+commit `9e63431` ended with status 0 for two copies whose import directory held
+a time stamp in a descriptor:
+
+* In one copy, the `SizeOfRawData` of the section before the section of the
+  imports had been made larger, so that the address range of the enlarged
+  section also included the address of the import directory, and the bytes
+  that the enlarged section had at that address were zero. The tool took the
+  first section whose address range included the address and read the zeros as
+  the end of the import descriptors.
+* In the other copy, the optional header gave the number 1 for the data
+  directories, and the tool read no import directory.
+
+The tool of the commit that adds this section, called the changed tool below,
+refuses a file with two sections whose address ranges overlap; it takes the
+larger of `VirtualSize` and `SizeOfRawData` as the size of a section. It also
+refuses a file whose optional header gives a number of data directories other
+than 16 or is too small for 16 of them. It ended with status 2 for these two
+copies and did not change them. For the other 17 copies it ended with the
+status that the tool of commit `9e63431` had given. That status was 0 for four
+copies: the unchanged copy, two copies whose import directory has the address
+0, so that the tool treats them as files without an import directory (in one
+of them the bytes of the first descriptor held a time stamp), and one copy
+whose import directory has the size 0 and whose import descriptors hold no
+time stamp. It was 2 for the other 13 copies.
+
+Two more copies were made after the refusals had been added to the tool. For a
+copy whose optional header gave the number 17, the tool of commit `9e63431`
+ended with status 0 and the changed tool with status 2. The review shows no
+file with a number above 16 that the tool of commit `9e63431` misread: the
+changed tool refuses such a file because it accepts only the number that
+`MCP9X.EXE` has. For a copy whose `SizeOfOptionalHeader` was 216 (224 in the
+release build), both tools ended with status 2, with different messages.
+Without this refusal, the tool would read entries of the data directories from
+the bytes of the section table when the optional header is too small for 16
+of them.
+
+Both tools were then run, with `--check` and without, on every different file
+with a name of the form `MCP9X*.EXE` under the directory of the repository on
+the host, which also holds the directories of the bench and of the records.
+These are 330 files of earlier builds, control builds and test builds among
+them. They include the six files of the table in the section "The trial on
+files of earlier builds" as they were before the tool ran on them, and the two
+programs of commit `fb5be52`. For each file the two tools ended with the same
+status and the same message, and without `--check` the two resulting files
+were identical. 326 of the files had a field that was not zero, and both tools
+set the fields to zero.
+
+The two tools also ended with the same status and the same message, and
+produced identical files, for `build/forbidden.exe` of the fresh clone of
+commit `70a77e3` and for the files that were kept from the trial in "The trial
+on files of earlier builds": the six copies of the table and the copy of
+`build/forbidden.exe` after the tool had run on them, the copies of
+`TESTSRV.DLL` and `MCP9X.VXD`, the four copies that were cut off, the three
+with a time stamp in an import descriptor, and the four with an entry for a
+debug directory, a load configuration, a directory of bound imports or a
+directory of delay imports.
+
+`MCP9X.EXE` has 16 data directories, and the address ranges of its sections do
+not overlap: the changed tool accepts the release build and the debug build of
+commit `fb5be52`.
+
+**Not shown by this review:** that the changed tool refuses every file in which
+an import descriptor holds a time stamp; how Windows 9x loads a file whose
+optional header gives a number of data directories other than 16, or a file
+with two sections whose address ranges overlap; and that `wlink` writes no file
+of either kind for other sources.
 
 ## Version 0.2: the build of commit `fb5be52` and the runs with it (2026-12-30)
 
