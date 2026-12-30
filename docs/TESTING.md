@@ -4150,21 +4150,22 @@ release build `build/MCP9X.EXE`.
 | `build/debug/MCP9X.EXE` | `9754c9f32b387822ecbb27e7c18777b6ff6fd680ced54a1498e984ca02c8c1b3` |
 | `build/MCP9X.EXE` | `ac56361443e557184c6af9d150013761f95bea874f274fc11ff18a621915926f` |
 
-A checksum identifies one built file: a later build of the same code
-can have another checksum. A build made after a change of one comment
-in `net.c` differed from the build before it in 2 bytes, at the file
-offsets 0x88 and 0x89. The PE header begins at 0x80, and the two bytes
-lie in its time stamp. `make` ran again as the first gate and linked
-nothing: the checksums of the two files were the same before the gates
-and after the runs under Wine. Commit `97ba69a` changed the `lint`
-target of the `Makefile`, and the two rules that link the daemon name
-the `Makefile` among their prerequisites: a `make` after that commit
-links the two files again. No `make` built the daemon again after
-that commit. The two runs under Wine with the test files of that
-commit used copies of the two files, made before the gates, and
-`sha256sum` gave the checksums of the table for the copies before and
-after these runs. The guests ran the file that `tools/deploy.py` had
-put on them before their first run.
+A checksum identified one built file: a later build of the same code
+could have another checksum (up to 2026-12-30; "After Phase 4: the
+time stamps of `MCP9X.EXE`"). A build made after a change of one
+comment in `net.c` differed from the build before it in 2 bytes, at
+the file offsets 0x88 and 0x89. The PE header begins at 0x80, and the
+two bytes lie in its time stamp. `make` ran again as the first gate
+and linked nothing: the checksums of the two files were the same
+before the gates and after the runs under Wine. Commit `97ba69a`
+changed the `lint` target of the `Makefile`, and the two rules that
+link the daemon name the `Makefile` among their prerequisites: a
+`make` after that commit links the two files again. No `make` built
+the daemon again after that commit. The two runs under Wine with the
+test files of that commit used copies of the two files, made before
+the gates, and `sha256sum` gave the checksums of the table for the
+copies before and after these runs. The guests ran the file that
+`tools/deploy.py` had put on them before their first run.
 
 **The gates.** The gates ran with the sources of commit `c469008` and
 with those two files. `make lint` and the two runs under Wine were
@@ -6350,13 +6351,15 @@ in `MCP9X.INI`, two tests of `tests/live` write sector 60000 of drive
    `b1747327dfccc45eec2159f659a4cdabe5cf3b1e5f5ce08ad04fb62c79d3da9b`,
    and the build of the record has
    `fedc471f2f3594ecdcfd82cb670fa7207012cd51c8dd99ff659edb6a4752c943`
-   ("The builds and the gates"); a `make` that links the program again
-   gives a file with another link time and another checksum. The
-   record of the run names the checksum that `sha256sum` prints here
-   even when it differs from both of these. On 2026-12-23, in a copy
-   of the working tree that held the build with the first checksum,
-   `make` and `make dist` compiled and linked nothing, and the four
-   files of `build/dist` kept their checksums.
+   ("The builds and the gates"). Those builds hold the time of their
+   link, and a `make` that linked the program again gave a file with
+   a different checksum. From 2026-12-30 the build writes zeros into the
+   time stamps of the program ("After Phase 4: the time stamps of
+   `MCP9X.EXE`"). The record of the run names the checksum that
+   `sha256sum` prints here. On 2026-12-23, in a copy of the working tree
+   that held the build with the first checksum, `make` and `make dist`
+   compiled and linked nothing, and the four files of `build/dist` kept
+   their checksums.
 2. In `build/dist/MCP9X.INI` set `Secret` to a text of your own,
    `Bridge` to the address of the bridge host, and `Log=1` (change the
    line `;Log=0` to `Log=1`). Run `sha256sum` on the `MCP9X.EXE` on
@@ -12349,3 +12352,98 @@ not grow. The run does not show these things:
   2026-12-28 with the view "Do not show hidden or system files", and the
   changed test of `test_mem.py` on 2026-12-29. With the driver loaded,
   `tests/live` as a whole ran once there, on 2026-12-27.
+
+## After Phase 4: the time stamps of `MCP9X.EXE` (2026-12-30)
+
+### What differs between two builds
+
+Up to commit `408d98d`, each link of `MCP9X.EXE` gave a file with a different
+checksum. The builds compared here have eight time stamp fields of four bytes,
+and seven of them held a time. `wlink` writes the time of the link into
+`IMAGE_FILE_HEADER.TimeDateStamp` and into the `TimeDateStamp` of each of the
+five tables of the resource directory. The resource compiler writes the time of
+its run into `dwFileDateLS` of the `VS_FIXEDFILEINFO` of the version resource:
+the files `obj/rel/mcp9x.res` of two builds held different values there. The
+eighth field, `dwFileDateMS`, was zero in every build that was read, and so was
+`IMAGE_OPTIONAL_HEADER.CheckSum`. The program has no export directory and no
+debug directory, both of which would hold a time stamp.
+
+On 2026-12-30 builds of the same sources of the daemon were compared byte by
+byte, with a script of the bench that names the field of each differing byte.
+The sources of the daemon and of the driver are the same from commit `a8280d1`
+to commit `408d98d`. In each pair every differing byte was in one of the eight
+fields:
+
+| The two files | Differing bytes |
+| :--- | :--- |
+| the release build of the exit runs of Phase 4 (`3f1b248e`, commit `a8280d1`), and a release build of commit `1e249f6` from a fresh clone | 21 |
+| release builds of the commits `0202c67` and `1e249f6`, each from a fresh clone in the same directory | 14 |
+| release builds of commit `1e249f6`, one built from a fresh clone and one built in another directory | 14 |
+| debug builds of commit `1e249f6`, one built from a fresh clone and one built in another directory | 14 |
+
+The driver `MCP9X.VXD` has no such field. Every build of the driver from these
+sources that was hashed had the checksum
+`0809aad6426262b578fb31036e96725ff7dd021e86b40270874dc017523115cc`.
+
+### The tool and the rules of the build
+
+`tools/pestamp.py` writes zeros into the eight fields and changes no other
+byte. It refuses a file that is no PE32 program, a file whose
+`IMAGE_OPTIONAL_HEADER.CheckSum` is not zero, and a resource directory that it
+cannot read. It also refuses a file with a time stamp that it does not set: a
+file with an export directory, a debug directory, a load configuration, a
+directory of bound imports or a directory of delay imports, and a file with an
+import descriptor whose `TimeDateStamp` is not zero. `MCP9X.EXE` has none of
+these. With `--check` the tool writes nothing and ends with status 1 when a
+field is not zero; a refused file gives status 2.
+
+Both link rules of the `Makefile` run the tool on the linked program and delete
+the program when the tool fails. `make check` and `make dist` run it with
+`--check` on both builds (`check-stamps`), so a program with a time stamp fails
+the gate, and `make dist` does not copy it to `build/dist`.
+`make gate-selftest` runs `--check` on `build/forbidden.exe`, which the
+self-test links without the tool, and passes when the tool ends with status 1
+and names the field of the file header. That program has no resources, so the
+self-test covers only the field of the file header.
+
+### The trial on files of earlier builds
+
+On 2026-12-30, before the rules of the `Makefile` were changed, the tool was
+run on copies of six programs that were left over from earlier builds. It set
+seven fields to zero in each; the eighth, `dwFileDateMS`, was zero.
+
+| The copy | SHA-256 before | SHA-256 after |
+| :--- | :--- | :--- |
+| release build of the exit runs of Phase 4, commit `a8280d1` | `3f1b248e...` | `c4d7062d...` |
+| release build of commit `0202c67`, fresh clone | `aa8d9719...` | `c4d7062d...` |
+| release build of commit `408d98d`, fresh clone | `4873ae65...` | `c4d7062d...` |
+| release build of commit `408d98d`, another directory | `09d0d6d4...` | `c4d7062d...` |
+| debug build of commit `408d98d`, fresh clone | `8e309997...` | `0bc030a5...` |
+| debug build of commit `408d98d`, another directory | `a5cf0240...` | `0bc030a5...` |
+
+The four release files were the same file afterwards
+(`c4d7062db7f929c5477077a88393302dd9994cb229b2781b2fb23dcec5f00879`), and so
+were the two debug files
+(`0bc030a57e0020112cd4e496be123e099340af6d47ad1724528ace3d7aef9312`). The first
+row of the table is the release build of the daemon that ran in the exit runs
+of Phase 4 and on the real machine: apart from the seven fields it is the
+release build of commit `408d98d`.
+
+The tool refused `TESTSRV.DLL` ("the file has an export directory") and
+`MCP9X.VXD` ("no PE header"), each with status 2. With `--check` it ended with
+status 1 for `build/forbidden.exe` of the fresh clone of commit `408d98d`; on a
+copy of that file, which has no resources, it set the one field of the file
+header to zero.
+
+Later that day the tool of the commit that adds this chapter gave the same
+results for the six copies of the table, for `TESTSRV.DLL`, for `MCP9X.VXD` and
+for `build/forbidden.exe`. It refused, with status 2 and without a change of
+the file, changed copies of the release build: four that were cut off before
+the end of the resource directory, three with a time stamp in an import
+descriptor, and four with an entry for a debug directory, a load configuration,
+a directory of bound imports or a directory of delay imports.
+
+**Not shown by this trial:** that Windows 9x loads a program whose time stamps
+are zero, and that two builds made with the rules of the commit that adds this
+chapter are the same file. The trial changed copies of files that had been
+built by the rules without `tools/pestamp.py`.

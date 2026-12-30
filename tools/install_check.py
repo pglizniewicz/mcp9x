@@ -345,7 +345,7 @@ def statuses(text: str) -> list[int]:
 
 
 def second_build(program: bytes) -> bytes:
-    """The program with another link time: a second file that runs alike.
+    """The program with another time stamp in its header: a second file that runs alike.
 
     The time stamp is the third field of the file header of the PE
     file, 8 bytes behind the signature that the field at 0x3C names.

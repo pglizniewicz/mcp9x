@@ -6,12 +6,13 @@
 #                    run the gates, build the test fixtures
 #   make daemon      build/MCP9X.EXE and build/debug/MCP9X.EXE
 #   make vxd         build/MCP9X.VXD, the driver of the Full profile
-#   make check       import gate and net-thread gate on both builds,
-#                    stale check of the generated protocol files
+#   make check       import gate and net-thread gate on both builds, a
+#                    check that both builds hold no time stamp, a stale
+#                    check of the generated protocol files
 #   make proto       write include/mcp9x_proto.h and the bridge's proto.py
 #                    from proto/mcp9x.def
 #   make check-proto compile the protocol header with three compilers
-#   make gate-selftest  check that both gates reject what they must reject
+#   make gate-selftest  check that the gates reject what they must reject
 #   make hosttest    host tests of the plain C modules of the daemon and
 #                    the driver (gcc, ASan, UBSan)
 #   make apichk      build/apichk.exe and build/ALLOWED.TXT: run on Windows
@@ -117,7 +118,8 @@ LIBS     = wsock32 ole32 oleaut32
 
 GENERATED = include/mcp9x_proto.h bridge/src/mcp9x_bridge/proto.py
 
-.PHONY: all analyze apichk check check-imports check-netthread check-proto clean cppcheck \
+.PHONY: all analyze apichk check check-imports check-netthread check-proto check-stamps clean \
+        cppcheck \
         daemon dist fixsmoke fixtures gate-selftest guestkit hosttest instsmoke lint \
         proto smoke toolchain vxd FORCE
 
@@ -242,18 +244,33 @@ define linkfile
 }
 endef
 
-$(EXE): $(OBJS) obj/rel/mcp9x.res Makefile | build
+# wlink writes the time of the link into the program, and the resource
+# compiler writes the time of its run into the version resource.
+# tools/pestamp.py sets these fields to zero, so that two builds of the
+# same sources are the same file (docs/TESTING.md, "After Phase 4: the time
+# stamps of MCP9X.EXE"). The program is deleted when the tool fails: without
+# that, make would take the linked file for the finished one.
+$(EXE): $(OBJS) obj/rel/mcp9x.res tools/pestamp.py Makefile | build
 	$(call linkfile,$@,build/MCP9X.map,$(OBJS),obj/rel/mcp9x.res) > obj/rel/mcp9x.lnk
 	$(LD) @obj/rel/mcp9x.lnk
+	$(PYTHON) -I tools/pestamp.py $@ || { rm -f $@; exit 1; }
 
-$(EXE_DBG): $(OBJS_DBG) obj/dbg/mcp9x.res Makefile | build/debug
+$(EXE_DBG): $(OBJS_DBG) obj/dbg/mcp9x.res tools/pestamp.py Makefile | build/debug
 	$(call linkfile,$@,build/debug/MCP9X.map,$(OBJS_DBG),obj/dbg/mcp9x.res) > obj/dbg/mcp9x.lnk
 	$(LD) @obj/dbg/mcp9x.lnk
+	$(PYTHON) -I tools/pestamp.py $@ || { rm -f $@; exit 1; }
 
 # ---- gates -----------------------------------------------------------
 
-check: check-imports check-netthread
+check: check-imports check-netthread check-stamps
 	$(PYTHON) -I tools/genproto.py --check
+
+# Both builds must have zeros in the time stamp fields that
+# tools/pestamp.py sets after the link. "make dist" runs this gate too,
+# so a program with a time stamp does not get into build/dist.
+check-stamps: $(EXE) $(EXE_DBG)
+	$(PYTHON) -I tools/pestamp.py --check $(EXE)
+	$(PYTHON) -I tools/pestamp.py --check $(EXE_DBG)
 
 # Every import must be on the allow-list of functions that Windows 95 RTM
 # has; a build that fails the gate is deleted. tools/apichk-win95rtm.txt is
@@ -272,7 +289,10 @@ check-netthread: $(OBJS) $(OBJS_DBG)
 	$(PYTHON) -I tools/check_netthread.py --allow tools/net-allowed.txt $(NET_MODS:%=obj/rel/%.obj)
 	$(PYTHON) -I tools/check_netthread.py --allow tools/net-allowed.txt $(NET_MODS:%=obj/dbg/%.obj)
 
-# Both gates must reject a program that calls a function they forbid.
+# Both gates must reject a program that calls a function they forbid, and
+# tools/pestamp.py --check must report the time stamp of a program as wlink
+# writes it: status 1 and the name of the field. (Python also ends with
+# status 1 for an error in the tool itself, so the status is not enough.)
 gate-selftest: | obj build
 	$(CC) $(CFLAGS) $(DEFS) $(INCS) -fo=obj/forbidden.obj tests/gate/forbidden.c
 	$(LD) option quiet system nt_win name build/forbidden.exe file obj/forbidden.obj
@@ -287,6 +307,12 @@ gate-selftest: | obj build
 	    echo "gate-selftest: FAILED, the USER32 call was accepted on the net thread"; exit 1; \
 	else \
 	    echo "gate-selftest: OK, the USER32 call was rejected on the net thread"; \
+	fi
+	@out=$$($(PYTHON) -I tools/pestamp.py --check build/forbidden.exe); code=$$?; echo "$$out"; \
+	if [ $$code = 1 ] && echo "$$out" | grep -q 'IMAGE_FILE_HEADER.TimeDateStamp at .* not zero'; then \
+	    echo "gate-selftest: OK, the time stamp of the link was rejected"; \
+	else \
+	    echo "gate-selftest: FAILED, the time stamp of the link was not rejected (status $$code)"; exit 1; \
 	fi
 
 # The header must compile, with a 24-byte Mcp9xHeader, for the daemon
@@ -529,10 +555,11 @@ analyze:
 # Full profile (PLAN.md 3.1), the sample settings, README.TXT and
 # LICENSE.TXT. The driver is copied as it is. The three text files get
 # CR LF line ends and are ASCII: the name in LICENSE loses its diacritic,
-# as in the version resource. check-imports runs first, so a build that
-# fails the import gate does not get here.
+# as in the version resource. check-imports and check-stamps run first, so
+# the recipe does not run for a build that fails the import gate or holds
+# a time stamp.
 DIST = build/dist
-dist: check-imports $(VXD) pkg/MCP9X.INI pkg/README.TXT LICENSE
+dist: check-imports check-stamps $(VXD) pkg/MCP9X.INI pkg/README.TXT LICENSE
 	@if LC_ALL=C grep -n '[^ -~]' pkg/MCP9X.INI pkg/README.TXT; then \
 	    echo "dist: a text file of pkg/ has a character outside ASCII"; exit 1; \
 	fi

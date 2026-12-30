@@ -1,6 +1,6 @@
 # PLAN.md — Native MCP Bridge Architecture for Windows 9x (Physical Hardware)
 
-*Revision 2.43. The revision history is in section 12.*
+*Revision 2.44. The revision history is in section 12.*
 
 ## 1. Project Goal
 Replace inefficient screen-scraping automation (screenshots + simulated keyboard/mouse input) with a native, low-level **Model Context Protocol (MCP)** interface for Windows 9x systems (95 / 98 / Me) running on **physical retro hardware**.
@@ -528,6 +528,9 @@ Not scheduled. Items are collected here so that nothing is forgotten; one is pro
 ---
 
 ## 12. Revision History
+
+### Revision 2.44
+* `make` writes zeros into the time stamps of `MCP9X.EXE` after the link, in the release build and in the debug build (`tools/pestamp.py`; queued by the user on 2026-12-27, and scheduled by the user on 2026-12-30 to be done before version 0.2). `make check` and `make dist` fail for a program that holds a time stamp, and `make gate-selftest` checks that the tool reports the time stamp of a program as `wlink` writes it. `docs/TESTING.md` has the chapter "After Phase 4: the time stamps of `MCP9X.EXE`": the fields, the tool and a trial on copies of six earlier builds, in which the release build of the exit runs of Phase 4 and the release builds of the commits `0202c67` and `408d98d` were the same file afterwards. Step 1 of "A real machine" says that the builds named there hold the time of their link, and the sentence of "The runs on the seven systems" on a checksum and a built file is in the past tense, with the date. Not made at this revision: a run on Windows 9x of a program with zeros in these fields, and a comparison of two builds made with the changed rules.
 
 ### Revision 2.43
 * `make dist` copies the driver `MCP9X.VXD` to `build/dist` with the release build (user decision, 2026-12-30). In revision 2.42 `build/dist` had four files, and `pkg/README.TXT` said that the package does not contain the driver. In this revision `pkg/README.TXT` says that the driver is in the package and that `MCP9X.EXE` and `MCP9X.VXD` are under the MIT license, and its steps for a replacement of the program and for the removal of MCP9X name the file of the driver; `README.md`, the `Makefile` and `docs/TESTING.md` ("The package and the version resource", "A real machine") name the driver among the files of `build/dist`. The steps of "A real machine" and `tools/audit/prep.py` copy the four other files, as before. The daemon loads the driver only when `MCP9X.INI` has `Driver=1`.
