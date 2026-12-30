@@ -12446,4 +12446,71 @@ a directory of bound imports or a directory of delay imports.
 **Not shown by this trial:** that Windows 9x loads a program whose time stamps
 are zero, and that two builds made with the rules of the commit that adds this
 chapter are the same file. The trial changed copies of files that had been
-built by the rules without `tools/pestamp.py`.
+built by the rules without `tools/pestamp.py`. The next section has the builds
+with the rules and a run on two guests.
+
+### The builds of commit `9e63431` and the runs with them
+
+On 2026-12-30 commit `9e63431`, which has the tool and the rules, was built
+twice: in a copy of the working tree, where the 14 host gates ran, and in a
+fresh clone with the commands of `README.md` except `make instsmoke`. All 14
+gates passed, and every step of the build from the fresh clone ended with
+status 0.
+
+| | Result |
+| :--- | :--- |
+| `build/MCP9X.EXE` of the two builds | the same file (`cmp`), `c4d7062db7f929c5477077a88393302dd9994cb229b2781b2fb23dcec5f00879` |
+| `build/debug/MCP9X.EXE` of the two builds | the same file (`cmp`), `0bc030a57e0020112cd4e496be123e099340af6d47ad1724528ace3d7aef9312` |
+| `build/MCP9X.VXD` of the two builds | the same checksum, `0809aad6426262b578fb31036e96725ff7dd021e86b40270874dc017523115cc` |
+| The release build against the release build of the exit runs of Phase 4 (`3f1b248e`) | 28 differing bytes, all in the seven fields that hold a time in `3f1b248e` |
+| The link rules, both builds | "time stamp fields: 8, set to zero: 7" for each program |
+| `make check` | "time stamp fields: 8, all zero" for each program |
+| `make gate-selftest`, fresh clone | "gate-selftest: OK, the time stamp of the link was rejected", printed after the line in which the tool reports the field at 88h |
+
+The checksums of the two `MCP9X.EXE` files are those of the trial on copies.
+The release build of commit `9e63431` is therefore the release build of the
+exit runs of Phase 4 with zeros in seven fields.
+
+**The control without the tool.** In the fresh clone the two lines that run the
+tool were removed from the link rules. `make` linked both programs again and
+ended with status 2 at `check-stamps`. The tool named seven fields of
+`build/MCP9X.EXE` that were not zero: the field of the file header, the fields
+of the five tables of the resource directory, and `dwFileDateLS`. `make` stops
+at the first failed command, so the check of the debug build did not run.
+`make check-stamps` and `make dist` ended with status 2 in the same way, and
+`build/dist/MCP9X.EXE` stayed the file of the build before the control. With
+the `Makefile` restored, `make` linked both programs again, and the two
+programs had the checksums that the table gives for them.
+
+**The control with a failing tool.** In the fresh clone the time of
+`tools/pestamp.py` was set to the present, so that the link rules ran, and
+`make` was called for each of the two programs with `PYTHON` set to a script
+that ends with status 3 for `tools/pestamp.py` and runs `python3` for every
+other script. Each call linked the program and ended with an error, and the
+program did not exist afterwards. A `make` after these two calls linked both
+programs again, and the two programs had the checksums that the table gives for
+them.
+
+**On Windows 9x.** `tools/install_check.py` ran with the release build
+`c4d7062d`, taken from the copy of the working tree, on two guests, each
+started from its saved state:
+
+| Guest | Result |
+| :--- | :--- |
+| Windows 95 retail | 124 checks, 0 failed |
+| Windows 98 SE | 120 checks, 0 failed |
+
+These are the counts of the exit runs of Phase 4. In step 8
+`tools/install_check.py` replaces the installed program with a second file,
+which it makes from the program by adding 1 to the time stamp of the file
+header, and that file is the installed program in the steps 8 to 10; with the
+build of commit `9e63431` that field is 1 in it.
+
+**Not shown by these runs:** the debug build with zeros in the fields on a
+guest; either build with zeros in the fields on Windows 98, Windows Me, Windows
+95 OSR2 or the Polish editions; and a start from `RunServices` at a start of
+Windows of the program with zeros in all eight fields (in step 9 of
+`tools/install_check.py`, which has that start, the field of the file header is
+1). Under Wine, the smoke test ran with the debug build of each of the two
+builds of the commit, and the check of the installation ran with the release
+build of the copy of the working tree. All these runs passed.

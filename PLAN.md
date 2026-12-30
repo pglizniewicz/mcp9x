@@ -1,6 +1,6 @@
 # PLAN.md — Native MCP Bridge Architecture for Windows 9x (Physical Hardware)
 
-*Revision 2.44. The revision history is in section 12.*
+*Revision 2.45. The revision history is in section 12.*
 
 ## 1. Project Goal
 Replace inefficient screen-scraping automation (screenshots + simulated keyboard/mouse input) with a native, low-level **Model Context Protocol (MCP)** interface for Windows 9x systems (95 / 98 / Me) running on **physical retro hardware**.
@@ -528,6 +528,9 @@ Not scheduled. Items are collected here so that nothing is forgotten; one is pro
 ---
 
 ## 12. Revision History
+
+### Revision 2.45
+* `docs/TESTING.md`, "After Phase 4: the time stamps of `MCP9X.EXE`", has the section "The builds of commit `9e63431` and the runs with them" (2026-12-30): the release build from a copy of the working tree and the release build from a fresh clone are the same file, and so are the two debug builds; their checksums are those of the trial on copies; the 14 host gates and the build from the fresh clone passed; a control build without the two lines of the link rules that run the tool failed `check-stamps`, and `make dist` did not replace the program in `build/dist`; with a failing tool the link rules deleted the program; `tools/install_check.py` with the release build had 124 checks and 0 failed on Windows 95 retail and 120 checks and 0 failed on Windows 98 SE. Not run with zeros in the time stamps: the debug build on a guest, either build on the other five systems of the full set, and a start from `RunServices` at a start of Windows of the program with zeros in all eight fields.
 
 ### Revision 2.44
 * `make` writes zeros into the time stamps of `MCP9X.EXE` after the link, in the release build and in the debug build (`tools/pestamp.py`; queued by the user on 2026-12-27, and scheduled by the user on 2026-12-30 to be done before version 0.2). `make check` and `make dist` fail for a program that holds a time stamp, and `make gate-selftest` checks that the tool reports the time stamp of a program as `wlink` writes it. `docs/TESTING.md` has the chapter "After Phase 4: the time stamps of `MCP9X.EXE`": the fields, the tool and a trial on copies of six earlier builds, in which the release build of the exit runs of Phase 4 and the release builds of the commits `0202c67` and `408d98d` were the same file afterwards. Step 1 of "A real machine" says that the builds named there hold the time of their link, and the sentence of "The runs on the seven systems" on a checksum and a built file is in the past tense, with the date. Not made at this revision: a run on Windows 9x of a program with zeros in these fields, and a comparison of two builds made with the changed rules.
