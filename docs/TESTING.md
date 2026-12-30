@@ -12590,6 +12590,11 @@ directory of delay imports.
 not overlap: the changed tool accepts the release build and the debug build of
 commit `fb5be52`.
 
+The commit that adds this section is commit `8273fd4`. The section "The
+build" of the chapter "Version 0.2: the build of commit `fb5be52` and the runs
+with it" describes its build: the release build, the debug build and the
+driver are identical to the files of commit `fb5be52`.
+
 **Not shown by this review:** that the changed tool refuses every file in which
 an import descriptor holds a time stamp; how Windows 9x loads a file whose
 optional header gives a number of data directories other than 16, or a file
@@ -12603,7 +12608,9 @@ Commit `fb5be52` sets the version of the daemon and of the driver to 0.2
 0.2.0. In `src/daemon`, `src/vxd`, `include` and `proto` the commit differs
 from commit `a8280d1`, the commit of the exit runs of Phase 4, only by that
 constant. This chapter records the build of commit `fb5be52` and the runs with
-its files. The build and the runs were made on 2026-12-30.
+its files. The build and the runs were made on 2026-12-30. The section "The
+build" also describes the build of commit `8273fd4`, which gave the same three
+files.
 
 ### The build
 
@@ -12638,6 +12645,17 @@ files built from that commit:
 | release build | 5: one byte in the code section (01h in the file of `9e63431`, 02h in the file of `fb5be52`), two bytes in the numbers of the version resource (01h, 02h) and two in its texts ("1", "2") |
 | debug build | 5, in the same places of that file |
 | driver | 33: one byte (01h, 02h) and the 32 bytes of the SHA-256 that the build appends to the driver |
+
+Commit `8273fd4`, which was made after the runs of this chapter, changes
+`tools/pestamp.py`, and both link rules run that tool (section "More refusals
+after a review of the tool"). The commit was built on 2026-12-30 in the same
+two ways. All 14 gates passed, and every step of the build from the fresh
+clone ended with status 0. In both builds the tool printed "time stamp fields:
+8, set to zero: 7" for each program after its link, and the release build, the
+debug build and the driver are identical to the files in the first table of
+this section: `cmp` found no difference between the files of the two builds of
+commit `8273fd4` and the files of commit `fb5be52`. The runs of this chapter
+were made with these files and were not repeated after commit `8273fd4`.
 
 ### `tests/live` and `tools/install_check.py` on the seven systems
 

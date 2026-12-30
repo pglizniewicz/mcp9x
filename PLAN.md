@@ -1,6 +1,6 @@
 # PLAN.md — Native MCP Bridge Architecture for Windows 9x (Physical Hardware)
 
-*Revision 2.48. The revision history is in section 12.*
+*Revision 2.49. The revision history is in section 12.*
 
 ## 1. Project Goal
 Replace inefficient screen-scraping automation (screenshots + simulated keyboard/mouse input) with a native, low-level **Model Context Protocol (MCP)** interface for Windows 9x systems (95 / 98 / Me) running on **physical retro hardware**.
@@ -528,6 +528,9 @@ Not scheduled. Items are collected here so that nothing is forgotten; one is pro
 ---
 
 ## 12. Revision History
+
+### Revision 2.49
+* The build of commit `8273fd4`, which changes `tools/pestamp.py` (revision 2.48), gives the files of version 0.2 (2026-12-30). The commit was built in a copy of the working tree, where all 14 host gates passed, and in a fresh clone, where every step ended with status 0. In the copy and in the clone, the release build, the debug build and the driver are identical to the files of commit `fb5be52` (`508db6e0...`, `363d7c72...`, `715b699d...`; `cmp` found no difference). The runs of version 0.2 were made with these files. They were not repeated after commit `8273fd4`. `docs/TESTING.md`, "Version 0.2: the build of commit `fb5be52` and the runs with it", section "The build", describes the build.
 
 ### Revision 2.48
 * `tools/pestamp.py` refuses three more kinds of file (2026-12-30): a file whose optional header gives a number of data directories other than 16, a file whose optional header is too small for 16 of them, and a file with two sections whose address ranges overlap. 19 copies of the release build of commit `fb5be52` were made for a review of the tool, 18 of them changed, and the tool of commit `9e63431` ended with status 0 for two copies whose import directory held a time stamp in a descriptor: one whose optional header gave the number 1 for the data directories, and one in which the `SizeOfRawData` of the section before the section of the imports had been made larger, so that the address range of that section also held the address of the import directory. The tool of this revision refuses both. For the other 17 copies it ended with the status that the tool of commit `9e63431` had given, and for 330 different files `MCP9X*.EXE` of earlier builds, control builds and test builds among them, the two tools ended with the same status and produced identical files. A comment of the tool said that the loader of Windows does not use the size of the import directory. No measurement or source of this repository shows that; the comment of this revision explains why the code does not use the size and makes no statement about the loader. `docs/TESTING.md`, "After Phase 4: the time stamps of `MCP9X.EXE`", lists the refusals of the tool of this revision and describes the review in the section "More refusals after a review of the tool". `MCP9X.EXE` has 16 data directories, and the address ranges of its sections do not overlap. At this revision, this commit was not built, the host gates were not run, and no fresh clone was made.
