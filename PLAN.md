@@ -1,6 +1,6 @@
 # PLAN.md — Native MCP Bridge Architecture for Windows 9x (Physical Hardware)
 
-*Revision 2.46. The revision history is in section 12.*
+*Revision 2.47. The revision history is in section 12.*
 
 ## 1. Project Goal
 Replace inefficient screen-scraping automation (screenshots + simulated keyboard/mouse input) with a native, low-level **Model Context Protocol (MCP)** interface for Windows 9x systems (95 / 98 / Me) running on **physical retro hardware**.
@@ -528,6 +528,9 @@ Not scheduled. Items are collected here so that nothing is forgotten; one is pro
 ---
 
 ## 12. Revision History
+
+### Revision 2.47
+* `docs/TESTING.md` has the chapter "Version 0.2: the build of commit `fb5be52` and the runs with it" (2026-12-30). The commit was built in a copy of the working tree, where the 14 host gates passed, and in a fresh clone: the release build, the debug build and the driver were the same files in the copy and in the clone, the version resource of both programs reads 0.2.0.0, and the three files differ from those of commit `9e63431` by 5, 5 and 33 bytes. `tests/live` ran on the seven systems with the debug build and with the release build, each with the driver and without it, and `tools/install_check.py` ran on each system: 27 of the 28 runs of `tests/live` had the numbers of the exit runs of Phase 4. The run of the release build without the driver on Windows 98 had 4 errors, all from one `FS_WRITE` request of the test fixture `com_servers`, which the daemon refused with `E_WIN32 32`; one repeat of that run had the numbers of the exit run, and the cause was not identified. The case `ladder` of `tools/hardreset_run.py` ran with the release build and the driver on Windows 98 SE and on Windows 95 retail: on each guest 21 readings were as expected and 0 were not. Not shown: the cause of the refused request, a reset of the mode hard on the other five systems, a run on a real machine, a run of many hours, and a daemon of version 0.1 beside a driver of version 0.2, or the reverse. No code was changed at this revision.
 
 ### Revision 2.46
 * The daemon, the driver and the bridge are at version 0.2 (user decision, 2026-12-30): `DAEMON_VERSION` in `proto/mcp9x.def` is 0x0002, and `version` in `bridge/pyproject.toml` is 0.2.0. The number is compiled into the daemon (the hello and the version resource) and into the driver (`MCP9X_IOCTL_GET_VERSION`), so the release build and the debug build of `MCP9X.EXE` and the driver differ from the files that were measured in Phase 4 (since commit `9e63431` the two builds of `MCP9X.EXE` differed from them in the time stamps already; the driver was the same file until this change). The sources of the daemon and of the driver are otherwise those of commit `a8280d1`, and the value of `MCP9X_VXD_INTERFACE` is unchanged, because `include/mcp9x_vxd.h` is unchanged. `README.md`, "Status", names the version. A build of this commit, the host gates and the runs on the guests were not made at this revision.

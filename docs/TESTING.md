@@ -12513,4 +12513,161 @@ Windows of the program with zeros in all eight fields (in step 9 of
 `tools/install_check.py`, which has that start, the field of the file header is
 1). Under Wine, the smoke test ran with the debug build of each of the two
 builds of the commit, and the check of the installation ran with the release
-build of the copy of the working tree. All these runs passed.
+build of the copy of the working tree. All these runs passed. The chapter
+"Version 0.2: the build of commit `fb5be52` and the runs with it" records
+runs, with the files of that commit, that cover the three items.
+
+## Version 0.2: the build of commit `fb5be52` and the runs with it (2026-12-30)
+
+Commit `fb5be52` sets the version of the daemon and of the driver to 0.2
+(`DAEMON_VERSION` 0x0002 in `proto/mcp9x.def`) and the version of the bridge to
+0.2.0. In `src/daemon`, `src/vxd`, `include` and `proto` the commit differs
+from commit `a8280d1`, the commit of the exit runs of Phase 4, only by that
+constant. This chapter records the build of commit `fb5be52` and the runs with
+its files. The build and the runs were made on 2026-12-30.
+
+### The build
+
+The commit was built twice: in a copy of the working tree, where the 14 host
+gates ran, and in a fresh clone with the commands of `README.md` except
+`make instsmoke`. All 14 gates passed, and every step of the build from the
+fresh clone ended with status 0.
+
+| File | The two builds | SHA-256 |
+| :--- | :--- | :--- |
+| `build/MCP9X.EXE`, the release build, 88576 bytes | the same file (`cmp`) | `508db6e0027a4149036ce402a495f23f302a0bcc46c02470e44f98fef187c752` |
+| `build/debug/MCP9X.EXE`, the debug build, 89600 bytes | the same file (`cmp`) | `363d7c72f52c4285f1fceded6792e242cde9fe76346641799c6920676fe608f7` |
+| `build/MCP9X.VXD`, 11937 bytes | the same file (`cmp`) | `715b699d35726a396d494a1fc2993a8b1d981c112cd3653ff3d18bf4f053fa48` |
+
+In both builds `build/dist` held the release build and the driver of the table,
+and the checksums of its `MCP9X.INI`, `README.TXT` and `LICENSE.TXT` were the
+same in the two builds.
+
+A script of the bench read the version resource of the two programs. The file
+version and the product version are 0.2.0.0, the texts `FileVersion` and
+`ProductVersion` are "0.2", both date fields are zero, and the debug flag is
+set in the debug build only. `tools/pestamp.py --check` printed "time stamp
+fields: 8, all zero" for each program.
+
+Each of the three files has the size of the corresponding file built from
+commit `9e63431` ("The builds of commit `9e63431` and the runs with them").
+The files of the copy of the working tree were compared byte by byte with the
+files built from that commit:
+
+| File | Differing bytes |
+| :--- | :--- |
+| release build | 5: one byte in the code section (01h in the file of `9e63431`, 02h in the file of `fb5be52`), two bytes in the numbers of the version resource (01h, 02h) and two in its texts ("1", "2") |
+| debug build | 5, in the same places of that file |
+| driver | 33: one byte (01h, 02h) and the 32 bytes of the SHA-256 that the build appends to the driver |
+
+### `tests/live` and `tools/install_check.py` on the seven systems
+
+The files of the copy of the working tree ran on the seven systems of the
+bench, in the four kinds of run of the chapter "Phase 4: the exit runs on the
+seven systems" and with the guest scripts of those runs: the debug build with
+the driver, the debug build without the driver, after a run of
+`tools/install_check.py` with the release build, and the release build with
+the driver and without it. Each of the 28 runs started the guest from its
+saved state and restored that state at its end. At most three guests ran at a
+time. The expected numbers, written down before the runs, were those of the
+exit runs of Phase 4, because `tests/live` has 367 tests, as it had at those
+runs.
+
+| System | Debug build, with the driver | Debug build, without | Release build, with the driver | Release build, without | `tools/install_check.py` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Windows 95 retail | 351 passed, 16 skipped | 333 passed, 34 skipped | 301 passed, 66 skipped | 283 passed, 84 skipped | 124 checks, 0 failed |
+| Windows 95 OSR2 | 351 passed, 16 skipped | 333 passed, 34 skipped | 301 passed, 66 skipped | 283 passed, 84 skipped | 124 checks, 0 failed |
+| Windows 95 OSR2, Polish | 351 passed, 16 skipped | 333 passed, 34 skipped | 301 passed, 66 skipped | 283 passed, 84 skipped | 124 checks, 0 failed |
+| Windows 98 | 359 passed, 8 skipped | 341 passed, 26 skipped | 311 passed, 56 skipped | 291 passed, 72 skipped, 4 errors; the repeat: 293 passed, 74 skipped | 120 checks, 0 failed |
+| Windows 98 SE | 364 passed, 3 skipped | 346 passed, 21 skipped | 314 passed, 53 skipped | 296 passed, 71 skipped | 120 checks, 0 failed |
+| Windows 98 SE, Polish | 364 passed, 3 skipped | 346 passed, 21 skipped | 314 passed, 53 skipped | 296 passed, 71 skipped | 120 checks, 0 failed |
+| Windows Me | 363 passed, 4 skipped | 345 passed, 22 skipped | 313 passed, 54 skipped | 295 passed, 72 skipped | 120 checks, 0 failed |
+
+27 of the 28 runs of `tests/live` had the numbers of the exit runs of Phase 4,
+and no test of these 27 runs failed or ended with an error. Every run of
+`tools/install_check.py` printed "daemon 0.2" in its lines of the hello. In
+the 14 runs with the driver, the hello had `CAP_VXD_DYNAMIC` before the first
+call of pytest and after the second one, the last line of the daemon's log
+about the driver was "driver: loaded by the daemon, interface 0x8751A325", and
+the file `MCP9X.VXD` in the directory of the daemon was equal to the file of
+the build. In the runs with the release build the hello had no `CAP_DEBUG`.
+After the tests each run sent `SYS_HEALTH`, and no response had a flag set.
+
+**The run with errors.** The run of the release build without the driver on
+Windows 98 (4.10.1998) ended its second call of pytest with 72 passed, 27
+skipped and 4 errors, where the exit run had 74 passed and 29 skipped. All four
+errors come from one refused request. The fixture `com_servers` of
+`tests/live/conftest.py` copies four files to `C:\WINDOWS\TEMP\MCP9XCOM` on
+the guest once per call of pytest. In that call the daemon refused one
+`FS_WRITE` of the copy with `E_WIN32 32`, the sharing violation of Windows, and
+pytest reported the failed fixture for the first test that uses it and for the
+three later ones. Two of the four tests are skipped in a run without the error;
+the other two, which test a COM call that waits for a dialog, did not run. The
+cause was not identified, and the saved files do not show it: the output of
+pytest does not name the file of the refused request, the daemon writes no line
+about an `FS_WRITE` into its log, and the guest was restored to its saved state
+at the end of the run, as in every run. The first call of pytest of the same
+run had copied the same four files and had passed with the numbers of the exit
+run. At the end of a call the fixture asks the daemon to delete the files; it
+ignores a refused delete, and the output does not show one.
+
+The run was repeated once, with the same command, the same files and the same
+guest state, while no other guest ran, as in the failed run. The first call of
+the repeat had 219 tests passed and 45 skipped, and the second call had 74
+passed and 29 skipped. These are the numbers of the exit run, and there was no
+error. No further repeat was made.
+
+**The bridge package in the runs and the gates.** The runs and the gates
+started pytest in the copy of the working tree. The pytest launcher of the copy
+named the Python environment of the working tree, so pytest took the test
+files from the copy and the package `mcp9x_bridge` from the working tree. The
+working tree was at commit `fb5be52` with no uncommitted change before and
+after the runs, and its `bridge/src` and `tests/live` were equal to those of
+the copy (`diff -r`). The environment of the working tree had not been
+synchronised after the change of the version, so the package reported version
+0.1.0 in these runs; its code was that of commit `fb5be52`. The bridge tests
+and the smoke test of the fresh clone ran with the package of the clone, which
+reports version 0.2.0.
+
+### A reset of the mode hard with the files of version 0.2
+
+No test of `tests/live` resets the guest through the driver: with the driver,
+the test of the refused hard reset is skipped. The case `ladder` of
+`tools/hardreset_run.py` therefore ran once on Windows 98 SE and once on
+Windows 95 retail, with the release build and the driver of the table above.
+The same case ran on the same two guests on 2026-12-27 with the files of the
+exit runs. The bench script that runs this case copies the driver and
+`tests/guest/MCP9X.INI` into the disk image of the saved state before the
+emulator starts, and the daemon under the name that the `RunServices` value of
+the saved state has (`MCP9XD.EXE`). Neither the script nor the tool starts a
+program on the guest before the daemon listens, so the daemon of the case was
+started by Windows through that value.
+
+| Guest | Time from the start of the emulator until the daemon listened | Time from the request to the reset | Readings |
+| :--- | :--- | :--- | :--- |
+| Windows 98 SE | 25 s | 782 ms | 21 as expected, 0 not as expected |
+| Windows 95 retail | 38 s | 766 ms | 21 as expected, 0 not as expected |
+
+In both runs a restart was refused with `E_UI_STALLED` while `HANG16.EXE` held
+Win16Mutex, the daemon accepted the reset of the mode hard, the log of the
+daemon ended with "reset: the driver resets the machine", the two files of
+4 MB that the case writes were whole on the disk at the reset, and Windows
+started again. The daemon of that start loaded the driver, listened, and read
+both files back unchanged. In neither run did the tool end with status 4, the
+status for a guest whose emulated network card raises no interrupt after the
+reset; for that status the bench script makes one cold start of the emulator.
+The hello that the tool prints has `CAP_VXD_DYNAMIC` and `CAP_HARD_RESET` and
+no `CAP_DEBUG`; the tool does not print the version of the daemon.
+
+In these two runs Windows also started the program with zeros in all eight time
+stamp fields from `RunServices`, twice on each guest. In the runs of the table
+above, the debug build and the release build with zeros in the fields ran on
+all seven systems. These were the three items that the section "The builds of
+commit `9e63431` and the runs with them" lists as not shown.
+
+**Not shown by the runs of this chapter:** the cause of the refused `FS_WRITE`,
+and how often it occurs; a reset of the mode hard with these files on the other
+five systems; a run of these files on a real machine; a run of many hours; and
+a daemon of version 0.1 beside a driver of version 0.2, or the reverse. The
+daemon and the driver compare the number of their interface, which is the same
+in both versions, and not `DAEMON_VERSION`.
