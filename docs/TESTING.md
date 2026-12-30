@@ -4955,10 +4955,10 @@ copies the driver `MCP9X.VXD` as well; in the runs of this chapter,
 
 `MCP9X.EXE` has two resources (`src/daemon/mcp9x.rc`): the dialog of
 the status window, and a version resource with the file and product
-version 0.1.0.0 from `DAEMON_VERSION`, the MIT copyright line, and in
-`Comments` the notice that the program contains the C runtime of Open
-Watcom under the Sybase Open Watcom Public License 1.0. The debug
-build has `VS_FF_DEBUG` set.
+version from `DAEMON_VERSION` (0.1.0.0 in the builds of this chapter),
+the MIT copyright line, and in `Comments` the notice that the program
+contains the C runtime of Open Watcom under the Sybase Open Watcom
+Public License 1.0. The debug build has `VS_FF_DEBUG` set.
 
 ### The check under Wine
 

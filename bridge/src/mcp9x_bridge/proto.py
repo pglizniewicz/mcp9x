@@ -20,7 +20,7 @@ NONCE_SIZE = 16  # SYS_HELLO nonce
 MAC_SIZE = 32  # SYS_AUTH proof (HMAC-SHA-256)
 DEFAULT_TIMEOUT_MS = 5000  # deadline of a request with timeout_ms = 0
 MAX_TIMEOUT_MS = 600000  # longest deadline; a larger timeout_ms counts as this
-DAEMON_VERSION = 0x0001  # high byte major, low byte minor
+DAEMON_VERSION = 0x0002  # high byte major, low byte minor
 
 KIND_REQUEST = 1
 KIND_RESPONSE = 2

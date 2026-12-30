@@ -1,6 +1,6 @@
 # PLAN.md — Native MCP Bridge Architecture for Windows 9x (Physical Hardware)
 
-*Revision 2.45. The revision history is in section 12.*
+*Revision 2.46. The revision history is in section 12.*
 
 ## 1. Project Goal
 Replace inefficient screen-scraping automation (screenshots + simulated keyboard/mouse input) with a native, low-level **Model Context Protocol (MCP)** interface for Windows 9x systems (95 / 98 / Me) running on **physical retro hardware**.
@@ -528,6 +528,9 @@ Not scheduled. Items are collected here so that nothing is forgotten; one is pro
 ---
 
 ## 12. Revision History
+
+### Revision 2.46
+* The daemon, the driver and the bridge are at version 0.2 (user decision, 2026-12-30): `DAEMON_VERSION` in `proto/mcp9x.def` is 0x0002, and `version` in `bridge/pyproject.toml` is 0.2.0. The number is compiled into the daemon (the hello and the version resource) and into the driver (`MCP9X_IOCTL_GET_VERSION`), so the release build and the debug build of `MCP9X.EXE` and the driver differ from the files that were measured in Phase 4 (since commit `9e63431` the two builds of `MCP9X.EXE` differed from them in the time stamps already; the driver was the same file until this change). The sources of the daemon and of the driver are otherwise those of commit `a8280d1`, and the value of `MCP9X_VXD_INTERFACE` is unchanged, because `include/mcp9x_vxd.h` is unchanged. `README.md`, "Status", names the version. A build of this commit, the host gates and the runs on the guests were not made at this revision.
 
 ### Revision 2.45
 * `docs/TESTING.md`, "After Phase 4: the time stamps of `MCP9X.EXE`", has the section "The builds of commit `9e63431` and the runs with them" (2026-12-30): the release build from a copy of the working tree and the release build from a fresh clone are the same file, and so are the two debug builds; their checksums are those of the trial on copies; the 14 host gates and the build from the fresh clone passed; a control build without the two lines of the link rules that run the tool failed `check-stamps`, and `make dist` did not replace the program in `build/dist`; with a failing tool the link rules deleted the program; `tools/install_check.py` with the release build had 124 checks and 0 failed on Windows 95 retail and 120 checks and 0 failed on Windows 98 SE. Not run with zeros in the time stamps: the debug build on a guest, either build on the other five systems of the full set, and a start from `RunServices` at a start of Windows of the program with zeros in all eight fields.

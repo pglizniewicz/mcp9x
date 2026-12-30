@@ -1,6 +1,6 @@
 [project]
 name = "mcp9x-bridge"
-version = "0.1.0"
+version = "0.2.0"
 description = "Host bridge of MCP9X: an MCP server in front of the MCP9X daemon of a Windows 9x guest"
 license = "MIT"
 authors = [{ name = "Piotr Gliźniewicz" }]

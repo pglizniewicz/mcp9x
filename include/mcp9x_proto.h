@@ -26,7 +26,7 @@
 #define MCP9X_MAC_SIZE             32            /* SYS_AUTH proof (HMAC-SHA-256) */
 #define MCP9X_DEFAULT_TIMEOUT_MS   5000          /* deadline of a request with timeout_ms = 0 */
 #define MCP9X_MAX_TIMEOUT_MS       600000UL      /* longest deadline; a larger timeout_ms counts as this */
-#define MCP9X_DAEMON_VERSION       0x0001        /* high byte major, low byte minor */
+#define MCP9X_DAEMON_VERSION       0x0002        /* high byte major, low byte minor */
 
 #define MCP9X_KIND_REQUEST         1
 #define MCP9X_KIND_RESPONSE        2

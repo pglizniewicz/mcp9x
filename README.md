@@ -36,8 +36,9 @@ retail and Windows 98 SE), and a run of 1.5 hours and the same reset ran
 on the physical machine (`PLAN.md`, Phase 4, "Exit"). The serial
 emergency channel (phase 5) is not built.
 
-The daemon and the bridge are at version 0.1 (`DAEMON_VERSION` in
-`proto/mcp9x.def`, `version` in `bridge/pyproject.toml`); version 1.0 is
+The daemon, the driver and the bridge are at version 0.2
+(`DAEMON_VERSION` in `proto/mcp9x.def` for the daemon and the driver,
+`version` in `bridge/pyproject.toml` for the bridge); version 1.0 is
 phases 0 to 5 of `PLAN.md`. The protocol is at version 1.
 
 ## Security
